@@ -78,6 +78,7 @@ use super::auth::{CurrentUser, request_meta};
 use super::files::{
     FALLBACK_CONTENT_TYPE, deserialize_bool_flag, serve_download, upload_multipart_as,
 };
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_SHARES_CREATE};
 
 /// Build the shares router. Takes the shared state for the
 /// `Router<AppState>` type; handlers read state from the extractor.
@@ -127,6 +128,7 @@ async fn create_share_handler(
     headers: HeaderMap,
     Json(req): Json<CreateShareRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_SHARES_CREATE)?;
     let meta = request_meta(&headers);
     let created = create_share(&state.db, &state.config, &user.as_actor(), &req, &meta).await?;
     Ok(Json(serde_json::to_value(created)?))
@@ -178,6 +180,7 @@ async fn update_share_handler(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_SHARES_CREATE)?;
     let meta = request_meta(&headers);
     // FL-20 dispatch: a grant id updates the grant (role change);
     // a link-share id updates the link. The two updates take
@@ -212,6 +215,7 @@ async fn revoke_share_handler(
     Path(share_id): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_SHARES_CREATE)?;
     let meta = request_meta(&headers);
     // FL-20 dispatch, same rule as the PATCH handler: a grant id
     // revokes the grant (no notification on revoke); a link-share
@@ -236,6 +240,7 @@ async fn create_grant_handler(
     headers: HeaderMap,
     Json(req): Json<CreateGrantRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_SHARES_CREATE)?;
     let meta = request_meta(&headers);
     let created = create_grant(&state.db, &user.as_actor(), &meta, &node_id, &req).await?;
     Ok(Json(serde_json::to_value(created)?))
@@ -248,6 +253,7 @@ async fn list_node_grants_handler(
     user: CurrentUser,
     Path(node_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let items = list_grants_for_node(&state.db, &user.as_actor(), &node_id).await?;
     Ok(Json(json!({ "items": items, "next_page_token": null })))
 }
@@ -261,6 +267,7 @@ async fn list_shared_with_me_handler(
     Query(page): Query<PageParams>,
     Query(order_query): Query<SharedWithMeQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let order = match order_query.order.as_deref() {
         Some(value) => SortOrder::parse(value)?,
         None => SortOrder::Desc,
@@ -322,6 +329,7 @@ async fn list_file_shares_handler(
     Path(file_id): Path<String>,
     Query(query): Query<FileSharesQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     if let Some(sort) = query.sort.as_deref()
         && sort != "created_at"
     {

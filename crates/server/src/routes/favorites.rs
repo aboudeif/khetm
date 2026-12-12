@@ -14,6 +14,7 @@ use open_drive_core::types::{PageParams, SortOrder, SortedCursor};
 
 use super::auth::CurrentUser;
 use crate::state::AppState;
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 pub fn routes(_state: AppState) -> Router<AppState> {
     Router::new()
@@ -44,6 +45,7 @@ async fn list_handler(
     user: CurrentUser,
     Query(query): Query<FavoriteQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let page_size = PageParams {
         page_size: query.page_size,
         page_token: None,
@@ -70,6 +72,7 @@ async fn add_handler(
     user: CurrentUser,
     Path(file_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     add_favorite(&state.db, &user.as_actor(), &file_id).await?;
     Ok(Json(
         serde_json::json!({ "file_id": file_id, "is_favorite": true }),
@@ -81,6 +84,7 @@ async fn remove_handler(
     user: CurrentUser,
     Path(file_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     remove_favorite(&state.db, &user.as_actor(), &file_id).await?;
     Ok(Json(
         serde_json::json!({ "file_id": file_id, "is_favorite": false }),
@@ -93,6 +97,7 @@ async fn add_folder_handler(
     user: CurrentUser,
     Path(folder_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     add_favorite_folder(&state.db, &user.as_actor(), &folder_id).await?;
     Ok(Json(
         serde_json::json!({ "folder_id": folder_id, "is_favorite": true }),
@@ -105,6 +110,7 @@ async fn remove_folder_handler(
     user: CurrentUser,
     Path(folder_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     remove_favorite_folder(&state.db, &user.as_actor(), &folder_id).await?;
     Ok(Json(
         serde_json::json!({ "folder_id": folder_id, "is_favorite": false }),

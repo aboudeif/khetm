@@ -57,8 +57,9 @@ struct BackupStatus {
 /// it (the deployment is single-user in practice, D-05).
 async fn backup_status_handler(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_account_method()?;
     let mut backups: Vec<BackupFile> = Vec::new();
     if let Some(db_path) = Db::database_file_path(&state.config.database_url)
         && let Some(dir) = db_path

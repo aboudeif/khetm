@@ -86,6 +86,7 @@ async fn put_avatar_handler(
     user: CurrentUser,
     mut multipart: Multipart,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_account_method()?;
     let mut avatar: Option<Vec<u8>> = None;
     while let Some(mut field) = multipart
         .next_field()
@@ -132,6 +133,7 @@ async fn get_avatar_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Response> {
+    user.require_account_method()?;
     let Some((bytes, mime)) = service(&state).avatar_bytes(&state.blobs, &user.id).await? else {
         return Err(AppError::NotFound);
     };
@@ -147,9 +149,10 @@ async fn get_avatar_handler(
 /// `/api/v1` envelope untouched.
 async fn user_avatar_handler(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    user: CurrentUser,
     Path(user_id): Path<String>,
 ) -> AppResult<Response> {
+    user.require_account_method()?;
     let Some((bytes, mime)) = service(&state).avatar_bytes(&state.blobs, &user_id).await? else {
         return Err(AppError::NotFound);
     };
@@ -179,6 +182,7 @@ async fn delete_avatar_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_account_method()?;
     service(&state).delete_avatar(&user.id).await?;
     Ok(Json(json!({ "avatar_url": null })))
 }
@@ -189,6 +193,7 @@ async fn dashboard_stats_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_account_method()?;
     let stats = dashboard_stats(&state.db, &state.config, &user.id).await?;
     Ok(Json(serde_json::to_value(stats)?))
 }
@@ -208,6 +213,7 @@ async fn lookup_user_handler(
     user: CurrentUser,
     Query(query): Query<LookupQuery>,
 ) -> AppResult<Response> {
+    user.require_account_method()?;
     if let Some(retry_after) = check_search(&state, &user.id) {
         return Ok(rate_limited_response(retry_after));
     }

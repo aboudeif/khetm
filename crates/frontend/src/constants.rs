@@ -378,3 +378,26 @@ pub const WAVEFORM_BAR_HEIGHT_OFFSET: usize = 19;
 /// Range in percent of the pseudo-random waveform height sequence:
 /// bar heights span `MIN .. MIN + RANGE` percent.
 pub const WAVEFORM_BAR_HEIGHT_RANGE_PCT: usize = 72;
+
+/// API-key scopes offered in Settings, in display order:
+/// `(scope, locale key, pre-checked)`. MIRROR of
+/// `crates/core/data/api-scopes.json` (the server's single source of
+/// truth, which validates every requested scope and rejects unknown
+/// ones): there is no endpoint that lists scopes, so this list
+/// duplicates the catalogue — keep the two in step when a scope is
+/// added. `files:read` + `files:write` are pre-checked (the common
+/// integration key); share creation and tus uploads are opt-in.
+pub const API_KEY_SCOPES: [(&str, &str, bool); 4] = [
+    ("files:read", "settings.api_key_scope_files_read", true),
+    ("files:write", "settings.api_key_scope_files_write", true),
+    (
+        "shares:create",
+        "settings.api_key_scope_shares_create",
+        false,
+    ),
+    (
+        "uploads:create",
+        "settings.api_key_scope_uploads_create",
+        false,
+    ),
+];

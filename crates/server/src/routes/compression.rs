@@ -27,6 +27,7 @@ use open_drive_core::services::require_file_access;
 
 use super::auth::CurrentUser;
 use crate::state::AppState;
+use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Build the compression-report router. The `state` parameter is
 /// accepted so the merge site is explicit; the parent router in
@@ -44,6 +45,7 @@ async fn get_compression_report(
     user: CurrentUser,
     Path(file_id): Path<String>,
 ) -> AppResult<impl IntoResponse> {
+    user.require_scope(SCOPE_FILES_READ)?;
     require_file_access(&state.db, &user.as_actor(), &file_id).await?;
     let report = find_report(state.db.pool(), &file_id)
         .await?

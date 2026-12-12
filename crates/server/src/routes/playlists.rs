@@ -26,6 +26,7 @@ use open_drive_core::services::playlists::{
 use crate::state::AppState;
 
 use super::auth::CurrentUser;
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the playlists router. Paths are relative; the router is
 /// merged into the `/api/v1` nest by `app::build_router`.
@@ -45,6 +46,7 @@ async fn list_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let playlists = list_playlists(&state.db, &user.as_actor()).await?;
     Ok(Json(serde_json::to_value(playlists)?))
 }
@@ -61,6 +63,7 @@ async fn create_handler(
     user: CurrentUser,
     Json(body): Json<CreatePlaylistRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let playlist = create_playlist(&state.db, &user.as_actor(), &body.name).await?;
     Ok(Json(serde_json::to_value(playlist)?))
 }
@@ -72,6 +75,7 @@ async fn get_handler(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let playlist = get_playlist(&state.db, &user.as_actor(), &id).await?;
     Ok(Json(serde_json::to_value(playlist)?))
 }
@@ -83,6 +87,7 @@ async fn delete_handler(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let playlist = get_playlist(&state.db, &user.as_actor(), &id).await?;
     delete_playlist(&state.db, &user.as_actor(), &id).await?;
     Ok(Json(serde_json::to_value(playlist)?))
@@ -102,6 +107,7 @@ async fn add_file_handler(
     Path(id): Path<String>,
     Json(body): Json<AddFileRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let playlist = add_file_to_playlist(&state.db, &user.as_actor(), &id, &body.file_id).await?;
     Ok(Json(serde_json::to_value(playlist)?))
 }
@@ -113,6 +119,7 @@ async fn remove_file_handler(
     user: CurrentUser,
     Path((id, file_id)): Path<(String, String)>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let playlist = remove_file_from_playlist(&state.db, &user.as_actor(), &id, &file_id).await?;
     Ok(Json(serde_json::to_value(playlist)?))
 }

@@ -103,6 +103,21 @@ fn valid_compression_presets() -> AppResult<Vec<String>> {
 // Scopes data (NFR-C5: data file, not an inline table)
 // ---------------------------------------------------------------------------
 
+/// Scope: read files/folders and file-adjacent listings (GET routes).
+/// Named constants for the four catalogue entries so route code never
+/// repeats the raw strings (§6); `data/api-scopes.json` remains the
+/// single source of truth for which scopes are valid, and the
+/// catalogue test below pins these constants to that file.
+pub const SCOPE_FILES_READ: &str = "files:read";
+/// Scope: mutate files/folders (create, rename, move, delete, trash,
+/// multipart upload, favorites, playlists, classifications, comments).
+pub const SCOPE_FILES_WRITE: &str = "files:write";
+/// Scope: create, update and revoke share links and user grants.
+pub const SCOPE_SHARES_CREATE: &str = "shares:create";
+/// Scope: tus uploads and minting upload tokens (also granted by
+/// [`SCOPE_FILES_WRITE`] at those two surfaces).
+pub const SCOPE_UPLOADS_CREATE: &str = "uploads:create";
+
 /// The parsed `data/api-scopes.json` file.
 #[derive(Debug, Deserialize)]
 struct ApiScopesFile {
@@ -2164,7 +2179,7 @@ impl AuthService {
         operations: Option<Vec<String>>,
         lifetime_secs: Option<u64>,
     ) -> AppResult<UploadToken> {
-        if !key.has_scope("files:write") && !key.has_scope("uploads:create") {
+        if !key.has_scope(SCOPE_FILES_WRITE) && !key.has_scope(SCOPE_UPLOADS_CREATE) {
             return Err(AppError::Forbidden);
         }
         ensure_folder_owned(self.db.pool(), folder_id, &key.owner_id).await?;
@@ -2467,6 +2482,25 @@ mod tests {
         assert!(scopes.contains(&"shares:create".to_string()));
         assert!(scopes.contains(&"uploads:create".to_string()));
         assert!(is_valid_scope("files:read").expect("scope check"));
+        // The named constants route code uses must stay pinned to the
+        // catalogue file (a rename in one place fails here).
+        let constants = [
+            SCOPE_FILES_READ,
+            SCOPE_FILES_WRITE,
+            SCOPE_SHARES_CREATE,
+            SCOPE_UPLOADS_CREATE,
+        ];
+        for constant in constants {
+            assert!(
+                scopes.iter().any(|known| known == constant),
+                "scope constant {constant} missing from api-scopes.json"
+            );
+        }
+        assert_eq!(
+            scopes.len(),
+            constants.len(),
+            "catalogue grew: add a named constant"
+        );
         assert!(!is_valid_scope("files:delete").expect("scope check"));
         assert!(!is_valid_scope("admin:*").expect("scope check"));
         let operations = valid_upload_operations().expect("operations");

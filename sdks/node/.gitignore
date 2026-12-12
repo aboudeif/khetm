@@ -1,0 +1,7 @@
+# Build output is produced by `npm run build` (and by the `prepare`
+# script on install-from-repo); it is not committed. The repo-root
+# .gitignore already covers both names — this file keeps the package
+# self-contained when it is copied or packed on its own.
+node_modules/
+dist/
+*.tgz

@@ -15,8 +15,8 @@ use axum::extract::OptionalFromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
-use open_drive_core::error::AppError;
-use open_drive_core::services::auth_service::AuthMethod;
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::auth_service::{AuthMethod, valid_scopes};
 use open_drive_core::services::{Actor, RequestMeta};
 use open_drive_core::types::Id;
 
@@ -32,12 +32,64 @@ pub struct CurrentUser {
     /// Bearer JWT or API key is an explicit, non-ambient credential
     /// and is never CSRF-checked.
     pub method: AuthMethod,
+    /// Scopes granted to this credential (integration round, batch
+    /// B1): a session / API JWT carries every scope in the catalogue
+    /// (it represents the user, so session behaviour is unchanged);
+    /// an API key carries only its own scopes. Route handlers enforce
+    /// these via [`CurrentUser::require_scope`] — before this field
+    /// existed the scopes were dropped here and a read-only key could
+    /// delete, share and upload.
+    pub scopes: Vec<String>,
+    /// The API key's optional root-folder restriction (`None` = whole
+    /// drive; always `None` for session / API JWT). Plumbed through
+    /// for future confinement work; general routes do not confine to
+    /// it yet (upload-token minting already does, in the service).
+    pub root_folder_id: Option<String>,
 }
 
 impl CurrentUser {
     /// Convert into the service-layer [`Actor`].
     pub fn as_actor(&self) -> Actor {
         Actor::new(&self.id, self.is_admin)
+    }
+
+    /// Whether this credential grants `scope`.
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|granted| granted == scope)
+    }
+
+    /// Require `scope`, else `403 forbidden` (the same error the
+    /// account-surface guard returns for API keys; no detail about
+    /// which scope was missing is leaked beyond the stable code).
+    pub fn require_scope(&self, scope: &str) -> AppResult<()> {
+        if self.has_scope(scope) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
+
+    /// Require at least one of `scopes` (the tus / upload-token rule:
+    /// `uploads:create` OR `files:write`), else `403 forbidden`.
+    pub fn require_any_scope(&self, scopes: &[&str]) -> AppResult<()> {
+        if scopes.iter().any(|scope| self.has_scope(scope)) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
+
+    /// Forbid API-key callers on the account surface (avatar,
+    /// dashboard, lookup, backup status, …): an API key is a scoped
+    /// integration credential, never an account credential. Session
+    /// and API JWT callers pass — the same rule
+    /// `auth_api::authenticate_account` applies to the handlers that
+    /// resolve credentials from headers themselves.
+    pub fn require_account_method(&self) -> AppResult<()> {
+        match self.method {
+            AuthMethod::Session | AuthMethod::ApiJwt => Ok(()),
+            AuthMethod::ApiKey => Err(AppError::Forbidden),
+        }
     }
 }
 
@@ -112,6 +164,12 @@ pub fn request_meta(headers: &HeaderMap) -> RequestMeta {
 /// header simulates an explicit Bearer caller, never an ambient
 /// cookie, so existing mutation tests (which model API clients) are
 /// not CSRF-challenged. CSRF tests opt into `session` explicitly.
+///
+/// The simulated scopes come from `x-test-scopes` (comma-separated,
+/// e.g. `files:read` for a read-only API key) and default to every
+/// valid scope, so existing tests keep modelling a full-access
+/// caller; scope-enforcement tests opt into a restricted set (an
+/// empty header value means no scopes at all).
 pub async fn test_auth_middleware(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -136,10 +194,25 @@ pub async fn test_auth_middleware(
             Some("api_key") => AuthMethod::ApiKey,
             _ => AuthMethod::ApiJwt,
         };
+        let scopes = match request
+            .headers()
+            .get("x-test-scopes")
+            .and_then(|value| value.to_str().ok())
+        {
+            Some(raw) => raw
+                .split(',')
+                .map(str::trim)
+                .filter(|scope| !scope.is_empty())
+                .map(str::to_string)
+                .collect(),
+            None => valid_scopes().cloned().unwrap_or_default(),
+        };
         request.extensions_mut().insert(CurrentUser {
             id: user_id,
             is_admin,
             method,
+            scopes,
+            root_folder_id: None,
         });
     }
     next.run(request).await

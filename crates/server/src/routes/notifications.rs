@@ -27,6 +27,7 @@ use open_drive_core::services::notifications::{
 use open_drive_core::types::{PageParams, SortOrder};
 
 use super::auth::CurrentUser;
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 pub fn routes(_state: AppState) -> Router<AppState> {
     Router::new()
@@ -47,6 +48,7 @@ async fn preferences_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let preferences = get_notification_preferences(&state.db, &user.id).await?;
     Ok(Json(json!({ "preferences": preferences })))
 }
@@ -60,6 +62,7 @@ async fn set_preferences_handler(
     user: CurrentUser,
     Json(req): Json<SetPreferencesRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let preferences = set_notification_preferences(&state.db, &user.id, &req).await?;
     Ok(Json(json!({ "preferences": preferences })))
 }
@@ -77,6 +80,7 @@ async fn list_handler(
     user: CurrentUser,
     Query(query): Query<NotificationsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     if let Some(sort) = query.sort.as_deref()
         && sort != "created_at"
     {
@@ -103,6 +107,7 @@ async fn unread_count_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let count = unread_count(&state.db, &user.id).await?;
     Ok(Json(json!({ "unread_count": count })))
 }
@@ -112,6 +117,7 @@ async fn read_one_handler(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     mark_notification_read(&state.db, &user.id, &id).await?;
     Ok(Json(json!({ "id": id, "is_read": true })))
 }
@@ -120,6 +126,7 @@ async fn read_all_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let marked = mark_all_read(&state.db, &user.id).await?;
     Ok(Json(json!({ "marked_read": marked })))
 }

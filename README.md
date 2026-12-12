@@ -7,9 +7,14 @@ upload, browse, organise and share files and folders, with compression
 of files and images during upload, comments, per-file activity history —
 plus a free desktop app to end file/photo chaos on desktop.
 
-> **Status: under development — v0.2.0 in progress.** The foundation
-> (server skeleton, core library, migrations, CI) is in place. Auth,
-> files, sharing, comments, search and the web UI land stream by stream.
+> **Status: under development — v0.2.0, no release yet.** The app is
+> functionally complete: files, images, music, videos and documents
+> views, upload with compression, sharing (links and per-user
+> grants), comments, filename + content search, dashboard, editable
+> content classifications, notifications, trash, storage quota, and
+> scoped API keys with Node/Python/PHP SDKs for embedding it in your
+> own app. It is still pre-release software — expect rough edges,
+> and keep backups of anything you store in it.
 
 - **License:** Apache-2.0 (see `LICENSE`; the project is open-source).
 - **Stack:** Rust (axum 0.8 + SQLite WAL + sqlx), Leptos (Rust/WASM) web UI.
@@ -45,6 +50,20 @@ docker compose up --build
 
 See `docker-compose.yml`. The database and blobs live in a named volume;
 back them up with Litestream (see `litestream.yml`).
+
+## Integrate it in your app
+
+Your backend can use Open Drive as its file storage: create a scoped
+API key in Settings, then upload (resumable, via tus), list, download,
+search and create share links from Node, Python or PHP — about ten
+lines to upload a file and get a public link. Browsers never see the
+key; they upload with a short-lived token your server mints. Start
+with the [integration guide](docs/integration.md), the runnable
+examples ([Node](examples/node/README.md),
+[Python](examples/python/README.md), [PHP](examples/php/README.md)),
+and the SDKs in `sdks/` ([Node](sdks/node/README.md),
+[Python](sdks/python/README.md), [PHP](sdks/php/README.md) —
+installed from this repo for now, not on npm/PyPI/Packagist yet).
 
 ## Configuration
 
@@ -89,14 +108,29 @@ crates/core/        Shared core: config, errors, SQLite, blob store,
 crates/server/      `open-drive` binary: axum server, /healthz, /api/v1 API
 crates/frontend/    Leptos CSR web UI (English + Arabic, RTL)
 migrations/         Numbered SQLite migrations (sqlx)
+sdks/node/          Node.js/TypeScript SDK (server-to-server, API key)
+sdks/python/        Python SDK (standard library only)
+sdks/php/           PHP SDK (zero dependencies, ext-curl)
+sdk/                Browser uploader widget (minted upload token)
+examples/           Runnable upload + share-link examples (node/python/php)
+docs/               Integration guide (docs/integration.md)
 tests/e2e/          Playwright end-to-end tests
 ```
 
-## API (MVP sketch)
+## API
 
-Base: `/api/v1/`. Cursor pagination everywhere (`page_size` default 100,
-max 1000, opaque `next_page_token`). See `docs/03` in the project Drive
-folder for the full sketch; endpoints land stream by stream.
+Base: `/api/v1`. JSON responses use a `{data, meta}` envelope (errors:
+`{error: {code, message, details?, request_id}}`); cursor pagination
+everywhere (`page_size` default 100, max 1000, opaque
+`next_page_token`). Integrations authenticate with a scoped API key in
+the `X-API-Key` header (`files:read`, `files:write`, `shares:create`,
+`uploads:create` — enforced on every route; keys are forbidden on the
+account surface). Uploads are resumable via tus
+(`POST/PATCH/HEAD /api/v1/uploads`), with a multipart small-upload path
+at `POST /api/v1/files`. See the
+[integration guide](docs/integration.md) for SDKs, browser embedding
+and raw-API notes, and `API-COVERAGE.md` for the full endpoint
+inventory.
 
 ## Contributing
 

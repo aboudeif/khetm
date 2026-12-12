@@ -32,6 +32,7 @@ use crate::routes::rate_limit::{check_search, rate_limited_response};
 use crate::state::AppState;
 
 use super::auth::CurrentUser;
+use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Build the search router. Takes the shared state for the
 /// `Router<AppState>` type; handlers read state from the extractor.
@@ -89,6 +90,7 @@ async fn search_handler(
     user: CurrentUser,
     Query(params): Query<SearchQuery>,
 ) -> AppResult<Response> {
+    user.require_scope(SCOPE_FILES_READ)?;
     // Search rate limit (Phase 1, item 1.10: 120/minute per user),
     // checked before any query work: a limited request costs no FTS
     // time. A limited answer is 429 with `Retry-After`.

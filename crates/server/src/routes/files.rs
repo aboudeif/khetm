@@ -68,6 +68,7 @@ use open_drive_core::services::versions::{list_versions, restore_version};
 use open_drive_core::types::{Id, PageParams, SortOrder, SortedCursor};
 
 use super::auth::{CurrentUser, request_meta};
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Content-Type used when no detected MIME is stored yet (Stream 4's
 /// classification has not run). Never the extension (FR-F9).
@@ -140,6 +141,7 @@ pub(crate) async fn list_files_handler(
     user: CurrentUser,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     list_page(&state, &user, &query, query.trash.unwrap_or(false)).await
 }
 
@@ -155,6 +157,7 @@ pub(crate) async fn list_trash_handler(
     user: CurrentUser,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     list_page(&state, &user, &query, true).await
 }
 
@@ -213,6 +216,7 @@ pub(crate) async fn get_item_handler(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let mut item = get_item(&state.db, &user.as_actor(), &id).await?;
     match &mut item {
         ListItem::File(file) => {
@@ -271,6 +275,7 @@ pub(crate) async fn download_handler(
     headers: HeaderMap,
     Query(query): Query<DownloadQuery>,
 ) -> AppResult<Response> {
+    user.require_scope(SCOPE_FILES_READ)?;
     download_inner(
         &state,
         &user,
@@ -294,6 +299,7 @@ pub(crate) async fn download_attachment_handler(
     headers: HeaderMap,
     Query(query): Query<DownloadQuery>,
 ) -> AppResult<Response> {
+    user.require_scope(SCOPE_FILES_READ)?;
     download_inner(&state, &user, &id, &headers, query.variant.as_deref(), true).await
 }
 
@@ -490,6 +496,7 @@ pub(crate) async fn download_zip_handler(
     headers: HeaderMap,
     Json(req): Json<BulkIdsRequest>,
 ) -> AppResult<Response> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let actor = user.as_actor();
     let entries = collect_download_zip_entries(&state.db, &actor, &req.ids).await?;
     let event = open_drive_core::audit::ActivityEvent {
@@ -528,6 +535,7 @@ pub(crate) async fn bulk_restore_trash_handler(
     headers: HeaderMap,
     Json(req): Json<BulkIdsRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let outcome = restore_trash_bulk(&state.db, &user.as_actor(), &meta, &req.ids).await?;
     Ok(Json(serde_json::to_value(outcome)?))
@@ -543,6 +551,7 @@ pub(crate) async fn bulk_delete_trash_handler(
     headers: HeaderMap,
     Json(req): Json<BulkIdsRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let thumbnail_store = ThumbnailStore::from_blob_root(state.blobs.root());
     let outcome = delete_trash_bulk(
@@ -772,6 +781,7 @@ pub(crate) async fn upload_multipart_handler(
     headers: HeaderMap,
     request: Request,
 ) -> AppResult<Response> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let content_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -797,6 +807,7 @@ pub(crate) async fn create_folder_handler(
     headers: HeaderMap,
     request: Request,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let Json(req) = axum::Json::<CreateFolderRequest>::from_request(request, &state)
         .await
         .map_err(|_| AppError::validation_failed("file.invalid_create"))?;
@@ -983,6 +994,7 @@ pub(crate) async fn patch_handler(
     Path(id): Path<String>,
     Json(req): Json<PatchRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let actor = user.as_actor();
     if get_file_readable(&state.db, &actor, &id).await.is_ok() {
@@ -1040,6 +1052,7 @@ pub(crate) async fn delete_handler(
     Path(id): Path<String>,
     Query(query): Query<DeleteQuery>,
 ) -> AppResult<StatusCode> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let actor = user.as_actor();
     let permanent = query.permanent.unwrap_or(false);
@@ -1083,6 +1096,7 @@ pub(crate) async fn permanent_delete_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<StatusCode> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let actor = user.as_actor();
     let thumbnail_store = ThumbnailStore::from_blob_root(state.blobs.root());
@@ -1103,6 +1117,7 @@ pub(crate) async fn restore_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let actor = user.as_actor();
     if get_file_any_state_readable(&state.db, &actor, &id)
@@ -1144,6 +1159,7 @@ async fn list_versions_handler(
     Path(id): Path<String>,
     Query(query): Query<ListVersionsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     if let Some(sort) = query.sort.as_deref()
         && sort != "version"
     {
@@ -1167,6 +1183,7 @@ async fn restore_version_handler(
     headers: HeaderMap,
     Path((id, version_id)): Path<(String, String)>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let version = restore_version(&state.db, &user.as_actor(), &meta, &id, &version_id).await?;
     Ok(Json(serde_json::to_value(version)?))

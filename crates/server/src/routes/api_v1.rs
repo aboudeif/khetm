@@ -68,6 +68,7 @@ use super::files::{
     download_zip_handler, get_item_handler, list_files_handler, list_trash_handler, patch_handler,
     permanent_delete_handler, restore_handler,
 };
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the `/api/v1`-only router. Paths are relative; the router
 /// is merged into the `/api/v1` nest by `app::build_router`.
@@ -147,6 +148,7 @@ async fn move_node_handler(
     Path(id): Path<String>,
     Json(req): Json<MoveRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let parent_id = match req.parent_id {
         Some(parent_id) => parent_id,
@@ -187,6 +189,7 @@ async fn mark_node_comments_read_handler(
     Path(id): Path<String>,
     Json(req): Json<MarkCommentsReadRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     mark_comments_read(&state.db, &user.as_actor(), &id, &req.last_read_comment_id).await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -198,6 +201,7 @@ async fn node_path_handler(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let segments = node_path(&state.db, &user.as_actor(), &id).await?;
     Ok(Json(serde_json::to_value(segments)?))
 }
@@ -210,6 +214,7 @@ async fn activity_event_handler(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let event = get_log_event(&state.db, &user.as_actor(), &id).await?;
     Ok(Json(serde_json::to_value(event)?))
 }
@@ -232,6 +237,7 @@ async fn list_own_shares_handler(
     user: CurrentUser,
     Query(query): Query<OwnSharesQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let params = PageParams {
         page_size: query.page_size,
         page_token: query.page_token,
@@ -257,6 +263,7 @@ async fn job_handler(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let job = state.jobs.get_job_for_user(&user.as_actor(), &id).await?;
     Ok(Json(serde_json::to_value(JobDto::from(&job))?))
 }
@@ -283,6 +290,7 @@ async fn list_jobs_handler(
     user: CurrentUser,
     Query(query): Query<OwnJobsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let params = PageParams {
         page_size: query.page_size,
         page_token: query.page_token,

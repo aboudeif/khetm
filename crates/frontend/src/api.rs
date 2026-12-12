@@ -2285,10 +2285,19 @@ pub async fn list_api_keys() -> Result<ListResponse<ApiKeyItem>, ApiError> {
     fetch_page::<ApiKeyItem>("GET", &format!("{API_BASE}/api-keys"), None).await
 }
 
-pub async fn create_api_key(name: Option<&str>) -> Result<ApiKeyCreatedItem, ApiError> {
+/// Create an API key with the scopes the user picked in Settings
+/// (from `constants::API_KEY_SCOPES`; the server validates them
+/// against `crates/core/data/api-scopes.json` and rejects an empty
+/// or unknown set). The previous hardcoded list carried the invalid
+/// `shares:write` scope, so every Settings-UI creation failed
+/// validation.
+pub async fn create_api_key(
+    name: Option<&str>,
+    scopes: &[String],
+) -> Result<ApiKeyCreatedItem, ApiError> {
     let body = serde_json::json!({
         "name": name,
-        "scopes": ["files:read", "files:write", "shares:write"],
+        "scopes": scopes,
     });
     let response = fetch_json::<ApiKeyCreatedEnvelope>(
         "POST",
@@ -2873,6 +2882,40 @@ pub fn render_activity_event(event: &ActivityEvent, locale: Locale) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_scope_list_mirrors_the_server_catalogue() {
+        // Regression: the create-key body once hardcoded the invalid
+        // `shares:write` scope and Settings-UI creation always failed
+        // server validation. The offered list must be exactly the
+        // `crates/core/data/api-scopes.json` catalogue, with
+        // read+write pre-checked and shares/uploads opt-in.
+        let scopes: Vec<&str> = crate::constants::API_KEY_SCOPES
+            .iter()
+            .map(|(scope, _, _)| *scope)
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                "files:read",
+                "files:write",
+                "shares:create",
+                "uploads:create"
+            ]
+        );
+        let pre_checked: Vec<&str> = crate::constants::API_KEY_SCOPES
+            .iter()
+            .filter(|(_, _, checked)| *checked)
+            .map(|(scope, _, _)| *scope)
+            .collect();
+        assert_eq!(pre_checked, ["files:read", "files:write"]);
+        for (_, label_key, _) in crate::constants::API_KEY_SCOPES {
+            assert!(
+                label_key.starts_with("settings.api_key_scope_"),
+                "scope label must be a locale key: {label_key}"
+            );
+        }
+    }
 
     #[test]
     fn bulk_trash_outcome_deserializes_per_item_results() {

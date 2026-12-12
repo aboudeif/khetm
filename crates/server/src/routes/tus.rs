@@ -42,7 +42,9 @@ use tokio_util::io::StreamReader;
 use crate::state::AppState;
 use open_drive_core::config::MILLIS_PER_SECOND;
 use open_drive_core::error::{AppError, AppResult};
-use open_drive_core::services::auth_service::AuthService;
+use open_drive_core::services::auth_service::{
+    AuthService, SCOPE_FILES_WRITE, SCOPE_UPLOADS_CREATE,
+};
 use open_drive_core::services::{Actor, tus::TusMetadata};
 
 use open_drive_core::services::tus::{
@@ -106,10 +108,20 @@ async fn resolve_tus_caller(
         }
     }
     match user {
-        Some(user) => Ok(TusCaller {
-            actor: user.as_actor(),
-            upload_folder_id: None,
-        }),
+        Some(user) => {
+            // Batch B1: a credential resolved through `CurrentUser`
+            // (session / API JWT / API key) must hold `uploads:create`
+            // or `files:write` — the same rule upload-token minting
+            // applies. Session / API JWT carry every scope, so only a
+            // restricted API key is affected. The minted upload-JWT
+            // branch above is unchanged (folder-bound, `upload`
+            // operation checked there).
+            user.require_any_scope(&[SCOPE_UPLOADS_CREATE, SCOPE_FILES_WRITE])?;
+            Ok(TusCaller {
+                actor: user.as_actor(),
+                upload_folder_id: None,
+            })
+        }
         None => Err(AppError::Unauthorized),
     }
 }

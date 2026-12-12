@@ -30,6 +30,7 @@ use open_drive_core::services::comments::{
 use open_drive_core::types::{PageParams, SortOrder};
 
 use super::auth::{CurrentUser, request_meta};
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the comments router.
 pub fn routes(_state: AppState) -> Router<AppState> {
@@ -69,6 +70,7 @@ async fn list_comments_handler(
     Path(file_id): Path<String>,
     Query(query): Query<ListCommentsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     if let Some(sort) = query.sort.as_deref()
         && sort != "created_at"
     {
@@ -101,6 +103,7 @@ async fn create_comment_handler(
     headers: HeaderMap,
     Json(req): Json<CreateCommentRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let comment = create_comment(&state.db, &user.as_actor(), &file_id, &req, &meta).await?;
     Ok(Json(serde_json::to_value(comment)?))
@@ -113,6 +116,7 @@ async fn create_reply_handler(
     headers: HeaderMap,
     Json(req): Json<ReplyRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let comment = create_reply(
         &state.db,
@@ -139,6 +143,7 @@ async fn mark_comments_read_handler(
     Path(file_id): Path<String>,
     Json(req): Json<MarkCommentsReadRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     mark_comments_read(
         &state.db,
         &user.as_actor(),
@@ -156,6 +161,7 @@ async fn edit_comment_handler(
     headers: HeaderMap,
     Json(req): Json<EditCommentRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let comment = edit_comment(
         &state.db,
@@ -175,6 +181,7 @@ async fn delete_comment_handler(
     Path((file_id, comment_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
     let comment = delete_comment(&state.db, &user.as_actor(), &file_id, &comment_id, &meta).await?;
     Ok(Json(serde_json::to_value(comment)?))

@@ -28,6 +28,7 @@ use open_drive_core::services::activity::{
 use open_drive_core::types::{PageParams, SortOrder};
 
 use super::auth::{CurrentUser, error_response, request_meta};
+use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Default export format when the `format` query parameter is absent.
 const DEFAULT_EXPORT_FORMAT: &str = "csv";
@@ -49,6 +50,7 @@ async fn categories_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let categories = list_present_categories(&state.db, &user.as_actor()).await?;
     Ok(Json(serde_json::json!({ "categories": categories })))
 }
@@ -70,6 +72,7 @@ async fn file_timeline_handler(
     Path(file_id): Path<String>,
     Query(query): Query<TimelineQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let params = PageParams {
         page_size: query.page_size,
         page_token: query.page_token,
@@ -122,6 +125,7 @@ async fn log_handler(
     user: CurrentUser,
     Query(query): Query<LogQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let params = PageParams {
         page_size: query.page_size,
         page_token: query.page_token,
@@ -175,6 +179,12 @@ async fn export_handler(
     headers: HeaderMap,
     Query(query): Query<ExportQuery>,
 ) -> Response {
+    // A read (admin-only in the service), so `files:read` like the
+    // other activity GETs; this handler returns a raw `Response`, so
+    // the scope error is rendered explicitly.
+    if let Err(err) = user.require_scope(SCOPE_FILES_READ) {
+        return error_response(err);
+    }
     let meta = request_meta(&headers);
     let format =
         match ExportFormat::from_db_value(query.format.as_deref().unwrap_or(DEFAULT_EXPORT_FORMAT))

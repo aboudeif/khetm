@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 use open_drive_core::config::SESSION_COOKIE_NAME;
 use open_drive_core::error::{AppError, AppResult};
 use open_drive_core::services::auth_service::{
-    ApiKeyCreated, AuthContext, AuthMethod, AuthService, CreateApiKeyParams,
+    ApiKeyCreated, AuthContext, AuthMethod, AuthService, CreateApiKeyParams, SCOPE_FILES_READ,
 };
 use open_drive_core::types::{PageParams, SortOrder};
 
@@ -112,6 +112,12 @@ pub async fn auth_middleware(
             id: context.user_id,
             is_admin: context.is_admin,
             method: context.method,
+            // Batch B1: carry the credential's scopes (and the key's
+            // root-folder restriction) into the extractor so handlers
+            // can enforce them; dropping them here was the audit bug
+            // that let a read-only key mutate.
+            scopes: context.scopes,
+            root_folder_id: context.root_folder_id,
         });
     }
     next.run(request).await
@@ -570,11 +576,13 @@ async fn update_me_api_v1(
 
 /// `GET /api/v1/settings` — typed account settings (locale, theme,
 /// compression preset), stored server-side per user (decision D-05).
+/// Session or API JWT only (batch B1): settings are account surface,
+/// so an API key is forbidden here exactly as on the PATCH.
 async fn get_settings_api_v1(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
-    let context = authenticate(&state, &headers).await?;
+    let context = authenticate_account(&state, &headers).await?;
     let settings = service(&state).get_settings(&context.user_id).await?;
     Ok(Json(json!({ "settings": settings })))
 }
@@ -619,11 +627,12 @@ async fn patch_settings_api_v1(
 /// `GET /api/v1/settings/compression` — typed compression settings:
 /// the effective preset + per-format values. Compression applies to
 /// future uploads only (`future_uploads_only: true`, decision D-11).
+/// Session or API JWT only (batch B1), like the PUT.
 async fn get_compression_settings_api_v1(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
-    let context = authenticate(&state, &headers).await?;
+    let context = authenticate_account(&state, &headers).await?;
     let settings = service(&state)
         .get_compression_settings(&context.user_id)
         .await?;
@@ -678,6 +687,11 @@ async fn get_storage_usage_api_v1(
     headers: HeaderMap,
 ) -> Result<Json<Value>, AppError> {
     let context = authenticate(&state, &headers).await?;
+    // Batch B1: a read like the other GETs — an API key needs
+    // `files:read`; session / API JWT carry every scope.
+    if !context.has_scope(SCOPE_FILES_READ) {
+        return Err(AppError::Forbidden);
+    }
     let usage = service(&state).storage_usage(&context.user_id).await?;
     Ok(Json(json!({ "storage": usage })))
 }

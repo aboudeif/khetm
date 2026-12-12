@@ -27,7 +27,7 @@ use crate::api::{
 };
 use crate::components::icons::Icon;
 use crate::constants::{
-    BYTES_PER_GIB, CLASSIFICATION_LABEL_MAX_CHARS, CLASSIFICATION_LIST_MAX_ENTRIES,
+    API_KEY_SCOPES, BYTES_PER_GIB, CLASSIFICATION_LABEL_MAX_CHARS, CLASSIFICATION_LIST_MAX_ENTRIES,
     COMPRESSION_PRESET_DEFAULT, COMPRESSION_PRESETS, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX,
     JPEG_QUALITY_MAXIMUM_MAX, JPEG_QUALITY_MAXIMUM_MIN, JPEG_QUALITY_MIN, PASSWORD_MIN_CHARS,
     PERCENT_SCALE, PNG_LEVEL_DEFAULT, PNG_LEVEL_MAX, PNG_LEVEL_MAXIMUM, PNG_LEVEL_MIN,
@@ -177,6 +177,16 @@ pub fn SettingsPage() -> AnyView {
 
     let api_keys: RwSignal<Vec<ApiKeyItem>> = RwSignal::new(Vec::new());
     let new_key_name: RwSignal<String> = RwSignal::new(String::new());
+    // Scopes picked for the next key (integration round, batch B1):
+    // starts from the pre-checked entries in `API_KEY_SCOPES`
+    // (files:read + files:write); at least one must stay picked.
+    let new_key_scopes: RwSignal<Vec<String>> = RwSignal::new(
+        API_KEY_SCOPES
+            .iter()
+            .filter(|(_, _, pre_checked)| *pre_checked)
+            .map(|(scope, _, _)| scope.to_string())
+            .collect(),
+    );
     let created_key: RwSignal<Option<ApiKeyCreatedItem>> = RwSignal::new(None);
     let key_copied: RwSignal<bool> = RwSignal::new(false);
 
@@ -435,6 +445,12 @@ pub fn SettingsPage() -> AnyView {
     };
 
     let create_key_submit = move |_| {
+        let scopes = new_key_scopes.get();
+        if scopes.is_empty() {
+            // The button is disabled in this state; guard anyway so a
+            // scopeless key is never sent (the server rejects it).
+            return;
+        }
         let name_val = new_key_name.get();
         let opt_name = if name_val.trim().is_empty() {
             None
@@ -442,7 +458,7 @@ pub fn SettingsPage() -> AnyView {
             Some(name_val.trim().to_string())
         };
         spawn_local(async move {
-            match create_api_key(opt_name.as_deref()).await {
+            match create_api_key(opt_name.as_deref(), &scopes).await {
                 Ok(created) => {
                     created_key.set(Some(created));
                     key_copied.set(false);
@@ -462,6 +478,18 @@ pub fn SettingsPage() -> AnyView {
                 && let Ok(keys) = list_api_keys().await
             {
                 api_keys.set(keys.items);
+            }
+        });
+    });
+
+    let toggle_new_key_scope = Callback::new(move |(scope, checked): (String, bool)| {
+        new_key_scopes.update(|scopes| {
+            if checked {
+                if !scopes.contains(&scope) {
+                    scopes.push(scope);
+                }
+            } else {
+                scopes.retain(|picked| picked != &scope);
             }
         });
     });
@@ -511,10 +539,45 @@ pub fn SettingsPage() -> AnyView {
                                     prop:value=move || new_key_name.get()
                                     on:input=move |ev| new_key_name.set(event_target_value(&ev))
                                 />
-                                <button type="button" class="btn btn-primary" on:click=create_key_submit>
+                                <button
+                                    type="button"
+                                    class="btn btn-primary"
+                                    prop:disabled=move || new_key_scopes.get().is_empty()
+                                    on:click=create_key_submit
+                                >
                                     {move || tr("settings.api_key_create")}
                                 </button>
                             </div>
+                            <fieldset class="api-key-scopes">
+                                <legend>{move || tr("settings.api_key_scopes")}</legend>
+                                <For each=move || API_KEY_SCOPES.to_vec() key=|(scope, _, _)| *scope let:entry>
+                                    {move || {
+                                        let (scope, label_key, _) = entry;
+                                        let scope_checked = scope.to_string();
+                                        let scope_toggle = scope.to_string();
+                                        view! {
+                                            <label class="form-field checkbox-field">
+                                                <input
+                                                    type="checkbox"
+                                                    data-testid=format!("api-key-scope-{scope}")
+                                                    prop:checked=move || {
+                                                        new_key_scopes.get().iter().any(|picked| picked == &scope_checked)
+                                                    }
+                                                    on:change=move |ev| {
+                                                        toggle_new_key_scope
+                                                            .run((scope_toggle.clone(), event_target_checked(&ev)));
+                                                    }
+                                                />
+                                                <span>{move || tr(label_key)}</span>
+                                                <code dir="ltr">{scope}</code>
+                                            </label>
+                                        }
+                                    }}
+                                </For>
+                                <Show when=move || new_key_scopes.get().is_empty() fallback=|| view! { <></> }>
+                                    <p class="hint">{move || tr("settings.api_key_scopes_required")}</p>
+                                </Show>
+                            </fieldset>
                             <Show when=move || created_key.get().is_some() fallback=|| view! { <></> }>
                                 {move || created_key.get().map(|key| {
                                     let raw = key.key.clone();
@@ -537,11 +600,16 @@ pub fn SettingsPage() -> AnyView {
                                     {move || {
                                         let id_revoke = StoredValue::new(k.id.clone());
                                         let revoked = k.revoked_at.is_some();
+                                        let key_scopes = k.scopes.join(", ");
+                                        let has_scopes = !k.scopes.is_empty();
                                         view! {
                                             <li class="api-key-row">
                                                 <div>
                                                     <strong dir="auto">{k.name.clone().unwrap_or_else(|| k.prefix.clone())}</strong>
                                                     <span class="hint">{format!("{} · {}", k.prefix, format_short_date_ms(k.created_at))}</span>
+                                                    <Show when=move || has_scopes fallback=|| view! { <></> }>
+                                                        <span class="hint" dir="ltr">{key_scopes.clone()}</span>
+                                                    </Show>
                                                 </div>
                                                 <Show when=move || !revoked fallback=|| view! {
                                                     <span class="hint">{move || tr("settings.api_key_revoked")}</span>

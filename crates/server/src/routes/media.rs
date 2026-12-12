@@ -27,6 +27,7 @@ use open_drive_core::services::{file_snapshot, require_file_read_access};
 
 use super::auth::{CurrentUser, request_meta};
 use crate::state::AppState;
+use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Query parameters for the thumbnail endpoint.
 #[derive(Debug, Deserialize)]
@@ -52,6 +53,7 @@ async fn get_thumbnail(
     Query(query): Query<ThumbnailQuery>,
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let size_px = query.size.unwrap_or(THUMBNAIL_GRID_PX);
     // The allowlist is the same single list the thumbnails job
     // generates from (FL-07): no second hardcoded size list.

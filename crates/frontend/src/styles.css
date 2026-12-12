@@ -1943,6 +1943,9 @@ html[dir="rtl"] .selection-toolbar-floating { transform: translateX(50%); }
   color: var(--text);
   font: inherit;
 }
+.api-key-scopes { border: 0; padding: 0; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.api-key-scopes legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.api-key-scopes code { color: var(--muted); font-size: var(--text-sm); }
 .created-key-box { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .api-keys-list { list-style: none; padding: 0; margin: 12px 0 0; }
 .api-key-row {

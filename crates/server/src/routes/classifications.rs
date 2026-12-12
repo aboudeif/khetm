@@ -34,6 +34,7 @@ use crate::routes::rate_limit::{check_classifications, rate_limited_response};
 use crate::state::AppState;
 
 use super::auth::CurrentUser;
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the classifications router. Paths are relative; the router
 /// is merged into the `/api/v1` nest by `app::build_router`.
@@ -46,8 +47,9 @@ pub fn routes(_state: AppState) -> Router<AppState> {
 /// deployment-wide, so no per-user input is needed.
 async fn get_handler(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    user: CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
     let lists = get_classification_lists(&state.db).await?;
     Ok(Json(json!({
         "images": lists.images,
@@ -62,6 +64,7 @@ async fn put_handler(
     user: CurrentUser,
     Json(body): Json<ClassificationLists>,
 ) -> AppResult<Response> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     if let Some(retry_after) = check_classifications(&state, &user.id) {
         return Ok(rate_limited_response(retry_after));
     }
@@ -90,6 +93,7 @@ pub async fn patch_classification_handler(
     Path(id): Path<String>,
     Json(body): Json<PatchClassificationRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
     let node = set_file_classification(
         &state.db,
         &user.as_actor(),
