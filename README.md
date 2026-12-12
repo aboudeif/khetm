@@ -1,4 +1,4 @@
-# Khetm (ختم)
+# Khetm
 
 > **Status: early / experimental — foundation stage.**
 > Khetm is a new, independent open-source project. The social-network
@@ -15,10 +15,10 @@ privately.
 
 ## Name
 
-**Khetm** comes from Ancient Egyptian **ḫtm**, meaning a seal, a sealed
-storehouse, or a fortress. In Arabic it is written **ختم**. The name
-reflects the idea of a trusted place where valuable things are kept,
-sealed, and shared on the owner's terms.
+**Khetm** comes from Ancient Egyptian **ḫtm** (𓐍𓏏𓅓), meaning a seal, a
+sealed storehouse, or a fortress. The name reflects the idea of a trusted
+place where valuable things are kept, sealed, and shared on the owner's
+terms.
 
 ## Origin
 

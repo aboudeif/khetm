@@ -8,7 +8,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Khetm foundation fork (2026-12-12): Khetm (Ancient Egyptian ḫtm,
-  seal/sealed storehouse; Arabic ختم) starts as an independent
+  seal/sealed storehouse) starts as an independent
   open-source project forked from Open Drive, aiming to become a
   social network for sharing media/files and collaborating on them.
   Khetm as a whole is licensed AGPL-3.0 with a Contributor License
