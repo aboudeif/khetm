@@ -1,9 +1,9 @@
 /**
- * open-drive-sdk — typed Node.js/TypeScript client for a self-hosted
+ * open-drive — typed Node.js/TypeScript client for a self-hosted
  * Open Drive server. Zero runtime dependencies (Node >= 18).
  *
  * ```ts
- * import { OpenDriveClient } from 'open-drive-sdk';
+ * import { OpenDriveClient } from 'open-drive';
  *
  * const drive = new OpenDriveClient({
  *   baseUrl: process.env.OPEN_DRIVE_URL,

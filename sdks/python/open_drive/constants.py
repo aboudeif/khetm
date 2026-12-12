@@ -6,8 +6,9 @@ The base URL and API key are never constants — they come from the
 ``OpenDriveClient`` constructor.
 """
 
-#: SDK version, matching the Open Drive server release it targets.
-SDK_VERSION = "0.2.0"
+#: SDK version. Versioned independently of the Open Drive server;
+#: keep in sync with ``version`` in ``sdks/python/pyproject.toml``.
+SDK_VERSION = "0.1.0"
 
 #: Path prefix of the versioned HTTP API on every Open Drive server.
 API_PREFIX = "/api/v1"
@@ -16,7 +17,7 @@ API_PREFIX = "/api/v1"
 API_KEY_HEADER = "X-API-Key"
 
 #: User-Agent sent with every request (identifies the SDK, no secrets).
-USER_AGENT = f"open-drive-sdk-python/{SDK_VERSION}"
+USER_AGENT = f"open-drive-python/{SDK_VERSION}"
 
 #: Default per-request timeout in seconds (connect + read of one
 #: request; a tus upload is many requests, each bounded by this).

@@ -63,7 +63,8 @@ examples ([Node](examples/node/README.md),
 [Python](examples/python/README.md), [PHP](examples/php/README.md)),
 and the SDKs in `sdks/` ([Node](sdks/node/README.md),
 [Python](sdks/python/README.md), [PHP](sdks/php/README.md) —
-installed from this repo for now, not on npm/PyPI/Packagist yet).
+installed from this repo for now; registry publishing is prepared
+but not done yet, see [PUBLISHING.md](PUBLISHING.md)).
 
 ## Configuration
 

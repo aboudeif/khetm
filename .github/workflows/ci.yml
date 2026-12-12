@@ -4,7 +4,9 @@
 # local Cargo exists — see COMPLIANCE.md §2), fmt,
 # clippy, test, build, audit (cargo-audit report-only + cargo-deny hard
 # gate), frontend (trunk build), e2e (Playwright smoke test against the
-# real server). No `continue-on-error` except the cargo-audit step.
+# real server), sdk-node / sdk-php / sdk-python (SDK test suites in
+# sdks/, added 2026-12-12 with Abdullah's approval). No
+# `continue-on-error` except the cargo-audit step.
 name: CI
 
 on:
@@ -214,3 +216,54 @@ jobs:
           curl -fsS http://127.0.0.1:3000/healthz
           cd tests/e2e
           npx playwright test
+
+  sdk-node:
+    name: sdk-node
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dev dependencies (locked)
+        working-directory: sdks/node
+        run: npm ci
+      - name: Run Node SDK tests
+        working-directory: sdks/node
+        run: npm test
+
+  sdk-php:
+    name: sdk-php
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, json
+          tools: composer
+      - name: Validate composer.json
+        working-directory: sdks/php
+        run: composer validate --strict
+      - name: Lint PHP SDK sources
+        working-directory: sdks/php
+        run: |
+          for f in src/*.php tests/*.php; do php -l "$f"; done
+      - name: Run PHP SDK checks
+        working-directory: sdks/php
+        run: php tests/run.php
+
+  sdk-python:
+    name: sdk-python
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run Python SDK tests
+        working-directory: sdks/python
+        run: python -m unittest discover -s tests -v

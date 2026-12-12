@@ -3,6 +3,24 @@
 All notable changes to Open Drive are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- SDK publishing preparation + SDK CI coverage (2026-12-12, Abdullah
+  approved both): the Node/Python/PHP SDKs are renamed to their
+  registry names (`open-drive` on npm, `open-drive` on PyPI,
+  `aboudeif/open-drive` on Packagist — availability verified, nothing
+  published yet) and versioned independently of the server, starting
+  at 0.1.0. Package metadata completed for all three registries
+  (npm `files` whitelist + `publishConfig`, PyPI classifiers/URLs/
+  LICENSE/MANIFEST.in, Composer support URLs); `PUBLISHING.md` is the
+  per-registry release runbook, including the finding that Packagist
+  cannot publish `sdks/php` from this monorepo and needs a
+  subtree-split mirror repo. CI gains `sdk-node`, `sdk-php` (with
+  `composer validate --strict`) and `sdk-python` jobs running the SDK
+  suites on every push. No app version bump (stays 0.2.0).
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

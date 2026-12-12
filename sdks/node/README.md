@@ -1,4 +1,4 @@
-# open-drive-sdk (Node.js / TypeScript)
+# open-drive (Node.js / TypeScript)
 
 Typed server-to-server client for a self-hosted
 [Open Drive](https://github.com/aboudeif/open-drive) server:
@@ -9,8 +9,12 @@ and minting short-lived upload tokens for browser embedding.
 - Auth is an API key (`X-API-Key` header), created in the server's
   Settings. The key is only ever sent to the `baseUrl` you configure
   and is never logged.
-- Version **0.2.0**, matching the server release it targets.
-  **Not published to npm yet** — install from the repository (below).
+- Version **0.1.0**. SDK versions start at 0.1.0 and are versioned
+  independently of the server (currently 0.2.0).
+  **Not published to npm yet** — registry publishing is prepared
+  (the npm package name will be `open-drive`), but until it is
+  actually published, install from the repository (below);
+  `npm install open-drive` does not work yet.
 
 > Building for the browser instead? Do not put an API key in a web
 > page. Mint a short-lived token on your server with
@@ -38,15 +42,15 @@ npm install /path/to/open-drive/sdks/node
 ```sh
 cd open-drive/sdks/node
 npm install        # dev dependencies, needed to build
-npm pack           # produces open-drive-sdk-0.2.0.tgz
+npm pack           # produces open-drive-0.1.0.tgz
 cd your-project
-npm install /path/to/open-drive-sdk-0.2.0.tgz
+npm install /path/to/open-drive-0.1.0.tgz
 ```
 
 ## Quickstart
 
 ```ts
-import { OpenDriveClient } from 'open-drive-sdk';
+import { OpenDriveClient } from 'open-drive';
 
 const drive = new OpenDriveClient({
   baseUrl: process.env.OPEN_DRIVE_URL,      // e.g. https://drive.example.com
@@ -111,7 +115,7 @@ in that case (and that path needs `files:write`).
 Every method rejects with `OpenDriveError`:
 
 ```ts
-import { OpenDriveError } from 'open-drive-sdk';
+import { OpenDriveError } from 'open-drive';
 
 try {
   await drive.getNode(id);
@@ -150,9 +154,12 @@ const { token } = await drive.createUploadToken({ folderId });
 
 ## Versioning
 
-The SDK version tracks the server release (0.2.0 ↔ server 0.2.0).
-It is not on npm yet; publishing is a separate, deliberate step.
-Until then, pin the repository commit you install from.
+SDK versions start at 0.1.0 and are independent of the server
+version (server 0.2.0 at the time of writing) — a version bump
+here means the client changed, not necessarily the server.
+Registry publishing is prepared under the npm name `open-drive`,
+but the package is not published yet; until it is, install from
+the repository and pin the commit you install from.
 
 ## Development
 

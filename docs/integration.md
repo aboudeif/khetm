@@ -118,7 +118,7 @@ environment.
 [SDK](../sdks/node/README.md)):
 
 ```ts
-import { OpenDriveClient } from 'open-drive-sdk';
+import { OpenDriveClient } from 'open-drive';
 
 const drive = new OpenDriveClient({
   baseUrl: process.env.OPEN_DRIVE_URL,      // e.g. https://drive.example.com
@@ -175,17 +175,19 @@ need them again.
 
 ## SDKs
 
-Three server-side SDKs, all zero-dependency and versioned with the
-server (0.2.0). **None of them is published to a package registry
-yet** (no npm, PyPI or Packagist release) — install from a clone of
-this repository, and pin the commit you install from. Each SDK
-README has the full method reference and install details.
+Three server-side SDKs, all zero-dependency, versioned independently
+of the server (each starts at 0.1.0). **None of them is published to
+a package registry yet** (no npm, PyPI or Packagist release) —
+publishing is prepared (see [PUBLISHING.md](../PUBLISHING.md)) but
+until the first release, install from a clone of this repository and
+pin the commit you install from. Each SDK README has the full method
+reference and install details.
 
 | SDK | Package | Requirements | Install from the repo |
 |---|---|---|---|
-| [Node / TypeScript](../sdks/node/README.md) | `open-drive-sdk` | Node ≥ 18, built-in `fetch` | `npm install /path/to/open-drive/sdks/node` (the `prepare` script compiles the TypeScript on install), or `npm pack` a tarball in `sdks/node` and install that. npm cannot install from a git subdirectory, so `npm install github:…` does not work. |
-| [Python](../sdks/python/README.md) | `open_drive` (distribution `open-drive-sdk`) | Python ≥ 3.10, standard library only | `pip install ./sdks/python`, or skip installing: `PYTHONPATH=sdks/python python3 your_script.py` |
-| [PHP](../sdks/php/README.md) | `aboudeif/open-drive-sdk` | PHP ≥ 8.1, `ext-curl` + `ext-json`; framework-free (Laravel-friendly) | Composer [path repository](https://getcomposer.org/doc/05-repositories.md#path) pointing at `sdks/php`, or require the source files directly (see the SDK README) |
+| [Node / TypeScript](../sdks/node/README.md) | `open-drive` | Node ≥ 18, built-in `fetch` | `npm install /path/to/open-drive/sdks/node` (the `prepare` script compiles the TypeScript on install), or `npm pack` a tarball in `sdks/node` and install that. npm cannot install from a git subdirectory, so `npm install github:…` does not work. |
+| [Python](../sdks/python/README.md) | `open_drive` (distribution `open-drive`) | Python ≥ 3.10, standard library only | `pip install ./sdks/python`, or skip installing: `PYTHONPATH=sdks/python python3 your_script.py` |
+| [PHP](../sdks/php/README.md) | `aboudeif/open-drive` | PHP ≥ 8.1, `ext-curl` + `ext-json`; framework-free (Laravel-friendly) | Composer [path repository](https://getcomposer.org/doc/05-repositories.md#path) pointing at `sdks/php`, or require the source files directly (see the SDK README) |
 
 ### Methods
 

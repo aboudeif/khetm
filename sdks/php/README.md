@@ -1,6 +1,6 @@
 # Open Drive PHP SDK
 
-Server-to-server PHP client for [Open Drive](../../README.md), the
+Server-to-server PHP client for [Open Drive](https://github.com/aboudeif/open-drive), the
 self-hosted open-source drive. Upload files from your site or backend
 (resumable, via tus), organise folders, create share links, search, and
 mint short-lived tokens for browser uploads.
@@ -11,10 +11,12 @@ mint short-lived tokens for browser uploads.
 - **Resumable uploads** — `uploadFile()` speaks tus 1.0.0, resumes from
   the server offset after a conflict, and waits for processing to finish.
 
-> **Not on Packagist yet.** Install from this repository (below). The
-> package name is `aboudeif/open-drive-sdk`; there is deliberately no
-> `version` field in `composer.json` — when it is published, versions
-> will come from git tags.
+> **Not on Packagist yet.** Install from this repository (below).
+> Packagist publishing is prepared under the package name
+> `aboudeif/open-drive`, but it has not been published yet, so
+> `composer require aboudeif/open-drive` does not work yet. There is
+> deliberately no `version` field in `composer.json` — when it is
+> published, versions will come from git tags.
 
 ## Install
 
@@ -33,13 +35,13 @@ point Composer at this folder with a
         }
     ],
     "require": {
-        "aboudeif/open-drive-sdk": "*@dev"
+        "aboudeif/open-drive": "*@dev"
     }
 }
 ```
 
 ```bash
-composer update aboudeif/open-drive-sdk
+composer update aboudeif/open-drive
 ```
 
 No Composer? Require the three source files directly, or register the
@@ -73,7 +75,7 @@ $share = $drive->createShareLink(['file_id' => $uploaded['file_id']]);
 echo $share['url'], PHP_EOL;
 ```
 
-A runnable version is in [`examples/php`](../../examples/php).
+A runnable version is in [`examples/php`](https://github.com/aboudeif/open-drive/tree/main/examples/php).
 
 ## API
 
@@ -144,7 +146,7 @@ Notes:
 
 Never expose your API key to a browser. Instead, mint a short-lived,
 folder-bound upload token on your server and hand it to the JS SDK
-([`sdk/open-drive-sdk.js`](../../sdk/open-drive-sdk.js)):
+([`sdk/open-drive-sdk.js`](https://github.com/aboudeif/open-drive/blob/main/sdk/open-drive-sdk.js)):
 
 ```php
 $token = $drive->createUploadToken($folderId);   // ['token' => 'eyJ…', …]
