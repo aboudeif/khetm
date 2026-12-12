@@ -25,7 +25,7 @@
 //! - `POST /api/v1/files/{id}/versions/{version_id}/restore` — restore a
 //!   version
 //!
-//! Handlers are thin adapters over `open_drive_core::services::files`
+//! Handlers are thin adapters over `khetm_core::services::files`
 //! and `versions`. No business rule lives here.
 
 use std::path::PathBuf;
@@ -47,13 +47,13 @@ use serde::Deserialize;
 use tokio_util::io::ReaderStream;
 
 use crate::state::AppState;
-use open_drive_core::BlobStore;
-use open_drive_core::config::{
+use khetm_core::BlobStore;
+use khetm_core::config::{
     DOWNLOAD_ZIP_FILENAME, MULTIPART_FORM_OVERHEAD_BYTES, SMALL_UPLOAD_MAX_BYTES,
 };
-use open_drive_core::error::{AppError, AppResult};
-use open_drive_core::services::Actor;
-use open_drive_core::services::files::{
+use khetm_core::error::{AppError, AppResult};
+use khetm_core::services::Actor;
+use khetm_core::services::files::{
     DownloadTarget, FileDto, FolderZipEntry, ListChildrenParams, ListItem, NodeSortKey,
     RangeOutcome, collect_download_zip_entries, collect_folder_zip_entries, create_folder,
     delete_trash_bulk, enrich_file_favorites, enrich_folder_aggregates, enrich_folder_favorites,
@@ -63,12 +63,12 @@ use open_drive_core::services::files::{
     rename_or_move_file, rename_or_move_folder, restore_file, restore_folder, restore_trash_bulk,
     trash_file, trash_folder, write_folder_zip,
 };
-use open_drive_core::services::media::ThumbnailStore;
-use open_drive_core::services::versions::{list_versions, restore_version};
-use open_drive_core::types::{Id, PageParams, SortOrder, SortedCursor};
+use khetm_core::services::media::ThumbnailStore;
+use khetm_core::services::versions::{list_versions, restore_version};
+use khetm_core::types::{Id, PageParams, SortOrder, SortedCursor};
 
 use super::auth::{CurrentUser, request_meta};
-use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Content-Type used when no detected MIME is stored yet (Stream 4's
 /// classification has not run). Never the extension (FR-F9).
@@ -338,7 +338,7 @@ async fn download_inner(
                     Ok(tx) => tx,
                     Err(_) => return,
                 };
-                let mut event = open_drive_core::audit::ActivityEvent::file_action(
+                let mut event = khetm_core::audit::ActivityEvent::file_action(
                     &actor.user_id,
                     "file.downloaded",
                     &file_id,
@@ -347,10 +347,7 @@ async fn download_inner(
                 event.actor_ip = meta.actor_ip.clone();
                 event.user_agent = meta.user_agent.clone();
                 event.correlation_id = meta.correlation_id.clone();
-                if open_drive_core::audit::record(&mut tx, &event)
-                    .await
-                    .is_ok()
-                {
+                if khetm_core::audit::record(&mut tx, &event).await.is_ok() {
                     let _ = tx.commit().await;
                 }
             });
@@ -382,7 +379,7 @@ async fn serve_folder_zip(
 ) -> AppResult<Response> {
     let actor = user.as_actor();
     let (folder_name, entries) = collect_folder_zip_entries(&state.db, &actor, folder_id).await?;
-    let mut event = open_drive_core::audit::ActivityEvent::file_action(
+    let mut event = khetm_core::audit::ActivityEvent::file_action(
         &actor.user_id,
         "system.bulk_download",
         folder_id,
@@ -425,7 +422,7 @@ async fn build_and_stream_zip(
     headers: &HeaderMap,
     entries: Vec<FolderZipEntry>,
     archive_name: &str,
-    mut event: open_drive_core::audit::ActivityEvent,
+    mut event: khetm_core::audit::ActivityEvent,
 ) -> AppResult<Response> {
     let total_bytes: u64 = entries.iter().map(|entry| entry.size_bytes).sum();
     let entry_count = entries.len();
@@ -461,10 +458,7 @@ async fn build_and_stream_zip(
         event.actor_ip = meta.actor_ip.clone();
         event.user_agent = meta.user_agent.clone();
         event.correlation_id = meta.correlation_id.clone();
-        if open_drive_core::audit::record(&mut tx, &event)
-            .await
-            .is_ok()
-        {
+        if khetm_core::audit::record(&mut tx, &event).await.is_ok() {
             let _ = tx.commit().await;
         }
     });
@@ -499,9 +493,9 @@ pub(crate) async fn download_zip_handler(
     user.require_scope(SCOPE_FILES_READ)?;
     let actor = user.as_actor();
     let entries = collect_download_zip_entries(&state.db, &actor, &req.ids).await?;
-    let event = open_drive_core::audit::ActivityEvent {
+    let event = khetm_core::audit::ActivityEvent {
         actor_id: Some(actor.user_id.clone()),
-        actor_kind: open_drive_core::audit::ActorKind::User,
+        actor_kind: khetm_core::audit::ActorKind::User,
         actor_label: None,
         actor_ip: None,
         user_agent: None,
@@ -509,7 +503,7 @@ pub(crate) async fn download_zip_handler(
         target_type: Some("nodes".to_string()),
         target_id: None,
         file_id: None,
-        outcome: open_drive_core::audit::Outcome::Success,
+        outcome: khetm_core::audit::Outcome::Success,
         file_name_snapshot: Some(DOWNLOAD_ZIP_FILENAME.to_string()),
         file_path_snapshot: None,
         version_id: None,

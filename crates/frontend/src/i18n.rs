@@ -26,7 +26,7 @@ use std::sync::OnceLock;
 use leptos::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
-use crate::constants::LOCALE_STORAGE_KEY;
+use crate::constants::{LEGACY_LOCALE_STORAGE_KEY, LOCALE_STORAGE_KEY};
 
 /// Supported UI locales.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -297,9 +297,8 @@ pub fn available_locales() -> &'static [Locale] {
 fn stored_locale() -> Locale {
     #[cfg(target_arch = "wasm32")]
     {
-        let stored = web_sys::window()
-            .and_then(|window| window.local_storage().ok().flatten())
-            .and_then(|storage| storage.get_item(LOCALE_STORAGE_KEY).ok().flatten());
+        let stored =
+            crate::dom::storage_get_migrating(LOCALE_STORAGE_KEY, LEGACY_LOCALE_STORAGE_KEY);
         match stored.as_deref() {
             Some(code) => Locale::from_code(code),
             None => Locale::default(),
@@ -414,7 +413,7 @@ mod tests {
 
     #[test]
     fn locales_contain_the_skeleton_keys() {
-        assert_eq!(t("app.title", Locale::En), "Open Drive");
+        assert_eq!(t("app.title", Locale::En), "Khetm");
         assert_eq!(t("app.tagline", Locale::Ar), "ملفاتك، تحت سيطرتك");
     }
 

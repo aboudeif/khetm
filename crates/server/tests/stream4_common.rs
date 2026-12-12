@@ -35,15 +35,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use open_drive::routes::api_v1::routes as api_v1_routes;
-use open_drive::routes::auth::test_auth_middleware;
-use open_drive::routes::compression::routes as compression_routes;
-use open_drive::routes::media::routes as media_routes;
-use open_drive::state::AppState;
-use open_drive_core::config::Config;
-use open_drive_core::db::{Db, now_epoch_ms};
-use open_drive_core::hash::hash_bytes;
-use open_drive_core::storage::{BlobStore, LocalBlobStore};
+use khetm::routes::api_v1::routes as api_v1_routes;
+use khetm::routes::auth::test_auth_middleware;
+use khetm::routes::compression::routes as compression_routes;
+use khetm::routes::media::routes as media_routes;
+use khetm::state::AppState;
+use khetm_core::config::Config;
+use khetm_core::db::{Db, now_epoch_ms};
+use khetm_core::hash::hash_bytes;
+use khetm_core::storage::{BlobStore, LocalBlobStore};
 
 /// A test app plus its database, config, blob store and temp dir.
 pub struct Stream4App {
@@ -62,16 +62,16 @@ pub async fn stream4_app() -> Stream4App {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("open-drive-stream4-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!("khetm-stream4-test-{nanos}"));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();
     vars.insert(
-        "OPEN_DRIVE_DATABASE_URL".to_string(),
+        "KHETM_DATABASE_URL".to_string(),
         format!("sqlite://{}", db_path.display()),
     );
     vars.insert(
-        "OPEN_DRIVE_SECRET_KEY".to_string(),
+        "KHETM_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     let config = Arc::new(Config::from_map(&vars).expect("test config must load"));
@@ -335,7 +335,7 @@ pub async fn run_job(
     version_id: &str,
     blob_hash: &str,
 ) {
-    use open_drive_core::services::job_handlers::{JobCtx, dispatch};
+    use khetm_core::services::job_handlers::{JobCtx, dispatch};
     let ctx = JobCtx::new(app.config.clone(), app.db.clone(), app.blobs.clone());
     dispatch(
         kind,

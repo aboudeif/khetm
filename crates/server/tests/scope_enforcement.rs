@@ -24,12 +24,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use common::{call_raw, seed_fixture};
-use open_drive::app::build_router;
-use open_drive::routes::auth::test_auth_middleware;
-use open_drive::state::AppState;
-use open_drive_core::config::Config;
-use open_drive_core::db::Db;
-use open_drive_core::storage::LocalBlobStore;
+use khetm::app::build_router;
+use khetm::routes::auth::test_auth_middleware;
+use khetm::state::AppState;
+use khetm_core::config::Config;
+use khetm_core::db::Db;
+use khetm_core::storage::LocalBlobStore;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -47,16 +47,16 @@ async fn test_app() -> ScopeApp {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("open-drive-scope-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!("khetm-scope-test-{nanos}"));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();
     vars.insert(
-        "OPEN_DRIVE_DATABASE_URL".to_string(),
+        "KHETM_DATABASE_URL".to_string(),
         format!("sqlite://{}", db_path.display()),
     );
     vars.insert(
-        "OPEN_DRIVE_SECRET_KEY".to_string(),
+        "KHETM_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     let config = Config::from_map(&vars).expect("test config must load");
@@ -420,7 +420,7 @@ fn cookie_and_csrf(headers: &HeaderMap) -> (String, String) {
     for value in headers.get_all("set-cookie") {
         let value = value.to_str().expect("Set-Cookie ASCII");
         let pair = value.split(';').next().expect("cookie pair");
-        if let Some(token) = pair.strip_prefix("open_drive_csrf=") {
+        if let Some(token) = pair.strip_prefix("khetm_csrf=") {
             csrf = token.to_string();
         }
         pairs.push(pair.to_string());

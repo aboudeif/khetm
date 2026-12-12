@@ -130,16 +130,16 @@ pub fn build_router(state: AppState) -> Router {
 
 /// Fallback for unmatched `/api/v1/*` paths: the standard 404 error
 /// (see [`build_router`]).
-async fn api_v1_not_found() -> open_drive_core::error::AppError {
-    open_drive_core::error::AppError::NotFound
+async fn api_v1_not_found() -> khetm_core::error::AppError {
+    khetm_core::error::AppError::NotFound
 }
 
 /// Handler for any former legacy `/v1…` path: the standard 404 error
 /// (see [`build_router`]). The body is the bare standard error
 /// (`{"code": "not_found", …}`) — this route sits outside the
 /// `/api/v1` nest, so the envelope middleware does not apply.
-async fn legacy_v1_gone() -> open_drive_core::error::AppError {
-    open_drive_core::error::AppError::NotFound
+async fn legacy_v1_gone() -> khetm_core::error::AppError {
+    khetm_core::error::AppError::NotFound
 }
 
 /// Liveness endpoint: `{"status":"ok"}`. Used by the e2e smoke test and
@@ -181,15 +181,15 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use open_drive_core::config::Config;
-    use open_drive_core::db::Db;
-    use open_drive_core::storage::LocalBlobStore;
+    use khetm_core::config::Config;
+    use khetm_core::db::Db;
+    use khetm_core::storage::LocalBlobStore;
     use sqlx::SqlitePool;
 
     fn test_state() -> AppState {
         let mut vars = HashMap::new();
         vars.insert(
-            "OPEN_DRIVE_SECRET_KEY".to_string(),
+            "KHETM_SECRET_KEY".to_string(),
             "test-only-secret-key".to_string(),
         );
         let config = Config::from_map(&vars).expect("test config");
@@ -199,7 +199,7 @@ mod tests {
         AppState::new(
             Arc::new(config),
             Db::from_pool(pool),
-            LocalBlobStore::new(PathBuf::from("/tmp/open-drive-test-blobs")),
+            LocalBlobStore::new(PathBuf::from("/tmp/khetm-test-blobs")),
         )
     }
 

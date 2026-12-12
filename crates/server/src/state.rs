@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use open_drive_core::config::Config;
-use open_drive_core::db::Db;
-use open_drive_core::jobs::JobQueue;
-use open_drive_core::services::auth_service::RateLimiter;
-use open_drive_core::storage::LocalBlobStore;
+use khetm_core::config::Config;
+use khetm_core::db::Db;
+use khetm_core::jobs::JobQueue;
+use khetm_core::services::auth_service::RateLimiter;
+use khetm_core::storage::LocalBlobStore;
 
 /// Everything a handler needs. Later streams extend this struct (e.g.
 /// rate limiters, the tus store, the session store) — they do not create

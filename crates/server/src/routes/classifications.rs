@@ -15,7 +15,7 @@
 //!
 //! Thin translation layer: no business rule lives in a handler — the
 //! lists, validation and re-pointing all live in
-//! `open-drive-core`'s classifications service.
+//! `khetm-core`'s classifications service.
 
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
@@ -24,8 +24,8 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use open_drive_core::error::AppResult;
-use open_drive_core::services::classifications::{
+use khetm_core::error::AppResult;
+use khetm_core::services::classifications::{
     ClassificationLists, get_classification_lists, set_file_classification,
     update_classification_lists,
 };
@@ -34,7 +34,7 @@ use crate::routes::rate_limit::{check_classifications, rate_limited_response};
 use crate::state::AppState;
 
 use super::auth::CurrentUser;
-use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the classifications router. Paths are relative; the router
 /// is merged into the `/api/v1` nest by `app::build_router`.

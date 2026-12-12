@@ -1,11 +1,14 @@
-# Open Drive
+# Khetm
 
 **Open-source Google Drive alternative in Rust — self-hosted, single binary.**
 
-Open Drive is a file drive programmers can embed in their own websites:
-upload, browse, organise and share files and folders, with compression
-of files and images during upload, comments, per-file activity history —
-plus a free desktop app to end file/photo chaos on desktop.
+Khetm (from Ancient Egyptian *ḫtm* — seal, sealed storehouse or
+fortress; Arabic ختم) is a file drive programmers can embed in their
+own websites: upload, browse, organise and share files and folders,
+with compression of files and images during upload, comments,
+per-file activity history — plus a free desktop app to end file/photo
+chaos on desktop. Khetm was formerly named Open Drive (renamed
+2026-12-12, before any registry publication under the old name).
 
 > **Status: under development — v0.2.0, no release yet.** The app is
 > functionally complete: files, images, music, videos and documents
@@ -18,7 +21,8 @@ plus a free desktop app to end file/photo chaos on desktop.
 
 - **License:** Apache-2.0 (see `LICENSE`; the project is open-source).
 - **Stack:** Rust (axum 0.8 + SQLite WAL + sqlx), Leptos (Rust/WASM) web UI.
-- **Deployment:** one binary, no mandatory database server, no paid service.
+- **Deployment:** one binary (`khetm`), no mandatory database server,
+  no paid service. Source: <https://github.com/aboudeif/khetm>.
 
 ## Quickstart
 
@@ -48,12 +52,14 @@ serves a placeholder page and still answers the API.
 docker compose up --build
 ```
 
-See `docker-compose.yml`. The database and blobs live in a named volume;
-back them up with Litestream (see `litestream.yml`).
+See `docker-compose.yml` (service and image `khetm:0.2.0`). The
+database and blobs live in a named volume; back them up with
+Litestream (see `litestream.yml`). Existing installs: see the
+compatibility note under [Configuration](#configuration).
 
 ## Integrate it in your app
 
-Your backend can use Open Drive as its file storage: create a scoped
+Your backend can use Khetm as its file storage: create a scoped
 API key in Settings, then upload (resumable, via tus), list, download,
 search and create share links from Node, Python or PHP — about ten
 lines to upload a file and get a public link. Browsers never see the
@@ -61,58 +67,70 @@ key; they upload with a short-lived token your server mints. Start
 with the [integration guide](docs/integration.md), the runnable
 examples ([Node](examples/node/README.md),
 [Python](examples/python/README.md), [PHP](examples/php/README.md)),
-and the SDKs in `sdks/` ([Node](sdks/node/README.md),
-[Python](sdks/python/README.md), [PHP](sdks/php/README.md) —
-installed from this repo for now; registry publishing is prepared
-but not done yet, see [PUBLISHING.md](PUBLISHING.md)).
+and the SDKs in `sdks/` ([Node](sdks/node/README.md) — npm package
+`khetm`; [Python](sdks/python/README.md) — PyPI package `khetm`,
+import `khetm`; [PHP](sdks/php/README.md) — Composer package
+`aboudeif/khetm`, published via the read-only mirror
+<https://github.com/aboudeif/khetm-php-sdk>). The browser uploader
+is `sdk/khetm-sdk.js`. The SDKs are installed from this repo for
+now; registry publishing is prepared but not done yet, see
+[PUBLISHING.md](PUBLISHING.md).
 
 ## Configuration
 
 Everything is configured through environment variables prefixed with
-`OPEN_DRIVE_` (see `crates/core/src/config.rs` — the single
+`KHETM_` (see `crates/core/src/config.rs` — the single
 authoritative config/defaults module). No secret or
 environment-dependent value is hardcoded.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPEN_DRIVE_HOST` | `127.0.0.1` | Bind address |
-| `OPEN_DRIVE_PORT` | `3000` | HTTP port |
-| `OPEN_DRIVE_PUBLIC_URL` | `http://127.0.0.1:3000` | Public base URL for share links (FR-O2) |
-| `OPEN_DRIVE_LOG_LEVEL` | `info` | Tracing log filter |
-| `OPEN_DRIVE_DATABASE_URL` | `sqlite://data/open-drive.db` | SQLite database |
-| `OPEN_DRIVE_BLOB_ROOT` | `data/blobs` | Content-addressed blob store |
-| `OPEN_DRIVE_STAGING_DIR` | `data/staging` | In-progress tus upload staging |
-| `OPEN_DRIVE_FRONTEND_DIST_DIR` | `crates/frontend/dist` | Built frontend to serve |
-| `OPEN_DRIVE_SECRET_KEY` | *(ephemeral, generated)* | Token signing secret — **set this in production** |
-| `OPEN_DRIVE_PAGE_SIZE_DEFAULT` | `100` | Default list page size (max 1000) |
-| `OPEN_DRIVE_UPLOAD_JWT_LIFETIME_SECS` | `600` | Upload-JWT lifetime, 5–15 min (FR-E4) |
-| `OPEN_DRIVE_SESSION_EXPIRY_SECS` | `2592000` | Web session expiry (30 days) |
-| `OPEN_DRIVE_VERSION_RETENTION_COUNT` | `10` | Versions kept per file (D2) |
-| `OPEN_DRIVE_ACTIVITY_RETENTION_DAYS` | `180` | Activity-log retention (D3) |
-| `OPEN_DRIVE_JPEG_QUALITY_DEFAULT` | `85` | Balanced-preset JPEG quality |
-| `OPEN_DRIVE_PNG_OPTIMIZATION_DEFAULT` | `2` | Balanced-preset PNG optimisation level |
-| `OPEN_DRIVE_KEEP_ORIGINAL_DEFAULT` | `true` | Keep original alongside compressed copy (D8) |
-| `OPEN_DRIVE_STRIP_METADATA_DEFAULT` | `true` | Strip metadata on re-encode |
-| `OPEN_DRIVE_TUS_UPLOAD_EXPIRY_SECS` | `86400` | tus session expiry (24 h) |
-| `OPEN_DRIVE_DB_BUSY_TIMEOUT_SECS` | `5` | SQLite busy timeout |
-| `OPEN_DRIVE_DB_MAX_CONNECTIONS` | `5` | SQLite pool size |
-| `OPEN_DRIVE_JOB_POLL_INTERVAL_SECS` | `5` | Background-job poll interval |
-| `OPEN_DRIVE_JOB_CONCURRENCY_COMPRESS` | `2` | Max concurrent image encodes |
-| `OPEN_DRIVE_SMALL_UPLOAD_MAX_BYTES` | `104857600` | Single-request upload cap (100 MiB) |
-| `OPEN_DRIVE_SHARE_DEFAULT_EXPIRY_DAYS` | `30` | Default share-link expiry |
+| `KHETM_HOST` | `127.0.0.1` | Bind address |
+| `KHETM_PORT` | `3000` | HTTP port |
+| `KHETM_PUBLIC_URL` | `http://127.0.0.1:3000` | Public base URL for share links (FR-O2) |
+| `KHETM_LOG_LEVEL` | `info` | Tracing log filter |
+| `KHETM_DATABASE_URL` | `sqlite://data/khetm.db` | SQLite database |
+| `KHETM_BLOB_ROOT` | `data/blobs` | Content-addressed blob store |
+| `KHETM_STAGING_DIR` | `data/staging` | In-progress tus upload staging |
+| `KHETM_FRONTEND_DIST_DIR` | `crates/frontend/dist` | Built frontend to serve |
+| `KHETM_SECRET_KEY` | *(ephemeral, generated)* | Token signing secret — **set this in production** |
+| `KHETM_PAGE_SIZE_DEFAULT` | `100` | Default list page size (max 1000) |
+| `KHETM_UPLOAD_JWT_LIFETIME_SECS` | `600` | Upload-JWT lifetime, 5–15 min (FR-E4) |
+| `KHETM_SESSION_EXPIRY_SECS` | `2592000` | Web session expiry (30 days) |
+| `KHETM_VERSION_RETENTION_COUNT` | `10` | Versions kept per file (D2) |
+| `KHETM_ACTIVITY_RETENTION_DAYS` | `180` | Activity-log retention (D3) |
+| `KHETM_JPEG_QUALITY_DEFAULT` | `85` | Balanced-preset JPEG quality |
+| `KHETM_PNG_OPTIMIZATION_DEFAULT` | `2` | Balanced-preset PNG optimisation level |
+| `KHETM_KEEP_ORIGINAL_DEFAULT` | `true` | Keep original alongside compressed copy (D8) |
+| `KHETM_STRIP_METADATA_DEFAULT` | `true` | Strip metadata on re-encode |
+| `KHETM_TUS_UPLOAD_EXPIRY_SECS` | `86400` | tus session expiry (24 h) |
+| `KHETM_DB_BUSY_TIMEOUT_SECS` | `5` | SQLite busy timeout |
+| `KHETM_DB_MAX_CONNECTIONS` | `5` | SQLite pool size |
+| `KHETM_JOB_POLL_INTERVAL_SECS` | `5` | Background-job poll interval |
+| `KHETM_JOB_CONCURRENCY_COMPRESS` | `2` | Max concurrent image encodes |
+| `KHETM_SMALL_UPLOAD_MAX_BYTES` | `104857600` | Single-request upload cap (100 MiB) |
+| `KHETM_SHARE_DEFAULT_EXPIRY_DAYS` | `30` | Default share-link expiry |
+
+> **Compatibility note (rename).** The legacy `OPEN_DRIVE_*`
+> environment variables are still accepted as a deprecated fallback
+> (`KHETM_*` wins when both are set); an existing
+> `data/open-drive.db` is picked up automatically when no database
+> environment variable is set; and an existing Docker data volume
+> can be reused by setting `KHETM_DATA_VOLUME=open-drive-data`
+> (see `docker-compose.yml`).
 
 ## Layout
 
 ```
 crates/core/        Shared core: config, errors, SQLite, blob store,
                     hashing, auth helpers, job queue, audit writer
-crates/server/      `open-drive` binary: axum server, /healthz, /api/v1 API
+crates/server/      `khetm` binary: axum server, /healthz, /api/v1 API
 crates/frontend/    Leptos CSR web UI (English + Arabic, RTL)
 migrations/         Numbered SQLite migrations (sqlx)
 sdks/node/          Node.js/TypeScript SDK (server-to-server, API key)
 sdks/python/        Python SDK (standard library only)
 sdks/php/           PHP SDK (zero dependencies, ext-curl)
-sdk/                Browser uploader widget (minted upload token)
+sdk/                Browser uploader widget (`khetm-sdk.js`, minted upload token)
 examples/           Runnable upload + share-link examples (node/python/php)
 docs/               Integration guide (docs/integration.md)
 tests/e2e/          Playwright end-to-end tests

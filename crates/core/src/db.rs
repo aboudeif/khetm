@@ -246,8 +246,8 @@ mod tests {
     #[test]
     fn database_file_path_accepts_file_urls_only() {
         assert_eq!(
-            Db::database_file_path("sqlite://data/open-drive.db"),
-            Some(PathBuf::from("data/open-drive.db"))
+            Db::database_file_path("sqlite://data/khetm.db"),
+            Some(PathBuf::from("data/khetm.db"))
         );
         assert_eq!(
             Db::database_file_path("sqlite:///tmp/test.db?mode=rwc"),
@@ -261,10 +261,7 @@ mod tests {
 
     #[test]
     fn backup_path_lives_beside_the_database() {
-        let path = Db::backup_path_for(
-            std::path::Path::new("data/open-drive.db"),
-            1_700_000_000_000,
-        );
+        let path = Db::backup_path_for(std::path::Path::new("data/khetm.db"), 1_700_000_000_000);
         assert_eq!(
             path,
             PathBuf::from("data/backups/pre-migration-1700000000000.db")

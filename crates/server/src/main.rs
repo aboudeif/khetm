@@ -1,4 +1,4 @@
-//! Open Drive server binary (doc 03 §1, §6 step 3.1).
+//! Khetm server binary (doc 03 §1, §6 step 3.1).
 //!
 //! Single binary: loads [`Config`], opens the SQLite [`Db`] (running
 //! embedded migrations), builds the axum router, binds host/port from
@@ -6,25 +6,25 @@
 //! served by the router when the frontend has been built; the server does
 //! not fail startup when they are missing (see `app.rs`).
 
-use open_drive::app;
-use open_drive::state::AppState;
+use khetm::app;
+use khetm::state::AppState;
 
 use std::sync::Arc;
 
 use anyhow::Context;
-use open_drive_core::config::{Config, MAINTENANCE_INTERVAL_SECS};
-use open_drive_core::db::{Db, now_epoch_ms};
-use open_drive_core::jobs::{JobHandler, JobKind};
-use open_drive_core::services::RequestMeta;
-use open_drive_core::services::activity::{ArchiveLogHandler, enqueue_archive_log};
-use open_drive_core::services::job_handlers::{
+use khetm_core::config::{Config, MAINTENANCE_INTERVAL_SECS};
+use khetm_core::db::{Db, now_epoch_ms};
+use khetm_core::jobs::{JobHandler, JobKind};
+use khetm_core::services::RequestMeta;
+use khetm_core::services::activity::{ArchiveLogHandler, enqueue_archive_log};
+use khetm_core::services::job_handlers::{
     CompressionJobHandler, ExtractTextJobHandler, JobCtx, PruneThumbnailsHandler,
     PurgeTrashHandler, ThumbnailJobHandler,
 };
-use open_drive_core::services::shares::expire_due_shares;
-use open_drive_core::services::tus::expire_uploads;
-use open_drive_core::services::versions::{GcBlobsHandler, PruneVersionsHandler};
-use open_drive_core::storage::LocalBlobStore;
+use khetm_core::services::shares::expire_due_shares;
+use khetm_core::services::tus::expire_uploads;
+use khetm_core::services::versions::{GcBlobsHandler, PruneVersionsHandler};
+use khetm_core::storage::LocalBlobStore;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -56,9 +56,9 @@ async fn main() -> anyhow::Result<()> {
 
     if config.secret_key_ephemeral {
         tracing::warn!(
-            "OPEN_DRIVE_SECRET_KEY is not set: using an ephemeral secret; \
+            "KHETM_SECRET_KEY is not set: using an ephemeral secret; \
              sessions and tokens will not survive a restart. \
-             Set OPEN_DRIVE_SECRET_KEY in production."
+             Set KHETM_SECRET_KEY in production."
         );
     }
 
@@ -191,7 +191,7 @@ async fn main() -> anyhow::Result<()> {
         host = %config.host,
         port = config.port,
         public_url = %config.public_url,
-        "open-drive listening"
+        "khetm listening"
     );
 
     axum::serve(listener, router)

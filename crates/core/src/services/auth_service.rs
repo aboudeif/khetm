@@ -2387,7 +2387,7 @@ mod tests {
             .await
             .expect("migrations must run");
         let mut vars = std::collections::HashMap::new();
-        vars.insert("OPEN_DRIVE_SECRET_KEY".to_string(), TEST_SECRET.to_string());
+        vars.insert("KHETM_SECRET_KEY".to_string(), TEST_SECRET.to_string());
         let config = Arc::new(Config::from_map(&vars).expect("test config"));
         AuthService::new(Db::from_pool(pool), config, RateLimiter::new())
     }
@@ -3190,7 +3190,7 @@ mod tests {
     #[test]
     fn tampered_and_expired_jwts_are_rejected() {
         let mut vars = std::collections::HashMap::new();
-        vars.insert("OPEN_DRIVE_SECRET_KEY".to_string(), TEST_SECRET.to_string());
+        vars.insert("KHETM_SECRET_KEY".to_string(), TEST_SECRET.to_string());
         let config = Config::from_map(&vars).expect("test config");
         let secret = jwt_secret(&config).expect("secret");
         // An expired upload token, signed with the right secret. The

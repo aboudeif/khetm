@@ -1,16 +1,16 @@
-"""Synchronous Open Drive client (standard library only).
+"""Synchronous Khetm client (standard library only).
 
 Server-to-server use: construct with the server's base URL and an
 API key, then call methods. The key is sent as ``X-API-Key`` on
 every request and is never logged or included in error messages.
 
-    client = OpenDriveClient("https://drive.example.com", api_key)
+    client = KhetmClient("https://khetm.example.com", api_key)
     result = client.upload_file("report.pdf")
     link = client.create_share_link(file_id=result.file_id)
     print(link.url)
 
 Uploads use tus 1.0.0 (resumable, chunked) by default — the same
-protocol handling as the browser SDK in ``sdk/open-drive-sdk.js``:
+protocol handling as the browser SDK in ``sdk/khetm-sdk.js``:
 creation with base64 ``Upload-Metadata``, PATCH chunks, a HEAD
 resync on a 409 offset mismatch, then polling the status endpoint
 until the server finishes processing and the durable file id exists.
@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from . import constants as _c
-from .errors import OpenDriveError
+from .errors import KhetmError
 from .models import (
     Node,
     NodePage,
@@ -51,11 +51,11 @@ ProgressCallback = Callable[[int, int], None]
 PathLike = Union[str, os.PathLike]
 
 
-class OpenDriveClient:
-    """Client for one Open Drive server, authenticated by API key.
+class KhetmClient:
+    """Client for one Khetm server, authenticated by API key.
 
     Args:
-        base_url: Server origin, e.g. ``"https://drive.example.com"``
+        base_url: Server origin, e.g. ``"https://khetm.example.com"``
             (a trailing ``/api/v1`` is tolerated and stripped).
         api_key: API key with the scopes the calls you make need
             (see the README's scopes table).
@@ -88,7 +88,7 @@ class OpenDriveClient:
 
     def __repr__(self) -> str:
         # Never include the API key.
-        return f"OpenDriveClient(base_url={self._base_url!r})"
+        return f"KhetmClient(base_url={self._base_url!r})"
 
     @property
     def base_url(self) -> str:
@@ -239,7 +239,7 @@ class OpenDriveClient:
                     if server_offset == offset:
                         resyncs_without_progress += 1
                         if resyncs_without_progress > _c.MAX_OFFSET_RESYNC_ATTEMPTS:
-                            raise OpenDriveError(
+                            raise KhetmError(
                                 status,
                                 "upload_offset_stuck",
                                 "upload offset did not advance after "
@@ -257,7 +257,7 @@ class OpenDriveClient:
                 known_file_id = _file_id_from_headers(headers) or known_file_id
                 new_offset = _int_header(headers, "upload-offset")
                 if new_offset is None or new_offset <= offset:
-                    raise OpenDriveError(
+                    raise KhetmError(
                         status,
                         "upload_stalled",
                         "upload stalled: server offset did not advance",
@@ -387,7 +387,7 @@ class OpenDriveClient:
         lifetime_secs: Optional[int] = None,
     ) -> UploadToken:
         """Mint a short-lived upload JWT for browser embedding (hand
-        the token — never the API key — to ``sdk/open-drive-sdk.js``).
+        the token — never the API key — to ``sdk/khetm-sdk.js``).
         Scope: uploads:create or files:write."""
         body: Dict[str, Any] = {"folder_id": folder_id}
         if operations is not None:
@@ -432,7 +432,7 @@ class OpenDriveClient:
         location = headers.get("location", "")
         upload_id = _upload_id_from_location(location)
         if not upload_id:
-            raise OpenDriveError(
+            raise KhetmError(
                 status,
                 "upload_failed",
                 "upload creation returned no Location header",
@@ -464,13 +464,13 @@ class OpenDriveClient:
                 _c.UPLOAD_STATUS_FAILED,
                 _c.UPLOAD_STATUS_EXPIRED,
             ):
-                raise OpenDriveError(
+                raise KhetmError(
                     _c.NO_HTTP_STATUS,
                     f"upload_{status.status}",
                     f"upload {status.status} during server processing",
                 )
             if time.monotonic() >= deadline:
-                raise OpenDriveError(
+                raise KhetmError(
                     _c.NO_HTTP_STATUS,
                     "upload_timeout",
                     "timed out waiting for the server to finish "
@@ -523,7 +523,7 @@ class OpenDriveClient:
         try:
             parsed = json.loads(response_body.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            raise OpenDriveError(
+            raise KhetmError(
                 status,
                 "invalid_response",
                 "server returned a non-JSON response",
@@ -546,7 +546,7 @@ class OpenDriveClient:
     ) -> Tuple[int, Dict[str, str], bytes]:
         """One HTTP call returning (status, lower-cased headers, body)
         without raising for HTTP error statuses — tus handling needs
-        the raw 409. Network failures raise ``OpenDriveError``."""
+        the raw 409. Network failures raise ``KhetmError``."""
         request = self._build_request(method, path, headers or {}, body, params)
         try:
             with self._open(request, timeout=self._timeout) as response:
@@ -643,8 +643,8 @@ def _error_from(
     headers: Dict[str, str],
     body: bytes,
     parsed: Any = None,
-) -> OpenDriveError:
-    """Build an ``OpenDriveError`` from an error response: the
+) -> KhetmError:
+    """Build an ``KhetmError`` from an error response: the
     ``{error: {code, message, request_id, details}}`` envelope, a
     bare ``{code, message}`` body, or a status-derived fallback."""
     if parsed is None and body:
@@ -660,7 +660,7 @@ def _error_from(
             error = parsed
     code = error.get("code") or _code_for_status(status)
     message = error.get("message") or code
-    return OpenDriveError(
+    return KhetmError(
         status=status,
         code=str(code),
         message=str(message),
@@ -683,13 +683,13 @@ def _code_for_status(status: int) -> str:
     }.get(status, "internal_error")
 
 
-def _network_error(error: urllib.error.URLError) -> OpenDriveError:
+def _network_error(error: urllib.error.URLError) -> KhetmError:
     # The reason never contains the API key (it is a header, not part
     # of the URL), but keep the message generic anyway.
-    return OpenDriveError(
+    return KhetmError(
         _c.NO_HTTP_STATUS,
         "network_error",
-        f"could not reach the Open Drive server: {error.reason}",
+        f"could not reach the Khetm server: {error.reason}",
     )
 
 

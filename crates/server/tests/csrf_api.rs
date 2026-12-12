@@ -1,6 +1,6 @@
 //! Integration tests for CSRF protection (Phase 1, item 1.9).
 //!
-//! The production router ([`open_drive::app::build_router`]) layered
+//! The production router ([`khetm::app::build_router`]) layered
 //! with the test-only auth middleware outermost — the same harness as
 //! `api_v1.rs` — so the CSRF middleware runs exactly as production
 //! wires it. The test middleware simulates the auth method via
@@ -22,12 +22,12 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use common::{call_raw, seed_fixture};
-use open_drive::app::build_router;
-use open_drive::routes::auth::test_auth_middleware;
-use open_drive::state::AppState;
-use open_drive_core::config::Config;
-use open_drive_core::db::Db;
-use open_drive_core::storage::LocalBlobStore;
+use khetm::app::build_router;
+use khetm::routes::auth::test_auth_middleware;
+use khetm::state::AppState;
+use khetm_core::config::Config;
+use khetm_core::db::Db;
+use khetm_core::storage::LocalBlobStore;
 use serde_json::{Value, json};
 
 /// A well-formed double-submit token (64 hex chars).
@@ -47,16 +47,16 @@ async fn test_app() -> CsrfApp {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("open-drive-csrf-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!("khetm-csrf-test-{nanos}"));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();
     vars.insert(
-        "OPEN_DRIVE_DATABASE_URL".to_string(),
+        "KHETM_DATABASE_URL".to_string(),
         format!("sqlite://{}", db_path.display()),
     );
     vars.insert(
-        "OPEN_DRIVE_SECRET_KEY".to_string(),
+        "KHETM_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     let config = Config::from_map(&vars).expect("test config must load");
@@ -134,7 +134,7 @@ async fn cookie_mutation_without_token_is_403_csrf_failed() {
 async fn cookie_mutation_with_matching_token_succeeds() {
     let app = test_app().await;
     seed_fixture(&app.db).await;
-    let cookie = format!("open_drive_csrf={TOKEN_A}");
+    let cookie = format!("khetm_csrf={TOKEN_A}");
     let (status, _headers, body) = call_json(
         &app.app,
         Method::POST,
@@ -153,7 +153,7 @@ async fn mismatched_token_and_header_without_cookie_are_403() {
     let app = test_app().await;
     seed_fixture(&app.db).await;
     // Cookie A, header B: mismatch.
-    let cookie = format!("open_drive_csrf={TOKEN_A}");
+    let cookie = format!("khetm_csrf={TOKEN_A}");
     let (status, _headers, body) = call_json(
         &app.app,
         Method::POST,
@@ -210,11 +210,11 @@ async fn safe_method_needs_no_token_and_mints_a_cookie() {
         .get_all(header::SET_COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("open_drive_csrf="))
+        .find(|value| value.starts_with("khetm_csrf="))
         .expect("safe GET must mint a CSRF cookie")
         .to_string();
     let token = set_cookie
-        .strip_prefix("open_drive_csrf=")
+        .strip_prefix("khetm_csrf=")
         .expect("cookie prefix")
         .split(';')
         .next()
@@ -222,7 +222,7 @@ async fn safe_method_needs_no_token_and_mints_a_cookie() {
     assert_eq!(token.len(), 64);
     assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
     // The minted token works for a mutation right away.
-    let cookie = format!("open_drive_csrf={token}");
+    let cookie = format!("khetm_csrf={token}");
     let (status, _headers, body) = call_json(
         &app.app,
         Method::POST,
@@ -330,16 +330,16 @@ async fn real_test_app() -> (Router, PathBuf) {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("open-drive-csrf-real-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!("khetm-csrf-real-test-{nanos}"));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();
     vars.insert(
-        "OPEN_DRIVE_DATABASE_URL".to_string(),
+        "KHETM_DATABASE_URL".to_string(),
         format!("sqlite://{}", db_path.display()),
     );
     vars.insert(
-        "OPEN_DRIVE_SECRET_KEY".to_string(),
+        "KHETM_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     let config = Arc::new(Config::from_map(&vars).expect("test config must load"));
@@ -365,12 +365,11 @@ async fn real_register_issues_csrf_cookie_and_login_flow_enforces_it() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
-    let session = set_cookie_value(&headers, "open_drive_session")
-        .expect("register must set a session cookie");
-    let csrf =
-        set_cookie_value(&headers, "open_drive_csrf").expect("register must set a CSRF cookie");
+    let session =
+        set_cookie_value(&headers, "khetm_session").expect("register must set a session cookie");
+    let csrf = set_cookie_value(&headers, "khetm_csrf").expect("register must set a CSRF cookie");
     assert_eq!(csrf.len(), 64);
-    let cookie_hdr = format!("open_drive_session={session}; open_drive_csrf={csrf}");
+    let cookie_hdr = format!("khetm_session={session}; khetm_csrf={csrf}");
     let api_jwt = body["data"]["access_token"]
         .as_str()
         .expect("register must return an API JWT")
@@ -434,6 +433,6 @@ async fn real_register_issues_csrf_cookie_and_login_flow_enforces_it() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(clears_cookie(&headers, "open_drive_session"));
-    assert!(clears_cookie(&headers, "open_drive_csrf"));
+    assert!(clears_cookie(&headers, "khetm_session"));
+    assert!(clears_cookie(&headers, "khetm_csrf"));
 }

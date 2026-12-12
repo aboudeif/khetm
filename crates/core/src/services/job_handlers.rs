@@ -733,7 +733,7 @@ mod tests {
         let ctx = JobCtx::new(
             config,
             Db::from_pool(pool),
-            LocalBlobStore::new(std::path::PathBuf::from("/tmp/open-drive-test-blobs")),
+            LocalBlobStore::new(std::path::PathBuf::from("/tmp/khetm-test-blobs")),
         );
         let err = dispatch("teleport", json!({}), &ctx)
             .await
@@ -750,7 +750,7 @@ mod tests {
         let ctx = JobCtx::new(
             config,
             Db::from_pool(pool),
-            LocalBlobStore::new(std::path::PathBuf::from("/tmp/open-drive-test-blobs")),
+            LocalBlobStore::new(std::path::PathBuf::from("/tmp/khetm-test-blobs")),
         );
         assert_eq!(
             CompressionJobHandler::new(ctx.clone()).kind(),

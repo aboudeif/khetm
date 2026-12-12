@@ -1,5 +1,5 @@
-# Open Drive — multi-stage Docker build (FR-O1: single binary).
-# Build: docker build -t open-drive .
+# Khetm — multi-stage Docker build (FR-O1: single binary).
+# Build: docker build -t khetm .
 # The runtime image contains only the binary; migrations are embedded
 # in it via sqlx::migrate!, and the database + blobs live in /data.
 FROM rust:1.100.1-slim-bookworm AS builder
@@ -31,19 +31,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY --from=builder /build/target/release/open-drive /usr/local/bin/open-drive
+COPY --from=builder /build/target/release/khetm /usr/local/bin/khetm
 COPY --from=builder /build/crates/frontend/dist ./crates/frontend/dist
 
-ENV OPEN_DRIVE_HOST=0.0.0.0
-ENV OPEN_DRIVE_PORT=3000
-ENV OPEN_DRIVE_FRONTEND_DIST_DIR=/app/crates/frontend/dist
-ENV OPEN_DRIVE_DATABASE_URL=sqlite:///data/open-drive.db
-ENV OPEN_DRIVE_BLOB_ROOT=/data/blobs
-ENV OPEN_DRIVE_STAGING_DIR=/data/staging
+ENV KHETM_HOST=0.0.0.0
+ENV KHETM_PORT=3000
+ENV KHETM_FRONTEND_DIST_DIR=/app/crates/frontend/dist
+ENV KHETM_DATABASE_URL=sqlite:///data/khetm.db
+ENV KHETM_BLOB_ROOT=/data/blobs
+ENV KHETM_STAGING_DIR=/data/staging
 
 VOLUME ["/data"]
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
 
-ENTRYPOINT ["open-drive"]
+ENTRYPOINT ["khetm"]

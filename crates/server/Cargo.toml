@@ -1,19 +1,19 @@
 [package]
-name = "open-drive"
+name = "khetm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Open Drive server binary: axum HTTP server, REST API v1, tus uploads, static frontend serving"
+description = "Khetm server binary: axum HTTP server, REST API v1, tus uploads, static frontend serving"
 repository.workspace = true
 homepage.workspace = true
 
 [[bin]]
-name = "open-drive"
+name = "khetm"
 path = "src/main.rs"
 
 [dependencies]
-open-drive-core = { path = "../core", version = "0.2.0" }
+khetm-core = { path = "../core", version = "0.2.0" }
 anyhow.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 base64.workspace = true

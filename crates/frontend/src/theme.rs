@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use wasm_bindgen::{JsCast, closure::Closure};
 
 #[cfg(target_arch = "wasm32")]
-use crate::constants::THEME_STORAGE_KEY;
+use crate::constants::{LEGACY_THEME_STORAGE_KEY, THEME_STORAGE_KEY};
 
 /// User appearance preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,9 +66,7 @@ impl Theme {
 fn stored_theme() -> Theme {
     #[cfg(target_arch = "wasm32")]
     {
-        let stored = web_sys::window()
-            .and_then(|window| window.local_storage().ok().flatten())
-            .and_then(|storage| storage.get_item(THEME_STORAGE_KEY).ok().flatten());
+        let stored = crate::dom::storage_get_migrating(THEME_STORAGE_KEY, LEGACY_THEME_STORAGE_KEY);
         match stored.as_deref() {
             Some(value) => Theme::from_str(value),
             None => Theme::default(),

@@ -2,7 +2,7 @@
 //!
 //! Every handler here is a thin translation layer: it extracts the
 //! authenticated caller, builds [`RequestMeta`] from headers, and calls
-//! a service in `open-drive-core`. No business rule lives in a handler.
+//! a service in `khetm-core`. No business rule lives in a handler.
 
 pub mod account;
 pub mod activity;

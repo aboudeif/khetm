@@ -19,15 +19,15 @@ use axum::routing::get;
 use axum::{Router, http::StatusCode};
 use serde::Deserialize;
 
-use open_drive_core::config::{THUMBNAIL_GRID_PX, THUMBNAIL_SIZES_PX};
-use open_drive_core::error::{AppError, AppResult};
-use open_drive_core::services::activity::record_preview_if_configured;
-use open_drive_core::services::media::ThumbnailStore;
-use open_drive_core::services::{file_snapshot, require_file_read_access};
+use khetm_core::config::{THUMBNAIL_GRID_PX, THUMBNAIL_SIZES_PX};
+use khetm_core::error::{AppError, AppResult};
+use khetm_core::services::activity::record_preview_if_configured;
+use khetm_core::services::media::ThumbnailStore;
+use khetm_core::services::{file_snapshot, require_file_read_access};
 
 use super::auth::{CurrentUser, request_meta};
 use crate::state::AppState;
-use open_drive_core::services::auth_service::SCOPE_FILES_READ;
+use khetm_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Query parameters for the thumbnail endpoint.
 #[derive(Debug, Deserialize)]

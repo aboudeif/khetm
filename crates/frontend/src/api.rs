@@ -42,8 +42,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Headers, Request, RequestCredentials, RequestInit, Response};
 
 use crate::constants::{
-    API_BASE, CSRF_COOKIE_NAME, CSRF_HEADER_NAME, MILLIS_PER_DAY, PAGE_SIZE_DEFAULT,
-    THUMBNAIL_GRID_PX, THUMBNAIL_LIGHTBOX_PX, THUMBNAIL_REFERENCE_PX,
+    API_BASE, CSRF_COOKIE_NAME, CSRF_HEADER_NAME, LEGACY_CSRF_COOKIE_NAME, MILLIS_PER_DAY,
+    PAGE_SIZE_DEFAULT, THUMBNAIL_GRID_PX, THUMBNAIL_LIGHTBOX_PX, THUMBNAIL_REFERENCE_PX,
 };
 use crate::format::date_to_epoch_ms;
 use crate::i18n::{Locale, tr, tr_params};
@@ -1097,13 +1097,23 @@ pub async fn fetch_empty(method: &str, url: &str, json_body: Option<&str>) -> Re
 /// before CSRF landed (the next authenticated GET mints the cookie, so
 /// a missing token only ever delays the first mutation after login).
 /// The cookie lives on `HtmlDocument` in web-sys, not `Document`.
+/// The current cookie name wins; the pre-rename name
+/// (`LEGACY_CSRF_COOKIE_NAME`) is the fallback for a session minted
+/// before the Khetm rename, until the server re-mints the cookie.
 pub fn csrf_token() -> Option<String> {
     let document = web_sys::window()?.document()?;
     let html_document: web_sys::HtmlDocument = document.dyn_into().ok()?;
     let cookies = html_document.cookie().ok()?;
+    cookie_value(&cookies, CSRF_COOKIE_NAME)
+        .or_else(|| cookie_value(&cookies, LEGACY_CSRF_COOKIE_NAME))
+}
+
+/// One cookie's value out of a `document.cookie` string, by name.
+/// `None` when absent or empty.
+fn cookie_value(cookies: &str, name: &str) -> Option<String> {
     cookies.split(';').find_map(|part| {
-        let part = part.trim();
-        part.strip_prefix(&format!("{CSRF_COOKIE_NAME}="))
+        part.trim()
+            .strip_prefix(&format!("{name}="))
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     })

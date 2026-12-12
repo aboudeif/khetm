@@ -63,10 +63,11 @@ pub fn classification_default(media: &str) -> &'static str {
 fn stored_list_view() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
-        web_sys::window()
-            .and_then(|window| window.local_storage().ok().flatten())
-            .and_then(|storage| storage.get_item("open-drive-file-view").ok().flatten())
-            .as_deref()
+        crate::dom::storage_get_migrating(
+            crate::constants::FILE_VIEW_STORAGE_KEY,
+            crate::constants::LEGACY_FILE_VIEW_STORAGE_KEY,
+        )
+        .as_deref()
             == Some("list")
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -80,7 +81,10 @@ fn persist_list_view(list: bool) {
     if let Some(storage) =
         web_sys::window().and_then(|window| window.local_storage().ok().flatten())
     {
-        let _ = storage.set_item("open-drive-file-view", if list { "list" } else { "grid" });
+        let _ = storage.set_item(
+            crate::constants::FILE_VIEW_STORAGE_KEY,
+            if list { "list" } else { "grid" },
+        );
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = list;

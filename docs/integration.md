@@ -1,29 +1,29 @@
-# Integrating Open Drive in your app
+# Integrating Khetm in your app
 
-Open Drive is a self-hosted file drive (one Rust binary + SQLite, no
+Khetm is a self-hosted file drive (one Rust binary + SQLite, no
 mandatory database server) that you can also use as the file backend
 for your own site or app: your code uploads, lists, downloads and
 shares files through its HTTP API, and your users get share links and
 previews without you building file storage yourself.
 
-This guide is for programmers embedding Open Drive. For running the
+This guide is for programmers embedding Khetm. For running the
 server itself see the [README](../README.md); for the full endpoint
 inventory see [`API-COVERAGE.md`](../API-COVERAGE.md).
 
 ## Two integration shapes
 
 1. **Server-to-server (the common case).** Your backend holds a scoped
-   **API key** and calls Open Drive with one of the SDKs below (Node,
+   **API key** and calls Khetm with one of the SDKs below (Node,
    Python, PHP) or the raw HTTP API. Uploads are resumable (tus), so
    large files and flaky networks are fine.
 2. **Browser upload widget.** Your backend uses its API key to mint a
    **short-lived upload token** (a JWT, 5–15 minutes, bound to one
    folder) and hands that token — never the API key — to the page.
-   The browser SDK ([`sdk/open-drive-sdk.js`](../sdk/README.md))
-   uploads directly to Open Drive with it.
+   The browser SDK ([`sdk/khetm-sdk.js`](../sdk/README.md))
+   uploads directly to Khetm with it.
 
 ```
-your backend ── API key (X-API-Key) ──────────────▶ Open Drive server
+your backend ── API key (X-API-Key) ──────────────▶ Khetm server
      │                                                    ▲
      └── mints upload token ──▶ browser ── token ─────────┘
                                 (browser never sees the API key)
@@ -60,17 +60,19 @@ docker compose up --build
 ```
 
 For production, put the server behind HTTPS (see
-[Security notes](#security-notes)) and set `OPEN_DRIVE_SECRET_KEY`
-and `OPEN_DRIVE_PUBLIC_URL` (share links are built from the public
-URL). All configuration is `OPEN_DRIVE_*` environment variables —
-see the table in the [README](../README.md#configuration).
+[Security notes](#security-notes)) and set `KHETM_SECRET_KEY`
+and `KHETM_PUBLIC_URL` (share links are built from the public
+URL). All configuration is `KHETM_*` environment variables (the
+legacy `OPEN_DRIVE_*` names are still accepted as a deprecated
+fallback; `KHETM_*` wins when both are set) — see the table in the
+[README](../README.md#configuration).
 
 ### 2. Create an API key
 
 In the web UI: **Settings → API keys**, name the key, tick the scopes
 it needs, create it. The raw key is **shown exactly once** — copy it
 into your backend's secret store (an environment variable such as
-`OPEN_DRIVE_API_KEY` in the examples). The server stores only a
+`KHETM_API_KEY` in the examples). The server stores only a
 SHA-256 hash of it, so a lost key cannot be recovered; revoke it in
 the same Settings card and create a new one. Revocation takes effect
 immediately.
@@ -110,19 +112,19 @@ Details worth knowing:
 Runnable versions live in `examples/` ([Node](../examples/node/README.md),
 [Python](../examples/python/README.md), [PHP](../examples/php/README.md));
 these snippets are the same call shapes. All three read
-`OPEN_DRIVE_URL` (your server origin, e.g.
-`https://drive.example.com`) and `OPEN_DRIVE_API_KEY` from the
+`KHETM_URL` (your server origin, e.g.
+`https://drive.example.com`) and `KHETM_API_KEY` from the
 environment.
 
 **Node.js / TypeScript** ([example](../examples/node/README.md),
 [SDK](../sdks/node/README.md)):
 
 ```ts
-import { OpenDriveClient } from 'open-drive';
+import { KhetmClient } from 'khetm';
 
-const drive = new OpenDriveClient({
-  baseUrl: process.env.OPEN_DRIVE_URL,      // e.g. https://drive.example.com
-  apiKey: process.env.OPEN_DRIVE_API_KEY,   // from Settings → API keys
+const drive = new KhetmClient({
+  baseUrl: process.env.KHETM_URL,      // e.g. https://drive.example.com
+  apiKey: process.env.KHETM_API_KEY,   // from Settings → API keys
 });
 
 const { fileId } = await drive.uploadFile('./report.pdf');
@@ -135,10 +137,10 @@ console.log(share.url); // shown once — store it
 
 ```python
 import os
-from open_drive import OpenDriveClient
+from khetm import KhetmClient
 
-client = OpenDriveClient(os.environ["OPEN_DRIVE_URL"],
-                         os.environ["OPEN_DRIVE_API_KEY"])
+client = KhetmClient(os.environ["KHETM_URL"],
+                         os.environ["KHETM_API_KEY"])
 
 # Resumable upload (tus, any size); returns after the server
 # finished processing and the durable file id exists.
@@ -156,11 +158,11 @@ print(result.file_id, link.url)
 <?php
 require __DIR__ . '/vendor/autoload.php';
 
-use OpenDrive\OpenDriveClient;
+use Khetm\KhetmClient;
 
-$drive = new OpenDriveClient(
-    getenv('OPEN_DRIVE_URL'),      // e.g. https://drive.example.com
-    getenv('OPEN_DRIVE_API_KEY'),  // server-side only — never in a browser
+$drive = new KhetmClient(
+    getenv('KHETM_URL'),      // e.g. https://drive.example.com
+    getenv('KHETM_API_KEY'),  // server-side only — never in a browser
 );
 
 $uploaded = $drive->uploadFile('/path/to/report.pdf');
@@ -185,9 +187,9 @@ reference and install details.
 
 | SDK | Package | Requirements | Install from the repo |
 |---|---|---|---|
-| [Node / TypeScript](../sdks/node/README.md) | `open-drive` | Node ≥ 18, built-in `fetch` | `npm install /path/to/open-drive/sdks/node` (the `prepare` script compiles the TypeScript on install), or `npm pack` a tarball in `sdks/node` and install that. npm cannot install from a git subdirectory, so `npm install github:…` does not work. |
-| [Python](../sdks/python/README.md) | `open_drive` (distribution `open-drive`) | Python ≥ 3.10, standard library only | `pip install ./sdks/python`, or skip installing: `PYTHONPATH=sdks/python python3 your_script.py` |
-| [PHP](../sdks/php/README.md) | `aboudeif/open-drive` | PHP ≥ 8.1, `ext-curl` + `ext-json`; framework-free (Laravel-friendly) | Composer [path repository](https://getcomposer.org/doc/05-repositories.md#path) pointing at `sdks/php`, or require the source files directly (see the SDK README) |
+| [Node / TypeScript](../sdks/node/README.md) | `khetm` | Node ≥ 18, built-in `fetch` | `npm install /path/to/khetm/sdks/node` (the `prepare` script compiles the TypeScript on install), or `npm pack` a tarball in `sdks/node` and install that. npm cannot install from a git subdirectory, so `npm install github:…` does not work. |
+| [Python](../sdks/python/README.md) | `khetm` (distribution `khetm`) | Python ≥ 3.10, standard library only | `pip install ./sdks/python`, or skip installing: `PYTHONPATH=sdks/python python3 your_script.py` |
+| [PHP](../sdks/php/README.md) | `aboudeif/khetm` | PHP ≥ 8.1, `ext-curl` + `ext-json`; framework-free (Laravel-friendly) | Composer [path repository](https://getcomposer.org/doc/05-repositories.md#path) pointing at `sdks/php`, or require the source files directly (see the SDK README) |
 
 ### Methods
 
@@ -235,7 +237,7 @@ cannot upload an empty file.
 
 The multipart path (`uploadSmall` / `upload_small`) is also
 available directly for small files; it is capped by the server's
-`OPEN_DRIVE_SMALL_UPLOAD_MAX_BYTES` (100 MiB by default) and is not
+`KHETM_SMALL_UPLOAD_MAX_BYTES` (100 MiB by default) and is not
 resumable, so prefer the tus call unless you know the file is small.
 
 ### Errors
@@ -259,7 +261,7 @@ reporting a server problem.
 
 Each SDK surfaces this as one exception type carrying the HTTP
 status, the stable code, the request id and any details:
-`OpenDriveError` (Node, Python) / `OpenDrive\OpenDriveException`
+`KhetmError` (Node, Python) / `Khetm\KhetmException`
 (PHP). Status `0` means no HTTP response (network failure,
 client-side validation, upload timeout). The API key is never logged
 and never appears in an exception.
@@ -275,7 +277,7 @@ the page uses the dependency-free browser SDK in
    `POST /api/v1/tokens/upload` with
    `{"folder_id": "…", "operations": ["upload"], "lifetime_secs": 600}`.
    Only an API key can mint; a session cannot. The token is a JWT
-   valid 5–15 minutes (default 10, `OPEN_DRIVE_UPLOAD_JWT_LIFETIME_SECS`),
+   valid 5–15 minutes (default 10, `KHETM_UPLOAD_JWT_LIFETIME_SECS`),
    bound to that one folder and operation set.
 
    ```ts
@@ -288,7 +290,7 @@ the page uses the dependency-free browser SDK in
 
    ```html
    <script type="module">
-     import { createUploader } from './open-drive-sdk.js'; // from sdk/
+     import { createUploader } from './khetm-sdk.js'; // from sdk/
      const uploader = createUploader({ token, baseUrl: 'https://drive.example.com' });
      uploader.on('complete', ({ detail }) => console.log(detail.fileId));
      await uploader.upload(fileInput.files[0]);
@@ -362,7 +364,7 @@ No SDK for your language? The API is plain HTTP + JSON under
 - **Upload, small:** `POST /files` as `multipart/form-data` with a
   `file` field (filename required) and optional `parent_id` field;
   `201` with the file node. Capped by
-  `OPEN_DRIVE_SMALL_UPLOAD_MAX_BYTES` (100 MiB default).
+  `KHETM_SMALL_UPLOAD_MAX_BYTES` (100 MiB default).
 - **Upload, resumable:** tus 1.0.0 — `POST /uploads` with
   `Tus-Resumable: 1.0.0`, `Upload-Length` and `Upload-Metadata`
   (`filename` base64, optional `parent_id` base64), then
@@ -409,9 +411,9 @@ the removed `/v1` prefix; the live API is `/api/v1` only.
   dedicated user account for that.
 - **HTTPS in production.** Terminate TLS at a reverse proxy;
   [`Caddyfile.example`](../Caddyfile.example) is a ready Caddy setup
-  with automatic HTTPS. Set `OPEN_DRIVE_PUBLIC_URL` to the public
+  with automatic HTTPS. Set `KHETM_PUBLIC_URL` to the public
   `https://` origin so share links and cookies are correct.
-- **Set `OPEN_DRIVE_SECRET_KEY`** to a long random value in
+- **Set `KHETM_SECRET_KEY`** to a long random value in
   production. Without it the server generates an ephemeral secret on
   every start, so sessions and minted tokens do not survive a
   restart (the Compose file reads it from your `.env`).

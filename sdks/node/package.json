@@ -1,7 +1,7 @@
 {
-  "name": "open-drive",
+  "name": "khetm",
   "version": "0.1.0",
-  "description": "Typed Node.js/TypeScript client for a self-hosted Open Drive server (server-to-server, API-key auth, resumable tus uploads). Zero runtime dependencies.",
+  "description": "Typed Node.js/TypeScript client for a self-hosted Khetm server (server-to-server, API-key auth, resumable tus uploads). Zero runtime dependencies.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -23,19 +23,19 @@
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "keywords": [
-    "open-drive",
+    "khetm",
     "file-storage",
     "tus",
     "upload",
     "sdk"
   ],
-  "homepage": "https://github.com/aboudeif/open-drive/blob/main/docs/integration.md",
+  "homepage": "https://github.com/aboudeif/khetm/blob/main/docs/integration.md",
   "bugs": {
-    "url": "https://github.com/aboudeif/open-drive/issues"
+    "url": "https://github.com/aboudeif/khetm/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/aboudeif/open-drive.git",
+    "url": "git+https://github.com/aboudeif/khetm.git",
     "directory": "sdks/node"
   },
   "engines": {

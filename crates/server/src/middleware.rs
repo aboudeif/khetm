@@ -1,7 +1,7 @@
 //! Dynamic per-key CORS and security headers (doc 02 FR-E7, NFR-S7).
 //!
 //! `tower-http`'s `CorsLayer` is static: one allow-list for the whole
-//! server. Open Drive's allow-list is bound to each API key's registered
+//! server. Khetm's allow-list is bound to each API key's registered
 //! origins (`api_keys.origins`, FR-E7), so CORS is enforced here, per
 //! request, against the credential the request carries:
 //!
@@ -48,9 +48,9 @@ use axum::middleware::Next;
 use axum::response::Response;
 use base64::Engine;
 
-use open_drive_core::config::SECS_PER_DAY;
-use open_drive_core::db::Db;
-use open_drive_core::hash::sha256_hex;
+use khetm_core::config::SECS_PER_DAY;
+use khetm_core::db::Db;
+use khetm_core::hash::sha256_hex;
 
 use crate::state::AppState;
 
@@ -153,7 +153,7 @@ async fn preflight(db: &Db, origin: &str) -> Option<Response> {
 async fn allowed_origins_for_request(
     db: &Db,
     headers: &HeaderMap,
-) -> open_drive_core::error::AppResult<HashSet<String>> {
+) -> khetm_core::error::AppResult<HashSet<String>> {
     if let Some(key) = headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok())
@@ -199,7 +199,7 @@ fn upload_jwt_api_key_id(token: &str) -> Option<String> {
 async fn origins_for_key_hash(
     db: &Db,
     key_hash: &str,
-) -> open_drive_core::error::AppResult<HashSet<String>> {
+) -> khetm_core::error::AppResult<HashSet<String>> {
     let origins: Option<String> = sqlx::query_scalar(
         "SELECT origins FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL",
     )
@@ -214,7 +214,7 @@ async fn origins_for_key_hash(
 async fn origins_for_key_id(
     db: &Db,
     key_id: &str,
-) -> open_drive_core::error::AppResult<HashSet<String>> {
+) -> khetm_core::error::AppResult<HashSet<String>> {
     let origins: Option<String> =
         sqlx::query_scalar("SELECT origins FROM api_keys WHERE id = ? AND revoked_at IS NULL")
             .bind(key_id)
@@ -224,7 +224,7 @@ async fn origins_for_key_id(
 }
 
 /// Union of every non-revoked key's registered origins (preflight only).
-async fn all_key_origins(db: &Db) -> open_drive_core::error::AppResult<HashSet<String>> {
+async fn all_key_origins(db: &Db) -> khetm_core::error::AppResult<HashSet<String>> {
     let rows: Vec<String> =
         sqlx::query_scalar("SELECT origins FROM api_keys WHERE revoked_at IS NULL")
             .fetch_all(db.pool())

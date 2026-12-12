@@ -1,20 +1,20 @@
-# Open Drive JS SDK
+# Khetm JS SDK
 
-Thin, framework-free JavaScript SDK for embedding Open Drive uploads in
-a third-party page (`sdk/open-drive-sdk.js`). No dependencies, no build
-step: load it as an ES module and call `OpenDrive.createUploader`.
+Thin, framework-free JavaScript SDK for embedding Khetm uploads in
+a third-party page (`sdk/khetm-sdk.js`). No dependencies, no build
+step: load it as an ES module and call `Khetm.createUploader`.
 
 ## Quick start (third-party page)
 
 ```html
 <script type="module">
-  import { createUploader } from './open-drive-sdk.js';
+  import { createUploader } from './khetm-sdk.js';
 
   // The token comes from YOUR server, which minted it with its API key.
   // The browser never sees the API key (see "Token flow" below).
   const uploader = createUploader({
-    token: window.OPEN_DRIVE_UPLOAD_TOKEN, // short-lived JWT, 5–15 min
-    baseUrl: 'https://drive.example.com',
+    token: window.KHETM_UPLOAD_TOKEN, // short-lived JWT, 5–15 min
+    baseUrl: 'https://khetm.example.com',
   });
 
   uploader.on('progress', ({ detail }) => {
@@ -34,12 +34,12 @@ step: load it as an ES module and call `OpenDrive.createUploader`.
 <input type="file" id="file">
 ```
 
-Or use the global (the module also sets `window.OpenDrive`):
+Or use the global (the module also sets `window.Khetm`):
 
 ```html
 <script type="module">
-  import './open-drive-sdk.js';
-  const { createUploader } = window.OpenDrive;
+  import './khetm-sdk.js';
+  const { createUploader } = window.Khetm;
 </script>
 ```
 
@@ -70,7 +70,7 @@ by construction: `POST /api/v1/uploads` (creation) → `PATCH` chunks of
 1 MiB → `HEAD` to resume after a `409` offset mismatch → poll
 `GET /api/v1/uploads/{id}` until the status is `completed` (with
 `file_id`) or `failed`/`expired`. If the server sends an
-`X-OpenDrive-File-Id` header on the final `PATCH`, the SDK completes
+`X-Khetm-File-Id` header on the final `PATCH`, the SDK completes
 immediately without polling. JSON responses arrive in the
 `{data, meta}` envelope (Phase 1 item 1.1); the SDK unwraps `data`
 for the status poll.
@@ -107,8 +107,8 @@ When the uploader is embedded via an `<iframe>`, pass the iframe as
 ```js
 const uploader = createUploader({
   token,
-  baseUrl: 'https://drive.example.com',
-  target: document.querySelector('#od-frame'), // <iframe>
+  baseUrl: 'https://khetm.example.com',
+  target: document.querySelector('#khetm-frame'), // <iframe>
 });
 ```
 
@@ -126,7 +126,7 @@ const uploader = createUploader({
 
 ```html
 <iframe
-  src="https://drive.example.com/s/<share-token>/preview"
+  src="https://khetm.example.com/s/<share-token>/preview"
   sandbox="allow-scripts"
   title="Shared file preview">
 </iframe>
@@ -167,11 +167,11 @@ const uploader = createUploader({
 | `upload(file)` | `Promise<{ fileId, uploadId, name, size }>`. Emits `progress` per chunk, `complete` on success. |
 | `abort()` | Cancels the in-flight upload. |
 | `on(type, listener)` | `complete` / `progress` / `error`. Returns the uploader (chainable). Also a standard `EventTarget`. |
-| `OpenDrive.version` | SDK version string. |
+| `Khetm.version` | SDK version string. |
 
 ### Errors
 
-Failures reject `upload()` with an `OpenDriveError` carrying a stable
+Failures reject `upload()` with a `KhetmError` carrying a stable
 `.code` (`token_required`, `base_url_required`, `upload_too_large`
 (413), `upload_timeout`, `upload_failed`) and fire an `error` event
 with the same object. No error message ever contains a token.
@@ -181,9 +181,9 @@ with the same object. No error message ever contains a token.
 `sdk/demo.html` is a minimal third-party page using the SDK (file
 picker + token field + log). It is the page the Playwright SDK test
 (`tests/e2e/sdk.spec.ts`) drives. Serve it from any static host with
-`open-drive-sdk.js` next to it — it needs no server-side code of its
-own, only an Open Drive server to upload to. The page contains a
-clearly-marked test-only hook (`window.__openDriveTest`) used by the
+`khetm-sdk.js` next to it — it needs no server-side code of its
+own, only a Khetm server to upload to. The page contains a
+clearly-marked test-only hook (`window.__khetmTest`) used by the
 E2E test to dispatch forged postMessage events; it is not part of the
 SDK's public API.
 

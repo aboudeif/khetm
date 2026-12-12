@@ -1,7 +1,9 @@
-# Publishing the Open Drive SDKs
+# Publishing the Khetm SDKs
 
 Runbook for releasing the three server-side SDKs to their package
-registries. Prepared 2026-12-12 (names verified available that day);
+registries. Prepared 2026-12-12 (names verified available that day;
+the project was renamed to Khetm the same day, before any registry
+publication, and this runbook uses the Khetm names throughout);
 **nothing has been published to a registry yet** — the SDK READMEs and
 [docs/integration.md](docs/integration.md) describe install-from-repo
 as the current truth until the first release of each SDK. The PHP
@@ -10,9 +12,9 @@ but the package has not been submitted to Packagist yet.
 
 | SDK | Registry | Package name | Source | First version |
 |---|---|---|---|---|
-| Node / TypeScript | npm | `open-drive` | `sdks/node` | 0.1.0 |
-| Python | PyPI | `open-drive` (import `open_drive`) | `sdks/python` | 0.1.0 |
-| PHP | Packagist | `aboudeif/open-drive` | `sdks/php` (via mirror repo, see below) | git tag `v0.1.0` |
+| Node / TypeScript | npm | `khetm` | `sdks/node` | 0.1.0 |
+| Python | PyPI | `khetm` (import `khetm`) | `sdks/python` | 0.1.0 |
+| PHP | Packagist | `aboudeif/khetm` | `sdks/php` (via mirror repo, see below) | git tag `v0.1.0` |
 
 SDK versions are independent of the server version (0.2.0) and of each
 other. The repository copies stay the source of truth; registries only
@@ -24,17 +26,17 @@ distribute builds of them.
    `sdk-python` jobs.
 2. The version being published is the one in the package metadata
    (`sdks/node/package.json`, `sdks/python/pyproject.toml` +
-   `open_drive/constants.py` `SDK_VERSION`; PHP has no version field —
+   `khetm/constants.py` `SDK_VERSION`; PHP has no version field —
    the git tag is the version).
 3. Credentials are entered through the secure entry flow only — never
    pasted into chat, committed, or put in shell history files. Tokens
    are scoped to publishing the one package where the registry allows
    it.
 
-## npm — `open-drive`
+## npm — `khetm`
 
 **Account needed:** an npm account (npmjs.com) with publish rights;
-for automation, a granular access token scoped to the `open-drive`
+for automation, a granular access token scoped to the `khetm`
 package (or an automation token). 2FA on the account is strongly
 recommended; `npm publish` will prompt for the OTP unless the token
 bypasses it.
@@ -47,15 +49,15 @@ npm pack --dry-run   # inspect the tarball contents one last time
 npm publish          # publishConfig.access is already "public"
 ```
 
-Verify in a clean directory: `npm install open-drive` and run the
+Verify in a clean directory: `npm install khetm` and run the
 README quickstart against a test server.
 
-## PyPI — `open-drive`
+## PyPI — `khetm`
 
 **Account needed:** a PyPI account (pypi.org) with 2FA enabled (PyPI
 requires it) and an API token. For the first upload the token must be
 account-scoped (the project does not exist yet); afterwards, replace
-it with a project-scoped token for `open-drive`.
+it with a project-scoped token for `khetm`.
 
 ```sh
 cd sdks/python
@@ -66,10 +68,10 @@ python3 -m twine check dist/*
 python3 -m twine upload dist/*        # username __token__, password = API token
 ```
 
-Verify in a clean venv: `pip install open-drive` and run the README
+Verify in a clean venv: `pip install khetm` and run the README
 quickstart against a test server.
 
-## Packagist — `aboudeif/open-drive`
+## Packagist — `aboudeif/khetm`
 
 **Packagist cannot publish `sdks/php` from this monorepo.**
 Packagist.org requires `composer.json` at the root of the submitted
@@ -87,8 +89,8 @@ root-`composer.json` reason.
 Symfony/TYPO3-style approach), approved by Abdullah on 2026-12-12.
 Done so far:
 
-- Mirror created: https://github.com/aboudeif/open-drive-php-sdk
-  (public, Apache-2.0; the package name stays `aboudeif/open-drive`
+- Mirror created: https://github.com/aboudeif/khetm-php-sdk
+  (public, Apache-2.0; the package name stays `aboudeif/khetm`
   regardless of the mirror repo name). It is described as a read-only
   subtree split of this repository, with issues and pull requests
   directed here.
@@ -116,11 +118,11 @@ Done so far:
 **Remaining steps (Abdullah):**
 
 1. Create a fine-grained personal access token scoped **only** to
-   `aboudeif/open-drive-php-sdk` with repository permission
+   `aboudeif/khetm-php-sdk` with repository permission
    **Contents: Read and write** (GitHub → Settings → Developer
    settings → Fine-grained tokens; resource owner `aboudeif`, only
    that one repository selected). Then add it as an Actions secret
-   named `MIRROR_TOKEN` in **this** repository: `aboudeif/open-drive`
+   named `MIRROR_TOKEN` in **this** repository: `aboudeif/khetm`
    → Settings → Secrets and variables → Actions → New repository
    secret. The token value goes only into that secret form — never
    into chat, a commit, or a shell. Optionally, run the "Split PHP
@@ -129,15 +131,15 @@ Done so far:
    the mirror instead of printing the skip notice.
 2. Create the Packagist account via GitHub login on packagist.org
    (username `aboudeif`, matching the prepared package name), submit
-   `https://github.com/aboudeif/open-drive-php-sdk`, and enable the
+   `https://github.com/aboudeif/khetm-php-sdk`, and enable the
    GitHub auto-update integration/hook Packagist offers after
    submission, so future mirror tags appear on Packagist
    automatically.
 3. After the submission is verified — `composer require
-   aboudeif/open-drive` resolves `v0.1.0` in a clean project and the
+   aboudeif/khetm` resolves `v0.1.0` in a clean project and the
    README quickstart runs — flip the PHP install instructions in
    `sdks/php/README.md` and `docs/integration.md` to
-   `composer require aboudeif/open-drive` (keeping the path-repository
+   `composer require aboudeif/khetm` (keeping the path-repository
    route as the development alternative), per "After the first
    publish" below.
 
@@ -160,7 +162,7 @@ dispatch with `release_tag` empty.
 1. Bump the version in the package metadata (Node:
    `sdks/node/package.json` + lockfile via `npm install
    --package-lock-only`; Python: `sdks/python/pyproject.toml` **and**
-   `open_drive/constants.py` `SDK_VERSION`; PHP: no file change, the
+   `khetm/constants.py` `SDK_VERSION`; PHP: no file change, the
    new git tag is the version — tag this repository
    `php-sdk-vX.Y.Z`, then dispatch the split workflow with
    `release_tag=vX.Y.Z` as described in the Packagist section).
@@ -176,9 +178,9 @@ dispatch with `release_tag` empty.
 Flip the install instructions from install-from-repo to the registry
 command, keeping the repo route as the development alternative:
 
-- `sdks/node/README.md` + `docs/integration.md`: `npm install open-drive`
-- `sdks/python/README.md` + `docs/integration.md`: `pip install open-drive`
+- `sdks/node/README.md` + `docs/integration.md`: `npm install khetm`
+- `sdks/python/README.md` + `docs/integration.md`: `pip install khetm`
 - `sdks/php/README.md` + `docs/integration.md`:
-  `composer require aboudeif/open-drive` (only after the Packagist
+  `composer require aboudeif/khetm` (only after the Packagist
   submission of the mirror above is verified in a clean project)
 - Update this file's status table and doc 06 P-17 accordingly.

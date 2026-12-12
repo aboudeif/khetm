@@ -58,27 +58,27 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::state::AppState;
-use open_drive_core::config::MULTIPART_FORM_OVERHEAD_BYTES;
-use open_drive_core::db::now_epoch_ms;
-use open_drive_core::error::{AppError, AppResult};
-use open_drive_core::services::Actor;
-use open_drive_core::services::files::{ensure_root_folder, load_download};
-use open_drive_core::services::grants::{
+use khetm_core::config::MULTIPART_FORM_OVERHEAD_BYTES;
+use khetm_core::db::now_epoch_ms;
+use khetm_core::error::{AppError, AppResult};
+use khetm_core::services::Actor;
+use khetm_core::services::files::{ensure_root_folder, load_download};
+use khetm_core::services::grants::{
     CreateGrantRequest, UpdateGrantRequest, create_grant, grant_exists, list_grants_for_node,
     list_shared_with_me, revoke_grant, update_grant,
 };
-use open_drive_core::services::shares::{
+use khetm_core::services::shares::{
     CreateShareRequest, ShareRole, UpdateShareRequest, check_download_allowed, create_share,
     find_share_by_token, increment_download_count_tx, list_shares_for_file, preview_content,
     public_metadata, revoke_share, unlock_share, update_share, validate_share_session,
 };
-use open_drive_core::types::{PageParams, SortOrder};
+use khetm_core::types::{PageParams, SortOrder};
 
 use super::auth::{CurrentUser, request_meta};
 use super::files::{
     FALLBACK_CONTENT_TYPE, deserialize_bool_flag, serve_download, upload_multipart_as,
 };
-use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_SHARES_CREATE};
+use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_SHARES_CREATE};
 
 /// Build the shares router. Takes the shared state for the
 /// `Router<AppState>` type; handlers read state from the extractor.

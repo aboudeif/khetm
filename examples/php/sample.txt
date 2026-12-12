@@ -1,3 +1,3 @@
-Hello from the Open Drive PHP example.
+Hello from the Khetm PHP example.
 This file was uploaded with the PHP SDK (sdks/php) via the tus
 resumable-upload protocol, and a public share link was created for it.

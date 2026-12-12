@@ -49,12 +49,12 @@ mod tests {
 
     #[test]
     fn hash_bytes_is_stable_and_hex() {
-        let first = hash_bytes(b"open-drive");
-        let second = hash_bytes(b"open-drive");
+        let first = hash_bytes(b"khetm");
+        let second = hash_bytes(b"khetm");
         assert_eq!(first, second);
         assert_eq!(first.len(), BLAKE3_HEX_LEN);
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(first, hash_bytes(b"open-drive!"));
+        assert_ne!(first, hash_bytes(b"khetm!"));
     }
 
     #[test]

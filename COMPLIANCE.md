@@ -1,6 +1,6 @@
 # COMPLIANCE.md — Stream 1 foundation notes
 
-Project: Open Drive (OSP-2026-005), MVP 0.1.0. This file records every
+Project: Khetm (OSP-2026-005; formerly Open Drive), MVP 0.1.0. This file records every
 implementation choice Stream 1 made where docs 02/03 gave no number,
 every deviation from doc 03, and the verified crate versions. It is the
 input for the Phase 5 §6 compliance audit (doc 02 §3, NFR-C1–C5) — the
@@ -137,8 +137,9 @@ from doc 02/03; "choice" means Stream 1 chose it and documented why.
    Those belong to Streams 3–6 (tus, compression, media/search). The
    workspace does not pin them here so later streams verify versions
    at their own implementation time (doc 00: versions move).
-6. **Secret handling.** `OPEN_DRIVE_SECRET_KEY` unset → an ephemeral
-   random 32-byte secret is generated at startup (sessions/tokens do
+6. **Secret handling.** `KHETM_SECRET_KEY` unset (legacy
+   `OPEN_DRIVE_SECRET_KEY` still accepted as a deprecated fallback)
+   → an ephemeral random 32-byte secret is generated at startup (sessions/tokens do
    not survive a restart) with a startup warning. This keeps `cargo run`
    working for a first-time user (FR-O1) without a hardcoded secret
    (NFR-C3). Production must set the variable (README + compose say so).
@@ -160,7 +161,8 @@ from doc 02/03; "choice" means Stream 1 chose it and documented why.
   UI copy) and the frontend locale files (`crates/frontend/locales/`,
   English + Arabic). Log messages are developer-facing (exempt).
 - **C3 (hardcoded env values/secrets):** all hosts/ports/paths/URLs
-  come from `Config`/`OPEN_DRIVE_*`. The literal `sqlite://` prefix
+  come from `Config`/`KHETM_*` (legacy `OPEN_DRIVE_*` names still
+  accepted as a deprecated fallback). The literal `sqlite://` prefix
   check in `db.rs` is a URL-scheme check, not an environment value.
   No secret appears in any file.
 - **C4 (one config module):** `config.rs` is the only defaults module.

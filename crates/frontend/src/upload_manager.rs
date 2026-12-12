@@ -134,7 +134,7 @@ impl UploadState {
 }
 
 /// A persisted in-progress upload (one JSON object per upload, stored
-/// as an array under the `open-drive-uploads` localStorage key in
+/// as an array under the `khetm-uploads` localStorage key in
 /// `constants.rs`). Only session identity and progress are stored —
 /// never file bytes and never a file handle (browsers cannot restore
 /// one after reload).

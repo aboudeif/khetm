@@ -9,7 +9,7 @@
 mod stream4_common;
 
 use axum::http::StatusCode;
-use open_drive_core::services::media::ThumbnailStore;
+use khetm_core::services::media::ThumbnailStore;
 use stream4_common::{
     exif_jpeg_rich, file_classification, gradient_jpeg, gradient_png, mp3_with_artwork_bytes,
     mp3_with_id3v1_bytes, mp4_bytes, mp4_with_cover_bytes, run_job, seed_file, seed_fixture,
@@ -352,10 +352,10 @@ async fn new_version_regenerates_thumbnail_instead_of_serving_stale() {
 
 #[tokio::test]
 async fn permanent_delete_removes_thumbnails_and_leaves_no_orphans() {
-    use open_drive_core::config::{MILLIS_PER_SECOND, SECS_PER_DAY, TRASH_RETENTION_DAYS};
-    use open_drive_core::db::now_epoch_ms;
-    use open_drive_core::services::files::{permanently_delete_file, trash_file};
-    use open_drive_core::services::{Actor, RequestMeta};
+    use khetm_core::config::{MILLIS_PER_SECOND, SECS_PER_DAY, TRASH_RETENTION_DAYS};
+    use khetm_core::db::now_epoch_ms;
+    use khetm_core::services::files::{permanently_delete_file, trash_file};
+    use khetm_core::services::{Actor, RequestMeta};
 
     let app = stream4_app().await;
     seed_fixture(&app.db).await;
@@ -408,7 +408,7 @@ async fn permanent_delete_removes_thumbnails_and_leaves_no_orphans() {
 
 #[tokio::test]
 async fn prune_thumbnails_sweep_removes_orphans_and_keeps_live_thumbnails() {
-    use open_drive_core::services::job_handlers::prune_orphan_thumbnails;
+    use khetm_core::services::job_handlers::prune_orphan_thumbnails;
 
     let app = stream4_app().await;
     seed_fixture(&app.db).await;

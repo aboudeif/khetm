@@ -15,10 +15,10 @@ use axum::extract::OptionalFromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
-use open_drive_core::error::{AppError, AppResult};
-use open_drive_core::services::auth_service::{AuthMethod, valid_scopes};
-use open_drive_core::services::{Actor, RequestMeta};
-use open_drive_core::types::Id;
+use khetm_core::error::{AppError, AppResult};
+use khetm_core::services::auth_service::{AuthMethod, valid_scopes};
+use khetm_core::services::{Actor, RequestMeta};
+use khetm_core::types::Id;
 
 /// The authenticated caller, as established by Stream 2's auth layer.
 #[derive(Debug, Clone)]

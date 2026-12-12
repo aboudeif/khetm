@@ -1,4 +1,4 @@
-# Open Drive CI (Stream 1).
+# Khetm CI (Stream 1).
 #
 # Jobs: lockfile (regenerates Cargo.lock when absent or out of date;
 # local Cargo exists — see COMPLIANCE.md §2), fmt,
@@ -117,8 +117,8 @@ jobs:
       - name: Upload server binary for the e2e job
         uses: actions/upload-artifact@v4
         with:
-          name: open-drive-server
-          path: target/release/open-drive
+          name: khetm-server
+          path: target/release/khetm
           if-no-files-found: error
 
   audit:
@@ -163,7 +163,7 @@ jobs:
       - name: Upload frontend dist for the e2e job
         uses: actions/upload-artifact@v4
         with:
-          name: open-drive-frontend-dist
+          name: khetm-frontend-dist
           path: crates/frontend/dist
           if-no-files-found: error
 
@@ -181,12 +181,12 @@ jobs:
       - name: Download server binary
         uses: actions/download-artifact@v4
         with:
-          name: open-drive-server
+          name: khetm-server
           path: ./e2e-bin
       - name: Download frontend dist
         uses: actions/download-artifact@v4
         with:
-          name: open-drive-frontend-dist
+          name: khetm-frontend-dist
           path: ./e2e-dist
       - name: Install Playwright + Chromium
         working-directory: tests/e2e
@@ -195,16 +195,16 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Start server and run Playwright tests
         run: |
-          chmod +x ./e2e-bin/open-drive
+          chmod +x ./e2e-bin/khetm
           mkdir -p ./e2e-data
-          OPEN_DRIVE_PORT=3000 \
-          OPEN_DRIVE_DATABASE_URL="sqlite://./e2e-data/e2e.db" \
-          OPEN_DRIVE_BLOB_ROOT="./e2e-data/blobs" \
-          OPEN_DRIVE_STAGING_DIR="./e2e-data/staging" \
-          OPEN_DRIVE_FRONTEND_DIST_DIR="./e2e-dist" \
-          OPEN_DRIVE_SECRET_KEY="e2e-test-only-secret" \
-          OPEN_DRIVE_REGISTER_RATE_LIMIT_MAX_ATTEMPTS=1000 \
-          ./e2e-bin/open-drive &
+          KHETM_PORT=3000 \
+          KHETM_DATABASE_URL="sqlite://./e2e-data/khetm.db" \
+          KHETM_BLOB_ROOT="./e2e-data/blobs" \
+          KHETM_STAGING_DIR="./e2e-data/staging" \
+          KHETM_FRONTEND_DIST_DIR="./e2e-dist" \
+          KHETM_SECRET_KEY="e2e-test-only-secret" \
+          KHETM_REGISTER_RATE_LIMIT_MAX_ATTEMPTS=1000 \
+          ./e2e-bin/khetm &
           SERVER_PID=$!
           trap "kill $SERVER_PID" EXIT
           for _ in $(seq 1 60); do

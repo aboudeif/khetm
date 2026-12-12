@@ -11,8 +11,8 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.94.0"
 license = "Apache-2.0"
-repository = "https://github.com/aboudeif/open-drive"
-homepage = "https://github.com/aboudeif/open-drive"
+repository = "https://github.com/aboudeif/khetm"
+homepage = "https://github.com/aboudeif/khetm"
 
 [workspace.dependencies]
 # Pinned exact versions are recorded in COMPLIANCE.md with their verification
@@ -54,9 +54,9 @@ uuid = { version = "1", features = ["v4"] }
 zip = "=9.4.1"
 zstd = "=0.14.5"
 
-open-drive-core = { path = "crates/core" }
+khetm-core = { path = "crates/core" }
 
-[profile.dev.package.open-drive-frontend]
+[profile.dev.package.khetm-frontend]
 # Omit heavy WASM DWARF debug info for deeply nested Leptos/tachys view types in dev builds.
 debug = 0
 

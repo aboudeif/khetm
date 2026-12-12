@@ -1,5 +1,5 @@
 /**
- * Open Drive Node/TypeScript client (server-to-server).
+ * Khetm Node/TypeScript client (server-to-server).
  *
  * Zero runtime dependencies: built-in `fetch` (Node >= 18) plus
  * `node:fs` for path uploads/downloads. Auth is the `X-API-Key`
@@ -7,7 +7,7 @@
  * configured `baseUrl`, and never logged or put in an error message.
  *
  * Uploads use tus 1.0.0 (resumable), mirroring the browser SDK in
- * `sdk/open-drive-sdk.js`: create → PATCH chunks (409 → HEAD resync)
+ * `sdk/khetm-sdk.js`: create → PATCH chunks (409 → HEAD resync)
  * → poll `GET /uploads/{id}` until the file id appears, unless the
  * final PATCH already carried it in a header.
  */
@@ -36,9 +36,9 @@ import {
   UPLOAD_POLL_INTERVAL_MS,
   UPLOAD_POLL_TIMEOUT_MS,
 } from './constants.js';
-import { OpenDriveError, invalidArgument } from './errors.js';
+import { KhetmError, invalidArgument } from './errors.js';
 import type {
-  DriveNode,
+  KhetmNode,
   FileNode,
   FolderNode,
   Page,
@@ -55,8 +55,8 @@ import type {
 /** Constructor options. `baseUrl` and `apiKey` have no defaults —
  * they are environment values and must come from the caller
  * (typically environment variables). */
-export interface OpenDriveClientOptions {
-  /** Server origin, e.g. `https://drive.example.com`. A trailing
+export interface KhetmClientOptions {
+  /** Server origin, e.g. `https://khetm.example.com`. A trailing
    * slash or a trailing `/api/v1` is tolerated and stripped. */
   baseUrl: string;
   /** API key created in Settings, with the scopes your calls need
@@ -67,7 +67,7 @@ export interface OpenDriveClientOptions {
   fetch?: typeof fetch;
 }
 
-/** Options for {@link OpenDriveClient.list}. */
+/** Options for {@link KhetmClient.list}. */
 export interface ListOptions {
   /** Folder to list; omit for the root listing. */
   parentId?: string;
@@ -83,7 +83,7 @@ export interface ListOptions {
   pageToken?: string;
 }
 
-/** Options for {@link OpenDriveClient.search}. */
+/** Options for {@link KhetmClient.search}. */
 export interface SearchOptions {
   /** Restrict the search to this folder's subtree. */
   parentId?: string;
@@ -96,7 +96,7 @@ export interface SearchOptions {
 }
 
 /**
- * What {@link OpenDriveClient.uploadFile} and `uploadSmall` accept:
+ * What {@link KhetmClient.uploadFile} and `uploadSmall` accept:
  * a filesystem path (streamed from disk in chunks — preferred for
  * large files), raw bytes (`Uint8Array`/`Buffer`/`ArrayBuffer`), a
  * `Blob`/`File`, or an async iterable of byte chunks (e.g. a Node
@@ -111,7 +111,7 @@ export type UploadSource =
   | Blob
   | AsyncIterable<Uint8Array>;
 
-/** Options for {@link OpenDriveClient.uploadFile}. */
+/** Options for {@link KhetmClient.uploadFile}. */
 export interface UploadOptions {
   /** File name to store. Defaults to the path/`File` name, else
    * `upload.bin`. */
@@ -129,7 +129,7 @@ export interface UploadOptions {
   pollTimeoutMs?: number;
 }
 
-/** Options for {@link OpenDriveClient.uploadSmall}. */
+/** Options for {@link KhetmClient.uploadSmall}. */
 export interface UploadSmallOptions {
   name?: string;
   parentId?: string;
@@ -138,7 +138,7 @@ export interface UploadSmallOptions {
   contentType?: string;
 }
 
-/** Options for {@link OpenDriveClient.createShareLink}. Exactly one
+/** Options for {@link KhetmClient.createShareLink}. Exactly one
  * of `fileId` / `folderId` must be set. */
 export interface CreateShareLinkOptions {
   fileId?: string;
@@ -155,7 +155,7 @@ export interface CreateShareLinkOptions {
   hideDownload?: boolean;
 }
 
-/** Options for {@link OpenDriveClient.createUploadToken}. */
+/** Options for {@link KhetmClient.createUploadToken}. */
 export interface CreateUploadTokenOptions {
   /** Folder the browser uploads land in. Required by the server. */
   folderId: string;
@@ -181,19 +181,19 @@ interface EnvelopeMeta {
   [key: string]: unknown;
 }
 
-const USER_AGENT = `open-drive-node-sdk/${SDK_VERSION}`;
+const USER_AGENT = `khetm-node-sdk/${SDK_VERSION}`;
 
-export class OpenDriveClient {
+export class KhetmClient {
   readonly #baseUrl: string;
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
 
-  constructor(options: OpenDriveClientOptions) {
+  constructor(options: KhetmClientOptions) {
     if (!options || typeof options.baseUrl !== 'string' || options.baseUrl.trim() === '') {
-      throw invalidArgument('OpenDriveClient requires a baseUrl');
+      throw invalidArgument('KhetmClient requires a baseUrl');
     }
     if (typeof options.apiKey !== 'string' || options.apiKey === '') {
-      throw invalidArgument('OpenDriveClient requires an apiKey');
+      throw invalidArgument('KhetmClient requires an apiKey');
     }
     let parsed: URL;
     try {
@@ -244,7 +244,7 @@ export class OpenDriveClient {
 
   /** List one folder (root when `parentId` is omitted), cursor
    * paginated. Scope: `files:read`. */
-  async list(options: ListOptions = {}): Promise<Page<DriveNode>> {
+  async list(options: ListOptions = {}): Promise<Page<KhetmNode>> {
     const query = new URLSearchParams();
     setIfPresent(query, 'parent_id', options.parentId);
     setIfPresent(query, 'category', options.category);
@@ -253,14 +253,14 @@ export class OpenDriveClient {
     setIfPresent(query, 'order', options.order);
     setIfPresent(query, 'page_size', options.pageSize);
     setIfPresent(query, 'page_token', options.pageToken);
-    const { data, meta } = await this.#json<DriveNode[]>('GET', '/nodes', { query });
+    const { data, meta } = await this.#json<KhetmNode[]>('GET', '/nodes', { query });
     return { items: data, nextPageToken: meta.next_page_token ?? null };
   }
 
   /** Fetch one file or folder by id. Scope: `files:read`. */
-  async getNode(id: string): Promise<DriveNode> {
+  async getNode(id: string): Promise<KhetmNode> {
     requireId(id, 'id');
-    const { data } = await this.#json<DriveNode>(
+    const { data } = await this.#json<KhetmNode>(
       'GET',
       `/nodes/${encodeURIComponent(id)}`,
     );
@@ -334,7 +334,7 @@ export class OpenDriveClient {
           await drain(response);
           resyncs += 1;
           if (resyncs > MAX_OFFSET_RESYNCS) {
-            throw new OpenDriveError({
+            throw new KhetmError({
               status: response.status,
               code: 'upload_failed',
               message: `upload offset kept mismatching after ${MAX_OFFSET_RESYNCS} resyncs`,
@@ -343,7 +343,7 @@ export class OpenDriveClient {
           }
           offset = await this.#serverOffset(uploadUrl);
           if (offset > bytes.size) {
-            throw new OpenDriveError({
+            throw new KhetmError({
               status: response.status,
               code: 'upload_failed',
               message: 'server upload offset is past the file size',
@@ -357,7 +357,7 @@ export class OpenDriveClient {
         knownFileId = fileIdFromHeaders(response.headers) ?? knownFileId;
         const next = Number(response.headers.get('upload-offset'));
         if (!Number.isFinite(next) || next <= offset || next > bytes.size) {
-          throw new OpenDriveError({
+          throw new KhetmError({
             status: response.status,
             code: 'upload_failed',
             message: 'upload stalled: server offset did not advance',
@@ -504,7 +504,7 @@ export class OpenDriveClient {
   /**
    * Mint a short-lived upload token for browser embedding: your
    * server calls this with the API key, then hands only the token
-   * to the browser SDK (`sdk/open-drive-sdk.js`), which uploads
+   * to the browser SDK (`sdk/khetm-sdk.js`), which uploads
    * straight into `folderId`. Scope: `uploads:create` or
    * `files:write`.
    */
@@ -531,7 +531,7 @@ export class OpenDriveClient {
   }
 
   /** One HTTP call with the API key attached. Network failures
-   * become `OpenDriveError` code `network_error` (status 0); the
+   * become `KhetmError` code `network_error` (status 0); the
    * underlying message never contains the key. */
   async #request(url: string, init: RequestInit): Promise<Response> {
     const headers = new Headers(init.headers);
@@ -540,10 +540,10 @@ export class OpenDriveClient {
     try {
       return await this.#fetch(url, { ...init, headers });
     } catch (error) {
-      throw new OpenDriveError({
+      throw new KhetmError({
         status: 0,
         code: 'network_error',
-        message: `request to Open Drive failed: ${
+        message: `request to Khetm failed: ${
           error instanceof Error ? error.message : String(error)
         }`,
       });
@@ -552,7 +552,7 @@ export class OpenDriveClient {
 
   /** One JSON call: unwraps the `{data, meta}` envelope, maps the
    * `{error}` envelope (and bare `{code, message}` bodies) to
-   * {@link OpenDriveError}. */
+   * {@link KhetmError}. */
   async #json<T>(
     method: string,
     path: string,
@@ -577,7 +577,7 @@ export class OpenDriveClient {
     return { data: parsed as T, meta: {} };
   }
 
-  /** Throw the mapped {@link OpenDriveError} when `response` is an
+  /** Throw the mapped {@link KhetmError} when `response` is an
    * error status; consume nothing on success. */
   async #throwIfError(response: Response): Promise<void> {
     if (response.ok) {
@@ -585,7 +585,7 @@ export class OpenDriveClient {
     }
     const text = await response.text().catch(() => '');
     let code = `http_${response.status}`;
-    let message = `Open Drive request failed (${response.status})`;
+    let message = `Khetm request failed (${response.status})`;
     let details: unknown;
     let requestId = response.headers.get(REQUEST_ID_HEADER);
     try {
@@ -607,7 +607,7 @@ export class OpenDriveClient {
       // Non-JSON error body: keep the status-derived code/message.
     }
     const retryAfter = Number(response.headers.get('retry-after'));
-    throw new OpenDriveError({
+    throw new KhetmError({
       status: response.status,
       code,
       message,
@@ -692,7 +692,7 @@ export class OpenDriveClient {
       .filter((part) => part !== '')
       .at(-1);
     if (!uploadId) {
-      throw new OpenDriveError({
+      throw new KhetmError({
         status: response.status,
         code: 'upload_failed',
         message: 'upload creation returned no Location header',
@@ -716,7 +716,7 @@ export class OpenDriveClient {
     await drain(response);
     const offset = Number(response.headers.get('upload-offset'));
     if (!Number.isFinite(offset) || offset < 0) {
-      throw new OpenDriveError({
+      throw new KhetmError({
         status: response.status,
         code: 'upload_failed',
         message: 'upload resume returned no valid Upload-Offset',
@@ -744,14 +744,14 @@ export class OpenDriveClient {
         return data.file_id;
       }
       if (data.status === 'failed' || data.status === 'expired') {
-        throw new OpenDriveError({
+        throw new KhetmError({
           status: 0,
           code: 'upload_failed',
           message: `upload ${data.status}`,
         });
       }
       if (Date.now() + pollIntervalMs > deadline) {
-        throw new OpenDriveError({
+        throw new KhetmError({
           status: 0,
           code: 'upload_timeout',
           message: `upload processing did not finish within ${pollTimeoutMs} ms (upload ${uploadId} may still complete server-side)`,

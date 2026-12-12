@@ -17,7 +17,7 @@
 //!   deputy (a cross-site page cannot set those headers without a
 //!   CORS preflight the server would refuse).
 //! * A challenged mutation must carry `X-CSRF-Token` equal to the
-//!   `open_drive_csrf` cookie (double-submit). The token is a random
+//!   `khetm_csrf` cookie (double-submit). The token is a random
 //!   32-byte value, hex-encoded; it is set at login/registration
 //!   (see `routes::auth_api`) and refreshed by this middleware
 //!   whenever a cookie-authenticated request arrives without a
@@ -45,10 +45,12 @@ use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use open_drive_core::auth::generate_token_hex;
-use open_drive_core::config::{CSRF_COOKIE_NAME, CSRF_HEADER_NAME, CSRF_TOKEN_BYTES};
-use open_drive_core::error::AppError;
-use open_drive_core::services::auth_service::AuthMethod;
+use khetm_core::auth::generate_token_hex;
+use khetm_core::config::{
+    CSRF_COOKIE_NAME, CSRF_HEADER_NAME, CSRF_TOKEN_BYTES, LEGACY_CSRF_COOKIE_NAME,
+};
+use khetm_core::error::AppError;
+use khetm_core::services::auth_service::AuthMethod;
 
 use super::auth::CurrentUser;
 use super::auth_api::cookie_secure;
@@ -96,12 +98,16 @@ fn tokens_equal(a: &str, b: &str) -> bool {
 /// `routes::auth_api`).
 fn csrf_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
     let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
-    for part in cookie.split(';') {
-        let part = part.trim();
-        if let Some(token) = part.strip_prefix(&format!("{CSRF_COOKIE_NAME}="))
-            && !token.is_empty()
-        {
-            return Some(token.to_string());
+    // Current cookie name wins; the pre-rename name is still accepted
+    // so sessions created before the rename keep passing CSRF checks.
+    for name in [CSRF_COOKIE_NAME, LEGACY_CSRF_COOKIE_NAME] {
+        for part in cookie.split(';') {
+            let part = part.trim();
+            if let Some(token) = part.strip_prefix(&format!("{name}="))
+                && !token.is_empty()
+            {
+                return Some(token.to_string());
+            }
         }
     }
     None
@@ -144,16 +150,27 @@ pub fn set_csrf_cookie(state: &AppState, token: &str) -> Result<HeaderValue, App
     HeaderValue::from_str(&cookie).map_err(|_| AppError::Internal)
 }
 
-/// A `Set-Cookie` value that clears the CSRF cookie.
-pub fn clear_csrf_cookie(state: &AppState) -> Result<HeaderValue, AppError> {
+/// A `Set-Cookie` value that clears the named CSRF cookie.
+fn clear_named_csrf_cookie(state: &AppState, name: &str) -> Result<HeaderValue, AppError> {
     let mut cookie = format!(
-        "{CSRF_COOKIE_NAME}=; {CSRF_COOKIE_PATH_ATTRIBUTE}; \
+        "{name}=; {CSRF_COOKIE_PATH_ATTRIBUTE}; \
          {CSRF_COOKIE_SAME_SITE_ATTRIBUTE}; Max-Age=0"
     );
     if cookie_secure(state) {
         cookie.push_str(&format!("; {CSRF_COOKIE_SECURE_ATTRIBUTE}"));
     }
     HeaderValue::from_str(&cookie).map_err(|_| AppError::Internal)
+}
+
+/// A `Set-Cookie` value that clears the CSRF cookie.
+pub fn clear_csrf_cookie(state: &AppState) -> Result<HeaderValue, AppError> {
+    clear_named_csrf_cookie(state, CSRF_COOKIE_NAME)
+}
+
+/// A `Set-Cookie` value that clears the pre-rename CSRF cookie, so
+/// logout also drops any legacy cookie the browser still holds.
+pub fn clear_legacy_csrf_cookie(state: &AppState) -> Result<HeaderValue, AppError> {
+    clear_named_csrf_cookie(state, LEGACY_CSRF_COOKIE_NAME)
 }
 
 /// The CSRF middleware (see the module docs). Wired in
@@ -242,9 +259,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
-            HeaderValue::from_static(
-                "open_drive_session=abc123; open_drive_csrf=deadbeef; other=x",
-            ),
+            HeaderValue::from_static("khetm_session=abc123; khetm_csrf=deadbeef; other=x"),
         );
         assert_eq!(
             csrf_cookie_from_headers(&headers).as_deref(),
@@ -253,9 +268,27 @@ mod tests {
         let mut bare = HeaderMap::new();
         bare.insert(
             header::COOKIE,
-            HeaderValue::from_static("open_drive_session=abc123"),
+            HeaderValue::from_static("khetm_session=abc123"),
         );
         assert_eq!(csrf_cookie_from_headers(&bare), None);
+
+        // Pre-rename cookie name is still accepted (rename compat)...
+        let mut legacy = HeaderMap::new();
+        legacy.insert(
+            header::COOKIE,
+            HeaderValue::from_static("open_drive_csrf=cafebabe"),
+        );
+        assert_eq!(
+            csrf_cookie_from_headers(&legacy).as_deref(),
+            Some("cafebabe")
+        );
+        // ...but the current name wins when both are present.
+        let mut both = HeaderMap::new();
+        both.insert(
+            header::COOKIE,
+            HeaderValue::from_static("open_drive_csrf=cafebabe; khetm_csrf=deadbeef"),
+        );
+        assert_eq!(csrf_cookie_from_headers(&both).as_deref(), Some("deadbeef"));
     }
 
     #[test]

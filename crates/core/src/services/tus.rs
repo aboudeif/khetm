@@ -7,7 +7,7 @@
 //! Apache-2.0, repo `sagikazarmark/tus-rs`) were reviewed on docs.rs and
 //! crates.io. The crates are real and axum 0.8-compatible, but they own
 //! their own upload state and storage backends (`state-file` /
-//! `storage-file`), separate from Open Drive's `uploads` table —
+//! `storage-file`), separate from Khetm's `uploads` table —
 //! adopting them would mean two sources of truth for upload state, no
 //! per-user ownership, folder, idempotency key, audit event or promotion
 //! hook, and a checksum feature that pulls `md5`/`sha1` dependencies.
@@ -891,11 +891,11 @@ mod tests {
     fn test_config(staging_dir: &Path) -> Config {
         let mut vars = std::collections::HashMap::new();
         vars.insert(
-            "OPEN_DRIVE_STAGING_DIR".to_string(),
+            "KHETM_STAGING_DIR".to_string(),
             staging_dir.to_string_lossy().to_string(),
         );
         vars.insert(
-            "OPEN_DRIVE_SECRET_KEY".to_string(),
+            "KHETM_SECRET_KEY".to_string(),
             "test-only-secret-key".to_string(),
         );
         Config::from_map(&vars).expect("test config")
