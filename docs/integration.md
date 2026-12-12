@@ -180,8 +180,8 @@ need them again.
 Three server-side SDKs, all zero-dependency, versioned independently
 of the server (each starts at 0.1.0). **None of them is published to
 a package registry yet** (no npm, PyPI or Packagist release) —
-publishing is prepared (see [PUBLISHING.md](../PUBLISHING.md)) but
-until the first release, install from a clone of this repository and
+their Khetm direction is still pending, so until a Khetm release
+exists, install from a clone of this repository and
 pin the commit you install from. Each SDK README has the full method
 reference and install details.
 
