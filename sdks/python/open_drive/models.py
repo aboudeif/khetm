@@ -1,4 +1,4 @@
-"""Typed result objects mirroring the Khetm server DTOs.
+"""Typed result objects mirroring the Open Drive server DTOs.
 
 Every ``from_dict`` is tolerant: unknown fields from a newer server
 are kept in ``raw`` (the full original dict) instead of raising, and
@@ -124,7 +124,7 @@ class UploadResult:
     """A finished upload: the durable ``file_id`` exists only after
     the server processed the upload. ``upload_id`` is the tus session
     id, or ``None`` for zero-byte files (routed through multipart —
-    see ``KhetmClient.upload_file``)."""
+    see ``OpenDriveClient.upload_file``)."""
 
     file_id: str
     upload_id: Optional[str]

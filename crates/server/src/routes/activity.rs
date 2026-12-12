@@ -20,15 +20,15 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::state::AppState;
-use khetm_core::error::AppResult;
-use khetm_core::services::activity::{
+use open_drive_core::error::AppResult;
+use open_drive_core::services::activity::{
     ActivityCursor, ExportFormat, LogFilters, TimelineFilters, export_log, list_file_timeline,
     list_log, list_present_categories,
 };
-use khetm_core::types::{PageParams, SortOrder};
+use open_drive_core::types::{PageParams, SortOrder};
 
 use super::auth::{CurrentUser, error_response, request_meta};
-use khetm_core::services::auth_service::SCOPE_FILES_READ;
+use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Default export format when the `format` query parameter is absent.
 const DEFAULT_EXPORT_FORMAT: &str = "csv";

@@ -21,13 +21,13 @@ use axum::routing::get;
 use axum::{Router, http::StatusCode};
 use serde_json::json;
 
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::services::compression::find_report;
-use khetm_core::services::require_file_access;
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::compression::find_report;
+use open_drive_core::services::require_file_access;
 
 use super::auth::CurrentUser;
 use crate::state::AppState;
-use khetm_core::services::auth_service::SCOPE_FILES_READ;
+use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Build the compression-report router. The `state` parameter is
 /// accepted so the merge site is explicit; the parent router in

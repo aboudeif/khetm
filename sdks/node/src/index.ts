@@ -1,33 +1,33 @@
 /**
- * khetm — typed Node.js/TypeScript client for a self-hosted
- * Khetm server. Zero runtime dependencies (Node >= 18).
+ * open-drive — typed Node.js/TypeScript client for a self-hosted
+ * Open Drive server. Zero runtime dependencies (Node >= 18).
  *
  * ```ts
- * import { KhetmClient } from 'khetm';
+ * import { OpenDriveClient } from 'open-drive';
  *
- * const khetm = new KhetmClient({
- *   baseUrl: process.env.KHETM_URL,
- *   apiKey: process.env.KHETM_API_KEY,
+ * const drive = new OpenDriveClient({
+ *   baseUrl: process.env.OPEN_DRIVE_URL,
+ *   apiKey: process.env.OPEN_DRIVE_API_KEY,
  * });
- * const { fileId } = await khetm.uploadFile('./report.pdf');
- * const share = await khetm.createShareLink({ fileId });
+ * const { fileId } = await drive.uploadFile('./report.pdf');
+ * const share = await drive.createShareLink({ fileId });
  * console.log(share.url);
  * ```
  */
 
-export { KhetmClient } from './client.js';
+export { OpenDriveClient } from './client.js';
 export type {
   CreateShareLinkOptions,
   CreateUploadTokenOptions,
   ListOptions,
-  KhetmClientOptions,
+  OpenDriveClientOptions,
   SearchOptions,
   UploadOptions,
   UploadSmallOptions,
   UploadSource,
 } from './client.js';
-export { KhetmError } from './errors.js';
-export type { KhetmErrorOptions } from './errors.js';
+export { OpenDriveError } from './errors.js';
+export type { OpenDriveErrorOptions } from './errors.js';
 export {
   SDK_VERSION,
   TUS_CHUNK_SIZE_BYTES,
@@ -36,7 +36,7 @@ export {
 } from './constants.js';
 export type {
   Capabilities,
-  KhetmNode,
+  DriveNode,
   FileNode,
   FolderNode,
   Page,

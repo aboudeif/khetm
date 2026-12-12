@@ -4,7 +4,7 @@
 # container or as a sidecar:
 #   litestream replicate -config litestream.yml
 # Restore into a fresh instance:
-#   litestream restore -config litestream.yml /data/khetm.db
+#   litestream restore -config litestream.yml /data/open-drive.db
 # The blob directory (/data/blobs) must be snapshotted separately
 # (e.g. rclone sync); a database backup alone leaves references to files
 # that no longer exist.
@@ -13,15 +13,11 @@
 # own storage (Garage, RustFS, or any S3 provider). Never commit real
 # credentials here — pass them as environment variables.
 dbs:
-  - path: /data/khetm.db
+  - path: /data/open-drive.db
     replicas:
       - type: s3
         bucket: ${LITESTREAM_BUCKET}
-        # Replica prefix renamed with the project: existing replicas
-        # under the old `open-drive` prefix need a path migration
-        # (copy/rename the prefix, or keep replicating to it by
-        # setting path back) before this config will see them.
-        path: khetm
+        path: open-drive
         endpoint: ${LITESTREAM_ENDPOINT}
         region: ${LITESTREAM_REGION:-us-east-1}
         access-key-id: ${LITESTREAM_ACCESS_KEY_ID}

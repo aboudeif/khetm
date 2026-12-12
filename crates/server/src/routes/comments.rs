@@ -22,15 +22,15 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::state::AppState;
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::services::comments::{
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::comments::{
     CreateCommentRequest, EditCommentRequest, ReplyRequest, create_comment, create_reply,
     delete_comment, edit_comment, list_comments, mark_comments_read,
 };
-use khetm_core::types::{PageParams, SortOrder};
+use open_drive_core::types::{PageParams, SortOrder};
 
 use super::auth::{CurrentUser, request_meta};
-use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the comments router.
 pub fn routes(_state: AppState) -> Router<AppState> {

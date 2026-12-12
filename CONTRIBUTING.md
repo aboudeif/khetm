@@ -1,4 +1,4 @@
-# Contributing to Khetm
+# Contributing to Open Drive
 
 ## Build and test
 
@@ -30,9 +30,8 @@ runs it. See `.github/workflows/ci.yml` for the exact commands.
    frontend locale files (`crates/frontend/locales/`); server messages
    are stable error codes, never prose.
 3. **No hardcoded environment-dependent values or secrets.** Hosts,
-   ports, paths, URLs and secrets come from `Config` / `KHETM_*`
-   environment variables (legacy `OPEN_DRIVE_*` names still accepted
-   as a deprecated fallback). Never commit a secret.
+   ports, paths, URLs and secrets come from `Config` / `OPEN_DRIVE_*`
+   environment variables. Never commit a secret.
 4. **One central config module.** If a default already exists in
    `config.rs`, reuse it — never redefine the same value elsewhere.
 5. **Data separate from code.** Format tables, presets, MIME/category
@@ -45,7 +44,7 @@ line) and the project is not "done" while any violation remains open.
 
 ## Workflow
 
-- One GitHub repository per project; this repo is `aboudeif/khetm`.
+- One GitHub repository per project; this repo is `aboudeif/open-drive`.
 - Keep commits focused; update `CHANGELOG.md` under `[0.1.0] -
   Unreleased` for user-visible changes.
 - Do not commit `target/`, `dist/`, `data/`, `.env`, or `*.sqlite*`

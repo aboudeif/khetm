@@ -1,4 +1,4 @@
-# Khetm web UI — Stream 7 notes
+# Open Drive web UI — Stream 7 notes
 
 Leptos 0.8 CSR single-page app (decision D4), plain CSS, served by the
 Rust server from `crates/frontend/dist/` (see `crates/server/src/app.rs`).
@@ -30,8 +30,7 @@ over credentials (cookies), tus headers and multipart bodies.
   inside `move ||` closures so a language switch re-renders.
   A missing key renders the key itself (visible, never silent).
 - Locale is a `RwSignal<Locale>` in context, persisted to localStorage
-  (`khetm-locale`; pre-rename `open-drive-locale` values migrate on
-  first read) and applied to `<html lang>` / `<html dir>`
+  (`open-drive-locale`) and applied to `<html lang>` / `<html dir>`
   (`rtl` for Arabic). Activity rows render from the server's template
   key + params via `api::render_activity_event` (FR-L1/NFR-I3).
 - No hardcoded UI strings in components (verified by a literal scan);

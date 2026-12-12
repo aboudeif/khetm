@@ -49,16 +49,16 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::state::AppState;
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::jobs::{JobDto, JobStatus};
-use khetm_core::services::activity::get_log_event;
-use khetm_core::services::comments::mark_comments_read;
-use khetm_core::services::files::{
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::jobs::{JobDto, JobStatus};
+use open_drive_core::services::activity::get_log_event;
+use open_drive_core::services::comments::mark_comments_read;
+use open_drive_core::services::files::{
     ListItem, enrich_file_favorites, enrich_folder_aggregates, enrich_folder_favorites, move_node,
     node_path,
 };
-use khetm_core::services::shares::list_shares_for_user;
-use khetm_core::types::{Cursor, PageParams, SortOrder};
+use open_drive_core::services::shares::list_shares_for_user;
+use open_drive_core::types::{Cursor, PageParams, SortOrder};
 
 use super::auth::{CurrentUser, request_meta};
 use super::classifications::patch_classification_handler;
@@ -68,7 +68,7 @@ use super::files::{
     download_zip_handler, get_item_handler, list_files_handler, list_trash_handler, patch_handler,
     permanent_delete_handler, restore_handler,
 };
-use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the `/api/v1`-only router. Paths are relative; the router
 /// is merged into the `/api/v1` nest by `app::build_router`.

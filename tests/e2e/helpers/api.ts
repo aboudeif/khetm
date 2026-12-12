@@ -62,12 +62,12 @@ export interface UploadedFile {
 
 /** CSRF cookie/header names (must match `CSRF_COOKIE_NAME` /
  * `CSRF_HEADER_NAME` in `crates/core/src/config.rs`). */
-const CSRF_COOKIE_NAME = 'khetm_csrf';
+const CSRF_COOKIE_NAME = 'open_drive_csrf';
 const CSRF_HEADER_NAME = 'X-CSRF-Token';
 
 /** Read the CSRF token the server set at login/register from this
  * request context's cookies (Phase 1, item 1.9: cookie-authenticated
- * mutations must send `X-CSRF-Token` matching the `khetm_csrf`
+ * mutations must send `X-CSRF-Token` matching the `open_drive_csrf`
  * cookie). Returns `{}` when no token is present — unauthenticated
  * calls, which need no token. */
 export async function csrfHeaders(

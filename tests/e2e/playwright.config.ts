@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 
-// Playwright config for Khetm e2e tests (Stream 7).
+// Playwright config for Open Drive e2e tests (Stream 7).
 // The server under test is started by the CI e2e job (see
 // .github/workflows/ci.yml) on a temp data dir + temp port, serving the
 // built frontend from the same origin. The base URL comes from the

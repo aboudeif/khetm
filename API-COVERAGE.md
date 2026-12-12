@@ -1,6 +1,6 @@
 # API coverage — doc 03 §5 endpoint list vs. streams (Stream 6)
 
-Project: Khetm (OSP-2026-005; formerly Open Drive), MVP 0.1.0. Written by Stream 6
+Project: Open Drive (OSP-2026-005), MVP 0.1.0. Written by Stream 6
 (search + SDK + embeddable integration) on 2026-12-08, from doc 03 §5
 and doc 04 §§3.2–3.11, checked against what was actually present in
 staging (`hidden_files/build/`) at the time of writing. Staging was
@@ -82,7 +82,7 @@ endpoint is mine; otherwise the owning stream's responsibility):
   file id does not exist yet. The SDK polls `GET /v1/uploads/{id}`
   expecting `{ status, file_id }` (`completed` → `file_id`,
   `failed`/`expired` → error). Owner: Stream 3 (tus). Alternative the
-  SDK already supports: Stream 3 sends an `X-Khetm-File-Id`
+  SDK already supports: Stream 3 sends an `X-OpenDrive-File-Id`
   header on the final `PATCH` when the file id is already known, and
   the SDK completes without polling. Either one closes the gap; the
   status endpoint is the preferred one (it also serves the web UI's
@@ -400,7 +400,7 @@ frontend-switch batch's job), CSRF (1.9), rate limits (1.10), dedup
 Item 1.9 — CSRF protection for cookie-authenticated mutations
 (double-submit cookie; `crates/server/src/routes/csrf.rs`, constants
 in `crates/core/src/config.rs`: `CSRF_COOKIE_NAME =
-"khetm_csrf"`, `CSRF_HEADER_NAME = "x-csrf-token"`,
+"open_drive_csrf"`, `CSRF_HEADER_NAME = "x-csrf-token"`,
 `CSRF_TOKEN_BYTES = 32`, hex-encoded to 64 chars). The token is
 random, not a secret, and never logged. Rules: safe methods
 (GET/HEAD/OPTIONS) are never challenged; unauthenticated requests
@@ -411,7 +411,7 @@ Bearer …` or non-empty `X-API-Key` header is exempt too (the header
 proves the caller is not a confused deputy — a cross-site page
 cannot set those headers without a CORS preflight the server would
 refuse). Only a cookie-authenticated mutation with no explicit
-credential must send `X-CSRF-Token` equal to the `khetm_csrf`
+credential must send `X-CSRF-Token` equal to the `open_drive_csrf`
 cookie. Missing/invalid/mismatched token → 403 `csrf_failed`, the
 message is the code itself (missing vs wrong is
 indistinguishable). The middleware mints a fresh CSRF cookie on the
@@ -422,8 +422,8 @@ before CSRF landed, e.g. app startup `GET /v1/users/me`) and on the
 `SameSite=Lax`, `Max-Age` = session expiry, `Secure` only when the
 public URL is `https`, deliberately NOT `HttpOnly` (the frontend
 must read it). Login/register set the CSRF cookie alongside the
-session cookie (`khetm_session`); logout clears both.
-`X-CSRF-Token` was added to the CORS allow headers. The layer sits on both the `/v1` and `/api/v1`
+session cookie; logout clears both. `X-CSRF-Token` was added to the
+CORS allow headers. The layer sits on both the `/v1` and `/api/v1`
 nests, outside the envelope middleware, so a CSRF rejection under
 `/api/v1` is enveloped as `{error: {code: "csrf_failed", …}}`.
 `CurrentUser` gained a `method: AuthMethod` field so the middleware

@@ -1,7 +1,7 @@
 //! Integration tests for the upload-create and search rate limits
 //! (Phase 1, item 1.10).
 //!
-//! The production router ([`khetm::app::build_router`]) layered
+//! The production router ([`open_drive::app::build_router`]) layered
 //! with the test-only auth middleware outermost — the same harness as
 //! `api_v1.rs` — so the limits are enforced exactly as production
 //! enforces them. The budgets are the named constants in `config.rs`
@@ -21,13 +21,15 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use common::{call_raw, seed_fixture};
-use khetm::app::build_router;
-use khetm::routes::auth::test_auth_middleware;
-use khetm::state::AppState;
-use khetm_core::config::{Config, SEARCH_RATE_LIMIT_MAX_ATTEMPTS, UPLOAD_CREATE_RATE_LIMIT_MAX};
-use khetm_core::db::Db;
-use khetm_core::services::auth_service::{ApiKeyAuth, AuthService, RateLimiter};
-use khetm_core::storage::LocalBlobStore;
+use open_drive::app::build_router;
+use open_drive::routes::auth::test_auth_middleware;
+use open_drive::state::AppState;
+use open_drive_core::config::{
+    Config, SEARCH_RATE_LIMIT_MAX_ATTEMPTS, UPLOAD_CREATE_RATE_LIMIT_MAX,
+};
+use open_drive_core::db::Db;
+use open_drive_core::services::auth_service::{ApiKeyAuth, AuthService, RateLimiter};
+use open_drive_core::storage::LocalBlobStore;
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -49,16 +51,16 @@ async fn test_app() -> RateLimitApp {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("khetm-rate-limit-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!("open-drive-rate-limit-test-{nanos}"));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();
     vars.insert(
-        "KHETM_DATABASE_URL".to_string(),
+        "OPEN_DRIVE_DATABASE_URL".to_string(),
         format!("sqlite://{}", db_path.display()),
     );
     vars.insert(
-        "KHETM_SECRET_KEY".to_string(),
+        "OPEN_DRIVE_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     let config = Arc::new(Config::from_map(&vars).expect("test config must load"));
@@ -271,7 +273,7 @@ async fn upload_jwt_creation_counts_toward_the_same_user_budget() {
         origins: vec![],
     };
     let folder_id = "rl-folder".to_string();
-    let now = khetm_core::db::now_epoch_ms();
+    let now = open_drive_core::db::now_epoch_ms();
     sqlx::query(
         "INSERT INTO folders (id, parent_id, owner_id, name, created_at, updated_at) \
          VALUES (?, NULL, ?, 'Drive', ?, ?)",

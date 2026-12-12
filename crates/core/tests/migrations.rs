@@ -5,17 +5,17 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use khetm_core::config::Config;
-use khetm_core::db::Db;
-use khetm_core::hash::BLAKE3_HEX_LEN;
+use open_drive_core::config::Config;
+use open_drive_core::db::Db;
+use open_drive_core::hash::BLAKE3_HEX_LEN;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 fn test_config(database_url: String) -> Config {
     let mut vars = HashMap::new();
-    vars.insert("KHETM_DATABASE_URL".to_string(), database_url);
+    vars.insert("OPEN_DRIVE_DATABASE_URL".to_string(), database_url);
     vars.insert(
-        "KHETM_SECRET_KEY".to_string(),
+        "OPEN_DRIVE_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     Config::from_map(&vars).expect("test config must load")
@@ -52,7 +52,7 @@ fn expected_tables() -> [&'static str; 23] {
 #[tokio::test]
 async fn migrations_apply_cleanly_and_are_idempotent() {
     let dir = std::env::temp_dir().join(format!(
-        "khetm-migration-test-{}",
+        "open-drive-migration-test-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system time")
@@ -122,7 +122,7 @@ async fn migrations_apply_cleanly_and_are_idempotent() {
 #[tokio::test]
 async fn migration_0023_splits_global_blobs_per_owner() {
     let dir = std::env::temp_dir().join(format!(
-        "khetm-migration-0023-test-{}",
+        "open-drive-migration-0023-test-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system time")

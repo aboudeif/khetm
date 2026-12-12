@@ -1,7 +1,7 @@
 import { NO_HTTP_STATUS } from './constants.js';
 
-/** Fields carried by every {@link KhetmError}. */
-export interface KhetmErrorOptions {
+/** Fields carried by every {@link OpenDriveError}. */
+export interface OpenDriveErrorOptions {
   /** HTTP status from the server, or 0 when no HTTP error status
    * applies (client-side validation, network failure, an upload
    * the server reported as failed/expired). */
@@ -30,16 +30,16 @@ export interface KhetmErrorOptions {
  * Server failures keep the server's stable `code` and HTTP `status`;
  * branch on `code`/`status`, not on `message` text.
  */
-export class KhetmError extends Error {
+export class OpenDriveError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | null;
   readonly details: unknown;
   readonly retryAfterSecs: number | null;
 
-  constructor(options: KhetmErrorOptions) {
+  constructor(options: OpenDriveErrorOptions) {
     super(options.message);
-    this.name = 'KhetmError';
+    this.name = 'OpenDriveError';
     this.status = options.status;
     this.code = options.code;
     this.requestId = options.requestId ?? null;
@@ -49,8 +49,8 @@ export class KhetmError extends Error {
 }
 
 /** A caller mistake caught before any request was sent. */
-export function invalidArgument(message: string): KhetmError {
-  return new KhetmError({
+export function invalidArgument(message: string): OpenDriveError {
+  return new OpenDriveError({
     status: NO_HTTP_STATUS,
     code: 'invalid_argument',
     message,

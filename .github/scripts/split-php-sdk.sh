@@ -3,7 +3,7 @@
 #
 # Why this exists: Packagist requires composer.json at the root of the
 # submitted git repository and does not support monorepo subdirectories,
-# so sdks/php is subtree-split into aboudeif/khetm-php-sdk and that
+# so sdks/php is subtree-split into aboudeif/open-drive-php-sdk and that
 # mirror is what Packagist reads. This repository stays the source of
 # truth; the mirror is generated output. See PUBLISHING.md.
 #
@@ -37,44 +37,35 @@ set -euo pipefail
 # --- Centralised constants (single place; the workflow trigger paths in
 # --- .github/workflows/split-php-sdk.yml must match SDK_PREFIX). -------
 readonly SDK_PREFIX="sdks/php"
-readonly MIRROR_REPO="aboudeif/khetm-php-sdk"
+readonly MIRROR_REPO="aboudeif/open-drive-php-sdk"
 readonly MIRROR_BRANCH="main"
 readonly MAIN_TAG_PREFIX="php-sdk-"
 readonly README_PATH="README.md"
 # Marker identifying our read-only banner inside the mirror README, so
-# re-syncs can recognise (and preserve) the existing notice. The
-# legacy marker is the pre-rename (Open Drive) banner: it is still
-# recognised, but a banner carrying it is replaced with the current
-# DEFAULT_NOTICE below instead of being preserved, so the mirror's
-# banner follows the rename on the next sync.
-readonly NOTICE_MARKER="khetm-php-sdk:read-only-mirror"
-readonly LEGACY_NOTICE_MARKER="open-drive-php-sdk:read-only-mirror"
-# Fallback banner, used when the mirror has no README notice yet, and
-# to replace a pre-rename banner (legacy marker above). Once the
-# mirror carries a current notice, syncs preserve that exact text
+# re-syncs can recognise (and preserve) the existing notice.
+readonly NOTICE_MARKER="open-drive-php-sdk:read-only-mirror"
+# Fallback banner, used only when the mirror has no README notice yet.
+# Once the mirror carries a notice, syncs preserve that exact text
 # (see extract_existing_notice), so editing this string alone does not
 # rewrite the mirror's banner.
 readonly DEFAULT_NOTICE="> **READ ONLY mirror.** This repository is a subtree split of
-> [\`sdks/php\`](https://github.com/aboudeif/khetm/tree/main/sdks/php)
-> from [aboudeif/khetm](https://github.com/aboudeif/khetm),
-> published for Packagist as \`aboudeif/khetm\`. Do not open issues
+> [\`sdks/php\`](https://github.com/aboudeif/open-drive/tree/main/sdks/php)
+> from [aboudeif/open-drive](https://github.com/aboudeif/open-drive),
+> published for Packagist as \`aboudeif/open-drive\`. Do not open issues
 > or pull requests here — use the main repository. Changes pushed here
 > directly will be overwritten by the next sync.
 <!-- ${NOTICE_MARKER} -->"
 
 # Remote URL: overridable only so the script can be exercised against a
 # local bare repository in tests. Production always uses GitHub HTTPS.
-# KHETM_MIRROR_REMOTE is the current override; the pre-rename
-# OPEN_DRIVE_MIRROR_REMOTE is still accepted as a legacy fallback.
-readonly MIRROR_REMOTE_OVERRIDE="${KHETM_MIRROR_REMOTE:-${OPEN_DRIVE_MIRROR_REMOTE:-}}"
-readonly MIRROR_REMOTE="${MIRROR_REMOTE_OVERRIDE:-https://github.com/${MIRROR_REPO}.git}"
+readonly MIRROR_REMOTE="${OPEN_DRIVE_MIRROR_REMOTE:-https://github.com/${MIRROR_REPO}.git}"
 readonly RELEASE_TAG="${RELEASE_TAG:-}"
 
 notice() { echo "::notice::$*"; }
 fail() { echo "::error::$*" >&2; exit 1; }
 
 # --- Graceful skip when the secret is not configured yet. --------------
-if [ -z "${MIRROR_TOKEN:-}" ] && [ -z "${MIRROR_REMOTE_OVERRIDE}" ]; then
+if [ -z "${MIRROR_TOKEN:-}" ] && [ -z "${OPEN_DRIVE_MIRROR_REMOTE:-}" ]; then
   notice "MIRROR_TOKEN secret is not configured; skipping PHP SDK mirror sync to ${MIRROR_REPO}. Add the secret (see PUBLISHING.md) to enable syncing."
   exit 0
 fi
@@ -83,7 +74,7 @@ fi
 # helper reading the environment, so the secret never appears in argv,
 # URLs or config. With a local test remote no credential is needed.
 mirror_git() {
-  if [ -n "${MIRROR_REMOTE_OVERRIDE}" ]; then
+  if [ -n "${OPEN_DRIVE_MIRROR_REMOTE:-}" ]; then
     git "$@"
   else
     git -c credential.helper='!f() { echo username=x-access-token; echo "password=$MIRROR_TOKEN"; }; f' "$@"
@@ -117,8 +108,7 @@ echo "Split ${SDK_PREFIX} at ${source_commit} -> ${split_commit}"
 # does not. A plain split push would erase it, so every sync re-adds
 # the banner: prefer the exact text already on the mirror (everything
 # before its first '# ' heading, when it looks like a read-only
-# notice), otherwise fall back to DEFAULT_NOTICE. A pre-rename banner
-# (legacy marker) is recognised but replaced with DEFAULT_NOTICE.
+# notice), otherwise fall back to DEFAULT_NOTICE.
 extract_existing_notice() {
   local mirror_readme
   mirror_readme="$(git show "refs/mirror-sync/${MIRROR_BRANCH}:${README_PATH}" 2>/dev/null)" || return 1
@@ -134,16 +124,11 @@ if mirror_git ls-remote --exit-code "${MIRROR_REMOTE}" "refs/heads/${MIRROR_BRAN
   existing_notice="$(extract_existing_notice || true)"
   # Trim trailing blank lines so re-adding the banner is stable.
   existing_notice="$(printf '%s' "${existing_notice}" | sed -e :a -e '/^\n*$/{$d;N;ba}')"
-  if printf '%s' "${existing_notice}" | grep -qF "${LEGACY_NOTICE_MARKER}"; then
-    # Pre-rename banner: recognised via the legacy marker, but not
-    # preserved — fall through with DEFAULT_NOTICE so the mirror
-    # banner carries the Khetm names/URLs after the rename.
-    echo "Replacing the mirror's pre-rename README read-only notice."
-  elif printf '%s' "${existing_notice}" | grep -qiE 'read[ -]only'; then
+  if printf '%s' "${existing_notice}" | grep -qiE 'read[ -]only'; then
     notice_text="${existing_notice}"
     echo "Preserving the mirror's existing README read-only notice."
   fi
-elif [ -z "${MIRROR_REMOTE_OVERRIDE}" ]; then
+elif [ -z "${OPEN_DRIVE_MIRROR_REMOTE:-}" ]; then
   # ls-remote failing against GitHub means bad token / no access, not an
   # empty mirror (an empty repo still answers ls-remote successfully).
   # Fail loudly rather than guessing and overwriting blindly. The
@@ -184,7 +169,7 @@ export GIT_COMMITTER_DATE="${split_date}"
 
 short_source="$(git rev-parse --short "${source_commit}")"
 mirror_commit="$(git commit-tree "${mirror_tree}" -p "${split_commit}" \
-  -m "chore: sync ${SDK_PREFIX} from aboudeif/khetm@${short_source}" \
+  -m "chore: sync ${SDK_PREFIX} from aboudeif/open-drive@${short_source}" \
   -m "Generated subtree split for Packagist; do not edit the mirror directly. The README read-only notice is re-added on top of the split tree by .github/scripts/split-php-sdk.sh.")"
 echo "Mirror commit: ${mirror_commit} (tree ${mirror_tree})"
 

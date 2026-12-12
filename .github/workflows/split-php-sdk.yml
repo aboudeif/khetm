@@ -1,10 +1,10 @@
 # Split sdks/php to the read-only Packagist mirror
-# (aboudeif/khetm-php-sdk). Packagist needs composer.json at a
+# (aboudeif/open-drive-php-sdk). Packagist needs composer.json at a
 # repository root, so the PHP SDK is published from that mirror while
 # this repository stays the source of truth. See PUBLISHING.md.
 #
 # Graceful skip: until the MIRROR_TOKEN Actions secret is configured
-# (fine-grained PAT scoped only to aboudeif/khetm-php-sdk,
+# (fine-grained PAT scoped only to aboudeif/open-drive-php-sdk,
 # Contents: Read and write), every run emits a ::notice:: explaining
 # the skip and finishes green without pushing. That is deliberate: the
 # workflow can land before the secret exists and must not fail
@@ -65,7 +65,7 @@ jobs:
         id: token-check
         run: |
           if [ -z "${MIRROR_TOKEN}" ]; then
-            echo "::notice::MIRROR_TOKEN secret is not configured; skipping PHP SDK mirror sync to aboudeif/khetm-php-sdk. Add the secret (see PUBLISHING.md) to enable syncing."
+            echo "::notice::MIRROR_TOKEN secret is not configured; skipping PHP SDK mirror sync to aboudeif/open-drive-php-sdk. Add the secret (see PUBLISHING.md) to enable syncing."
             echo "configured=false" >> "${GITHUB_OUTPUT}"
           else
             echo "configured=true" >> "${GITHUB_OUTPUT}"

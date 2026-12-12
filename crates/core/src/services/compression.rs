@@ -1395,7 +1395,7 @@ mod tests {
 
     #[test]
     fn zstd_round_trips_losslessly() {
-        let input = b"khetm compresses text losslessly, \
+        let input = b"open-drive compresses text losslessly, \
             and the same sentence repeats "
             .repeat(64);
         let compressed = compress_generic(&input).expect("zstd compress");

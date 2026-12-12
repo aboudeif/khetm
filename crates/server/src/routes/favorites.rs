@@ -5,16 +5,16 @@ use axum::routing::{get, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use khetm_core::error::AppResult;
-use khetm_core::services::favorites::{
+use open_drive_core::error::AppResult;
+use open_drive_core::services::favorites::{
     FavoriteSortKey, add_favorite, add_favorite_folder, list_favorites, remove_favorite,
     remove_favorite_folder,
 };
-use khetm_core::types::{PageParams, SortOrder, SortedCursor};
+use open_drive_core::types::{PageParams, SortOrder, SortedCursor};
 
 use super::auth::CurrentUser;
 use crate::state::AppState;
-use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 pub fn routes(_state: AppState) -> Router<AppState> {
     Router::new()

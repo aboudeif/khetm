@@ -14,19 +14,13 @@
 //! `_CHARS` = characters).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::error::AppError;
 
 /// Prefix for every environment variable read by [`Config::from_env`].
-pub const ENV_PREFIX: &str = "KHETM_";
-
-/// Deprecated pre-rename environment-variable prefix. `OPEN_DRIVE_*`
-/// values are still accepted as a fallback so existing local deployments
-/// keep working after the Open Drive → Khetm rename; when both spellings
-/// are set, the `KHETM_*` value wins.
-pub const LEGACY_ENV_PREFIX: &str = "OPEN_DRIVE_";
+pub const ENV_PREFIX: &str = "OPEN_DRIVE_";
 
 // ---------------------------------------------------------------------------
 // Server / networking
@@ -39,7 +33,7 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 3000;
 
 /// Default public base URL used to build share links and signed URLs
-/// (FR-O2). Overridden by `KHETM_PUBLIC_URL` behind a proxy.
+/// (FR-O2). Overridden by `OPEN_DRIVE_PUBLIC_URL` behind a proxy.
 pub const DEFAULT_PUBLIC_URL: &str = "http://127.0.0.1:3000";
 
 /// Default log filter (`tracing_subscriber` `EnvFilter` syntax).
@@ -53,20 +47,7 @@ pub const HTTP_REQUEST_TIMEOUT_SECS: u64 = 60;
 // ---------------------------------------------------------------------------
 
 /// Default SQLite connection string (SQLite only, FR-O1).
-pub const DEFAULT_DATABASE_URL: &str = "sqlite://data/khetm.db";
-
-/// Default SQLite database file path (the file inside
-/// [`DEFAULT_DATABASE_URL`], used for the legacy-file check below).
-pub const DEFAULT_DATABASE_FILE: &str = "data/khetm.db";
-
-/// Pre-rename default SQLite connection string. When no database env
-/// var is set and only this legacy file exists, [`Config::from_env`]
-/// keeps using it so an existing local deployment's data is not
-/// orphaned by the Open Drive → Khetm rename.
-pub const LEGACY_DATABASE_URL: &str = "sqlite://data/open-drive.db";
-
-/// Pre-rename default SQLite database file path.
-pub const LEGACY_DATABASE_FILE: &str = "data/open-drive.db";
+pub const DEFAULT_DATABASE_URL: &str = "sqlite://data/open-drive.db";
 
 /// Default blob-store root directory (content-addressed, local fs).
 pub const DEFAULT_BLOB_ROOT: &str = "data/blobs";
@@ -625,12 +606,7 @@ pub const PASSWORD_SALT_BYTES: usize = 16;
 
 /// Name of the session cookie (FR-A2). The cookie holds only the raw
 /// random session token; only its SHA-256 hash is stored server-side.
-pub const SESSION_COOKIE_NAME: &str = "khetm_session";
-
-/// Pre-rename session-cookie name, still accepted on read so existing
-/// sessions survive the Open Drive → Khetm rename. New cookies are
-/// always set under [`SESSION_COOKIE_NAME`]; logout clears both.
-pub const LEGACY_SESSION_COOKIE_NAME: &str = "open_drive_session";
+pub const SESSION_COOKIE_NAME: &str = "open_drive_session";
 
 /// Name of the double-submit CSRF cookie (Phase 1, item 1.9; doc 10
 /// §9). The cookie is readable by the frontend (NOT `HttpOnly` — the
@@ -638,12 +614,7 @@ pub const LEGACY_SESSION_COOKIE_NAME: &str = "open_drive_session";
 /// header); the value is a random token, never a secret. Set at login
 /// / registration and refreshed by the CSRF middleware whenever a
 /// cookie-authenticated request arrives without one.
-pub const CSRF_COOKIE_NAME: &str = "khetm_csrf";
-
-/// Pre-rename CSRF-cookie name, still accepted on read (server and
-/// frontend) so sessions created before the rename keep passing CSRF
-/// checks. New cookies are always set under [`CSRF_COOKIE_NAME`].
-pub const LEGACY_CSRF_COOKIE_NAME: &str = "open_drive_csrf";
+pub const CSRF_COOKIE_NAME: &str = "open_drive_csrf";
 
 /// Name of the request header carrying the CSRF token (Phase 1, item
 /// 1.9). On a cookie-authenticated state-changing request the value
@@ -660,7 +631,7 @@ pub const CSRF_TOKEN_BYTES: usize = 32;
 /// enough that a leaked token expires on its own (it is not revoked
 /// on logout; the web session is the revocable credential), long
 /// enough for an API client session. Tunable via
-/// `KHETM_API_JWT_LIFETIME_SECS`.
+/// `OPEN_DRIVE_API_JWT_LIFETIME_SECS`.
 pub const API_JWT_LIFETIME_SECS_DEFAULT: u64 = 60 * 60;
 
 /// Maximum registration attempts per window, per client IP (FR-A4 /
@@ -827,12 +798,12 @@ pub const FILE_PATH_MAX_DEPTH: u32 = 64;
 /// this default" (never unlimited). 100 GB here is 100 × 1024³ bytes,
 /// following the codebase's binary-size convention
 /// ([`DOWNLOAD_ZIP_MAX_TOTAL_BYTES`]); the UI formats it as "100 GB".
-/// Overridden by `KHETM_DEFAULT_QUOTA_BYTES`.
+/// Overridden by `OPEN_DRIVE_DEFAULT_QUOTA_BYTES`.
 pub const DEFAULT_QUOTA_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 
 /// Whether users may change their own storage cap from Settings
 /// (FL-57 gating rule). Default `true`; overridden by
-/// `KHETM_QUOTA_USER_EDITABLE=false`. When `false` the cap still
+/// `OPEN_DRIVE_QUOTA_USER_EDITABLE=false`. When `false` the cap still
 /// applies and is shown, but the Settings control is disabled and the
 /// typed settings endpoint rejects quota changes server-side. An admin
 /// enforces a fixed quota by setting `users.quota_bytes` directly in
@@ -854,7 +825,7 @@ pub struct Config {
     pub port: u16,
     /// Public base URL for share links / signed URLs (FR-O2).
     pub public_url: String,
-    /// Tracing log filter, e.g. `info` or `khetm=debug`.
+    /// Tracing log filter, e.g. `info` or `open_drive=debug`.
     pub log_level: String,
     /// SQLite connection string.
     pub database_url: String,
@@ -867,7 +838,7 @@ pub struct Config {
     /// Server secret used to sign session/upload tokens. Never hardcode a
     /// value: if the env var is absent an ephemeral random secret is
     /// generated at startup (valid only for that process; sessions do not
-    /// survive a restart). Set `KHETM_SECRET_KEY` in production.
+    /// survive a restart). Set `OPEN_DRIVE_SECRET_KEY` in production.
     pub secret_key: String,
     /// Whether the secret key was generated ephemerally (startup warning).
     pub secret_key_ephemeral: bool,
@@ -881,7 +852,7 @@ pub struct Config {
     pub api_jwt_lifetime_secs: u64,
     /// Maximum registration attempts per client IP per window (FR-A4).
     /// Default is `REGISTER_RATE_LIMIT_MAX_ATTEMPTS` (10/hour); tunable
-    /// via `KHETM_REGISTER_RATE_LIMIT_MAX_ATTEMPTS` — the e2e job
+    /// via `OPEN_DRIVE_REGISTER_RATE_LIMIT_MAX_ATTEMPTS` — the e2e job
     /// raises it because the suite registers one user per test from a
     /// single IP and would otherwise trip the anti-farming limit.
     pub register_rate_limit_max_attempts: u32,
@@ -919,7 +890,7 @@ pub struct Config {
     /// the server rejects quota changes on the settings endpoint.
     pub quota_user_editable: bool,
     /// Maximum avatar upload size in bytes (review-fix item 10;
-    /// `AVATAR_MAX_BYTES` default, `KHETM_AVATAR_MAX_BYTES` override).
+    /// `AVATAR_MAX_BYTES` default, `OPEN_DRIVE_AVATAR_MAX_BYTES` override).
     pub avatar_max_bytes: u64,
     /// Default share-link expiry in days.
     pub share_default_expiry_days: u64,
@@ -938,31 +909,19 @@ pub struct Config {
 }
 
 impl Config {
-    /// Load configuration from the process environment (`KHETM_*`, with
-    /// deprecated `OPEN_DRIVE_*` aliases accepted as fallback).
+    /// Load configuration from the process environment (`OPEN_DRIVE_*`).
     pub fn from_env() -> Result<Self, AppError> {
         let vars: HashMap<String, String> = std::env::vars()
-            .filter(|(key, _)| key.starts_with(ENV_PREFIX) || key.starts_with(LEGACY_ENV_PREFIX))
+            .filter(|(key, _)| key.starts_with(ENV_PREFIX))
             .collect();
-        let mut config = Self::from_map(&vars)?;
-        let database_env_set = vars.contains_key(&format!("{ENV_PREFIX}DATABASE_URL"))
-            || vars.contains_key(&format!("{LEGACY_ENV_PREFIX}DATABASE_URL"));
-        if !database_env_set {
-            config.database_url = default_database_url_with_legacy_fallback(|path| path.exists());
-        }
-        Ok(config)
+        Self::from_map(&vars)
     }
 
     /// Load configuration from an explicit map of env-style variables.
     /// This is the testable core of [`Config::from_env`]; tests use it so
-    /// they never mutate the process environment. `KHETM_*` wins over
-    /// the deprecated `OPEN_DRIVE_*` alias for the same setting.
+    /// they never mutate the process environment.
     pub fn from_map(vars: &HashMap<String, String>) -> Result<Self, AppError> {
-        let get = |name: &str| {
-            vars.get(&format!("{ENV_PREFIX}{name}"))
-                .or_else(|| vars.get(&format!("{LEGACY_ENV_PREFIX}{name}")))
-                .cloned()
-        };
+        let get = |name: &str| vars.get(&format!("{ENV_PREFIX}{name}")).cloned();
 
         let upload_jwt_lifetime_secs = parse_u64(
             get("UPLOAD_JWT_LIFETIME_SECS"),
@@ -1115,18 +1074,6 @@ impl Config {
 /// HMAC signing key.
 pub const SECRET_KEY_BYTES: usize = 32;
 
-/// Default database URL with pre-rename fallback: when the new
-/// `data/khetm.db` does not exist yet but a legacy `data/open-drive.db`
-/// does, keep using the legacy file so existing local data is not
-/// orphaned by the rename. The existence check is injected for tests.
-fn default_database_url_with_legacy_fallback(exists: impl Fn(&Path) -> bool) -> String {
-    if !exists(Path::new(DEFAULT_DATABASE_FILE)) && exists(Path::new(LEGACY_DATABASE_FILE)) {
-        LEGACY_DATABASE_URL.to_string()
-    } else {
-        DEFAULT_DATABASE_URL.to_string()
-    }
-}
-
 fn invalid_value() -> AppError {
     // The message is a stable key, never the offending value (NFR-S6:
     // no secrets in error messages).
@@ -1210,10 +1157,13 @@ mod tests {
     fn quota_default_and_editable_flag_are_env_overridable() {
         let mut vars = empty_map();
         vars.insert(
-            "KHETM_DEFAULT_QUOTA_BYTES".to_string(),
+            "OPEN_DRIVE_DEFAULT_QUOTA_BYTES".to_string(),
             "1073741824".to_string(),
         );
-        vars.insert("KHETM_QUOTA_USER_EDITABLE".to_string(), "false".to_string());
+        vars.insert(
+            "OPEN_DRIVE_QUOTA_USER_EDITABLE".to_string(),
+            "false".to_string(),
+        );
         let config = Config::from_map(&vars).expect("overrides must load");
         assert_eq!(config.default_quota_bytes, 1_073_741_824);
         assert!(!config.quota_user_editable);
@@ -1276,38 +1226,6 @@ mod tests {
         );
         assert_eq!(config.secret_key, SECRET_KEY_OVERRIDE_TEST_VALUE);
         assert!(!config.secret_key_ephemeral);
-    }
-
-    #[test]
-    fn legacy_env_aliases_are_accepted_and_khetm_wins() {
-        // Pre-rename OPEN_DRIVE_* names still work as fallback...
-        let mut vars = HashMap::new();
-        vars.insert(
-            format!("{LEGACY_ENV_PREFIX}PORT"),
-            PORT_OVERRIDE_TEST_VALUE.to_string(),
-        );
-        let config = Config::from_map(&vars).expect("legacy alias must load");
-        assert_eq!(config.port, PORT_OVERRIDE_TEST_VALUE);
-
-        // ...but KHETM_* wins when both spellings are set.
-        vars.insert(format!("{ENV_PREFIX}PORT"), DEFAULT_PORT.to_string());
-        let config = Config::from_map(&vars).expect("both spellings must load");
-        assert_eq!(config.port, DEFAULT_PORT);
-    }
-
-    #[test]
-    fn legacy_database_file_is_kept_when_it_is_the_only_one() {
-        // Only the pre-rename file exists: keep using it.
-        let url = default_database_url_with_legacy_fallback(|path| {
-            path == Path::new(LEGACY_DATABASE_FILE)
-        });
-        assert_eq!(url, LEGACY_DATABASE_URL);
-
-        // New file exists (or neither does): use the new default.
-        let url = default_database_url_with_legacy_fallback(|_| true);
-        assert_eq!(url, DEFAULT_DATABASE_URL);
-        let url = default_database_url_with_legacy_fallback(|_| false);
-        assert_eq!(url, DEFAULT_DATABASE_URL);
     }
 
     #[test]

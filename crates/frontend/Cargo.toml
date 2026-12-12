@@ -1,15 +1,15 @@
 [package]
-name = "khetm-frontend"
+name = "open-drive-frontend"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Khetm web UI (Leptos CSR single-page app)"
+description = "Open Drive web UI (Leptos CSR single-page app)"
 repository.workspace = true
 homepage.workspace = true
 
 [[bin]]
-name = "khetm-frontend"
+name = "open-drive-frontend"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,5 +1,5 @@
 /**
- * Wire types mirroring the Khetm server DTOs.
+ * Wire types mirroring the Open Drive server DTOs.
  *
  * Field names are exactly the server's JSON names (snake_case), so
  * what you read here is what the API sent — the SDK does not rename
@@ -95,7 +95,7 @@ export interface FolderNode {
 
 /** One entry of a listing: a file or a folder, discriminated by
  * `kind`. */
-export type KhetmNode = FileNode | FolderNode;
+export type DriveNode = FileNode | FolderNode;
 
 /** One cursor-paginated page. Pass `nextPageToken` back as
  * `pageToken` for the next page; `null` means the listing ended. */
@@ -183,7 +183,7 @@ export interface SearchHit {
 /**
  * A short-lived upload token for browser embedding
  * (`POST /tokens/upload`). Hand `token` to the browser SDK
- * (`sdk/khetm-sdk.js` in the repo) — never hand it your API key.
+ * (`sdk/open-drive-sdk.js` in the repo) — never hand it your API key.
  */
 export interface UploadToken {
   token: string;

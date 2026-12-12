@@ -1,5 +1,5 @@
 /**
- * Named constants for the Khetm Node SDK.
+ * Named constants for the Open Drive Node SDK.
  *
  * Every tunable number and wire string the client uses lives here, so
  * no magic values are scattered through the code (Technical
@@ -7,7 +7,7 @@
  * key) is defined here — those come from the caller.
  */
 
-/** SDK version. Matches the Khetm server release it targets. */
+/** SDK version. Matches the Open Drive server release it targets. */
 export const SDK_VERSION = '0.2.0';
 
 /** API path prefix every endpoint lives under. */
@@ -32,9 +32,9 @@ export const TUS_CHUNK_CONTENT_TYPE = 'application/offset+octet-stream';
 
 /** Response header carrying the promoted file id on the final tus
  * PATCH (and on creation-with-upload), when the server already knows
- * it. The browser SDK checks `x-khetm-file-id`; the server sends
+ * it. The browser SDK checks `x-opendrive-file-id`; the server sends
  * `x-file-id`. Both are honoured. */
-export const FILE_ID_HEADERS = ['x-file-id', 'x-khetm-file-id'] as const;
+export const FILE_ID_HEADERS = ['x-file-id', 'x-opendrive-file-id'] as const;
 
 /** Milliseconds between upload-status polls after the last chunk. */
 export const UPLOAD_POLL_INTERVAL_MS = 1000;
@@ -72,6 +72,6 @@ export const HTTP_STATUS = {
   TOO_MANY_REQUESTS: 429,
 } as const;
 
-/** `status` value on an {@link KhetmError} that never reached the
+/** `status` value on an {@link OpenDriveError} that never reached the
  * server (client-side validation or a network failure). */
 export const NO_HTTP_STATUS = 0;

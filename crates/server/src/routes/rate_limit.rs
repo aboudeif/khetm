@@ -37,11 +37,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use khetm_core::config::{
+use open_drive_core::config::{
     SEARCH_RATE_LIMIT_MAX_ATTEMPTS, SEARCH_RATE_LIMIT_WINDOW_SECS, UPLOAD_CREATE_RATE_LIMIT_MAX,
     UPLOAD_CREATE_RATE_LIMIT_WINDOW_SECS,
 };
-use khetm_core::services::auth_service::{
+use open_drive_core::services::auth_service::{
     classifications_rate_limit_key, search_rate_limit_key, upload_create_rate_limit_key,
 };
 

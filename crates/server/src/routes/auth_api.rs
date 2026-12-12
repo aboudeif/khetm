@@ -17,7 +17,7 @@
 //!
 //! Handlers are thin: they parse the HTTP layer (headers, cookies,
 //! JSON) and call
-//! [`AuthService`](khetm_core::services::auth_service::AuthService).
+//! [`AuthService`](open_drive_core::services::auth_service::AuthService).
 //! All business rules, hashing, JWTs and audit events live in the
 //! service. Server messages are error codes only (foundation
 //! `error.rs`, NFR-C2); no user-facing string is hardcoded here.
@@ -40,12 +40,12 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use khetm_core::config::{LEGACY_SESSION_COOKIE_NAME, SESSION_COOKIE_NAME};
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::services::auth_service::{
+use open_drive_core::config::SESSION_COOKIE_NAME;
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::auth_service::{
     ApiKeyCreated, AuthContext, AuthMethod, AuthService, CreateApiKeyParams, SCOPE_FILES_READ,
 };
-use khetm_core::types::{PageParams, SortOrder};
+use open_drive_core::types::{PageParams, SortOrder};
 
 use super::auth::CurrentUser;
 use crate::state::AppState;
@@ -165,7 +165,7 @@ struct CreateApiKeyRequest {
 /// clients, and the session cookie (set as a header, not in the body).
 #[derive(Debug, Serialize)]
 struct AuthResponse {
-    user: khetm_core::services::auth_service::UserProfile,
+    user: open_drive_core::services::auth_service::UserProfile,
     access_token: String,
     token_type: &'static str,
     expires_in_secs: u64,
@@ -225,20 +225,15 @@ pub(crate) fn cookie_secure(state: &AppState) -> bool {
     state.config.public_url.starts_with("https://")
 }
 
-/// The raw session token from the `Cookie` header, if present. The
-/// current `khetm_session` cookie wins; the pre-rename
-/// `open_drive_session` cookie is still accepted so existing sessions
-/// survive the rename.
+/// The raw session token from the `Cookie` header, if present.
 fn session_token_from_headers(headers: &HeaderMap) -> Option<String> {
     let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
-    for name in [SESSION_COOKIE_NAME, LEGACY_SESSION_COOKIE_NAME] {
-        for part in cookie.split(';') {
-            let part = part.trim();
-            if let Some(token) = part.strip_prefix(&format!("{name}="))
-                && !token.is_empty()
-            {
-                return Some(token.to_string());
-            }
+    for part in cookie.split(';') {
+        let part = part.trim();
+        if let Some(token) = part.strip_prefix(&format!("{SESSION_COOKIE_NAME}="))
+            && !token.is_empty()
+        {
+            return Some(token.to_string());
         }
     }
     None
@@ -274,27 +269,16 @@ fn set_session_cookie(state: &AppState, token: &str, max_age_secs: u64) -> AppRe
     HeaderValue::from_str(&cookie).map_err(|_| AppError::Internal)
 }
 
-/// A `Set-Cookie` value that clears the named session cookie.
-fn clear_named_session_cookie(state: &AppState, name: &str) -> AppResult<HeaderValue> {
+/// A `Set-Cookie` value that clears the session cookie.
+fn clear_session_cookie(state: &AppState) -> AppResult<HeaderValue> {
     let mut cookie = format!(
-        "{name}=; {COOKIE_PATH_ATTRIBUTE}; \
+        "{SESSION_COOKIE_NAME}=; {COOKIE_PATH_ATTRIBUTE}; \
          {COOKIE_HTTP_ONLY_ATTRIBUTE}; {COOKIE_SAME_SITE_ATTRIBUTE}; Max-Age=0"
     );
     if cookie_secure(state) {
         cookie.push_str(&format!("; {COOKIE_SECURE_ATTRIBUTE}"));
     }
     HeaderValue::from_str(&cookie).map_err(|_| AppError::Internal)
-}
-
-/// A `Set-Cookie` value that clears the session cookie.
-fn clear_session_cookie(state: &AppState) -> AppResult<HeaderValue> {
-    clear_named_session_cookie(state, SESSION_COOKIE_NAME)
-}
-
-/// A `Set-Cookie` value that clears the pre-rename session cookie, so
-/// logout also drops any legacy cookie the browser still holds.
-fn clear_legacy_session_cookie(state: &AppState) -> AppResult<HeaderValue> {
-    clear_named_session_cookie(state, LEGACY_SESSION_COOKIE_NAME)
 }
 
 /// Attach a `Set-Cookie` header to a response header map. Appends
@@ -347,7 +331,7 @@ async fn current_session_id(state: &AppState, headers: &HeaderMap) -> Option<Str
 fn auth_response(
     state: &AppState,
     status: StatusCode,
-    user: khetm_core::services::auth_service::UserProfile,
+    user: open_drive_core::services::auth_service::UserProfile,
     session_token: &str,
     api_jwt: String,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
@@ -431,14 +415,9 @@ async fn logout(
         .await?;
     let mut response_headers = HeaderMap::new();
     with_cookie(&mut response_headers, clear_session_cookie(&state)?);
-    with_cookie(&mut response_headers, clear_legacy_session_cookie(&state)?);
     with_cookie(
         &mut response_headers,
         crate::routes::csrf::clear_csrf_cookie(&state)?,
-    );
-    with_cookie(
-        &mut response_headers,
-        crate::routes::csrf::clear_legacy_csrf_cookie(&state)?,
     );
     Ok((StatusCode::NO_CONTENT, response_headers))
 }

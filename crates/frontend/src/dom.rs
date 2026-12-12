@@ -1,5 +1,5 @@
-//! DOM helpers for `?select=` highlighting, focus restore
-//! (FL-03, FL-08) and localStorage reads.
+//! DOM helpers for `?select=` highlighting and focus restore
+//! (FL-03, FL-08).
 //!
 //! `select_param` is pure and unit-tested; the flash/focus helpers
 //! are thin wrappers over `document.get_element_by_id` so the
@@ -14,23 +14,6 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::constants::SELECT_HIGHLIGHT_MS;
-
-/// Read a localStorage value, migrating a pre-rename legacy key: the
-/// current `key` wins; when it is absent but `legacy_key` holds a
-/// value, that value is written through to `key` (so the preference
-/// or upload session survives the Khetm rename) and returned. The
-/// legacy entry is left in place — harmless, and a downgrade still
-/// finds it. `None` when neither key holds a value or storage is
-/// unavailable. All writes elsewhere go to the current key only.
-pub fn storage_get_migrating(key: &str, legacy_key: &str) -> Option<String> {
-    let storage = web_sys::window()?.local_storage().ok().flatten()?;
-    if let Ok(Some(value)) = storage.get_item(key) {
-        return Some(value);
-    }
-    let legacy = storage.get_item(legacy_key).ok().flatten()?;
-    let _ = storage.set_item(key, &legacy);
-    Some(legacy)
-}
 
 /// Read the `select` query parameter out of a location search
 /// string (`"?select=<id>&..."`), percent-decoding it. `None` when

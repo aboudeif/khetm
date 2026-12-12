@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload a file to Khetm from your site's backend, then share it.
+"""Upload a file to Open Drive from your site's backend, then share it.
 
 The whole integration is the marked block in ``main()`` — about ten
 lines. Everything else is just reading configuration from the
@@ -7,12 +7,12 @@ environment so no URL or API key is hardcoded.
 
 Setup (see README.md in this folder for details):
 
-    export KHETM_URL="https://khetm.example.com"
-    export KHETM_API_KEY="<api key with files:write + shares:create>"
+    export OPEN_DRIVE_URL="https://drive.example.com"
+    export OPEN_DRIVE_API_KEY="<api key with files:write + shares:create>"
     PYTHONPATH=sdks/python python3 examples/python/upload.py report.pdf
 
 With no file argument a small sample file is uploaded instead.
-Optionally set KHETM_FOLDER_ID to upload into a specific folder
+Optionally set OPEN_DRIVE_FOLDER_ID to upload into a specific folder
 instead of the root.
 """
 
@@ -21,14 +21,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-from khetm import KhetmClient, KhetmError
+from open_drive import OpenDriveClient, OpenDriveError
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 
-SAMPLE_NAME = "khetm-sample.txt"
-SAMPLE_CONTENT = "Hello from the Khetm Python example.\n"
+SAMPLE_NAME = "open-drive-sample.txt"
+SAMPLE_CONTENT = "Hello from the Open Drive Python example.\n"
 
 
 def sample_file() -> Path:
@@ -39,22 +39,16 @@ def sample_file() -> Path:
 
 
 def main(argv: list) -> int:
-    # KHETM_* is the current name; OPEN_DRIVE_* is honoured as a
-    # legacy fallback for setups created before the rename.
-    base_url = os.environ.get("KHETM_URL") or os.environ.get("OPEN_DRIVE_URL")
-    api_key = os.environ.get("KHETM_API_KEY") or os.environ.get("OPEN_DRIVE_API_KEY")
+    base_url = os.environ.get("OPEN_DRIVE_URL")
+    api_key = os.environ.get("OPEN_DRIVE_API_KEY")
     if not base_url or not api_key:
         print(
-            "Set KHETM_URL and KHETM_API_KEY first "
+            "Set OPEN_DRIVE_URL and OPEN_DRIVE_API_KEY first "
             "(see examples/python/README.md).",
             file=sys.stderr,
         )
         return EXIT_USAGE
-    folder_id = (
-        os.environ.get("KHETM_FOLDER_ID")
-        or os.environ.get("OPEN_DRIVE_FOLDER_ID")
-        or None
-    )
+    folder_id = os.environ.get("OPEN_DRIVE_FOLDER_ID") or None
     file_path = Path(argv[1]) if len(argv) > 1 else sample_file()
     if not file_path.is_file():
         print(f"No such file: {file_path}", file=sys.stderr)
@@ -62,7 +56,7 @@ def main(argv: list) -> int:
 
     try:
         # --- The integration: upload a file, get a share link. ---
-        client = KhetmClient(base_url, api_key)
+        client = OpenDriveClient(base_url, api_key)
         # Resumable tus upload (any size); waits until the server
         # finished processing and the durable file id exists.
         result = client.upload_file(
@@ -78,8 +72,8 @@ def main(argv: list) -> int:
         print(f"File id:    {result.file_id}")
         print(f"Share link: {link.url}")
         # --- End of the integration. ---
-    except KhetmError as error:
-        print(f"Khetm error: {error}", file=sys.stderr)
+    except OpenDriveError as error:
+        print(f"Open Drive error: {error}", file=sys.stderr)
         return EXIT_ERROR
     return EXIT_OK
 

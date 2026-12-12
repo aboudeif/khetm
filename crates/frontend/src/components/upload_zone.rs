@@ -187,13 +187,15 @@ pub fn use_uploads() -> UploadStore {
 /// corrupt store yields no records (the panel starts empty) rather
 /// than failing the page load.
 fn read_persisted() -> Vec<PersistedUpload> {
-    // Migrating read: sessions persisted under the pre-rename key are
-    // carried over to the current key (Khetm rename).
-    let raw = crate::dom::storage_get_migrating(
-        crate::constants::UPLOAD_SESSIONS_STORAGE_KEY,
-        crate::constants::LEGACY_UPLOAD_SESSIONS_STORAGE_KEY,
-    )
-    .unwrap_or_default();
+    let Some(storage) = web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    else {
+        return Vec::new();
+    };
+    let raw = storage
+        .get_item(crate::constants::UPLOAD_SESSIONS_STORAGE_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     parse_records(&raw)
 }
 

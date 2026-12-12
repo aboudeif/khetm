@@ -1,5 +1,5 @@
 /**
- * SDK tests against an in-process mock of the Khetm API.
+ * SDK tests against an in-process mock of the Open Drive API.
  * They assert the wire contract: paths, the X-API-Key header,
  * envelope unwrapping, error mapping, the tus create/chunk/poll
  * flow (including 409 → HEAD resume), multipart shape, and the
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
-import { KhetmClient, KhetmError } from '../dist/index.js';
+import { OpenDriveClient, OpenDriveError } from '../dist/index.js';
 
 const API_KEY = 'test-api-key-not-a-real-secret';
 const REQUEST_ID = 'req-test-1';
@@ -67,7 +67,7 @@ async function startMock(t, handler) {
 }
 
 function client(baseUrl, extra = {}) {
-  return new KhetmClient({ baseUrl, apiKey: API_KEY, ...extra });
+  return new OpenDriveClient({ baseUrl, apiKey: API_KEY, ...extra });
 }
 
 function assertApiKey(requests) {
@@ -92,10 +92,10 @@ test('me and storageUsage unwrap the envelope and send the API key', async (t) =
   });
   // A baseUrl already ending in /api/v1 (and a trailing slash) is
   // tolerated and must not double the prefix.
-  const khetm = client(`${baseUrl}/api/v1/`);
-  const me = await khetm.me();
+  const drive = client(`${baseUrl}/api/v1/`);
+  const me = await drive.me();
   assert.equal(me.id, 'u1');
-  const usage = await khetm.storageUsage();
+  const usage = await drive.storageUsage();
   assert.equal(usage.used_bytes, 10);
   assert.equal(usage.total_bytes, 100);
   assert.deepEqual(
@@ -135,9 +135,9 @@ test('list, getNode, createFolder, deleteNode, search hit the right paths', asyn
     }
     return false;
   });
-  const khetm = client(baseUrl);
+  const drive = client(baseUrl);
 
-  const page = await khetm.list({
+  const page = await drive.list({
     parentId: 'root-1',
     category: 'image',
     sort: 'name',
@@ -155,9 +155,9 @@ test('list, getNode, createFolder, deleteNode, search hit the right paths', asyn
   assert.equal(listUrl.searchParams.get('page_size'), '50');
   assert.equal(listUrl.searchParams.get('page_token'), 'tok-1');
 
-  assert.equal((await khetm.getNode('f1')).name, 'a.txt');
+  assert.equal((await drive.getNode('f1')).name, 'a.txt');
 
-  const folder = await khetm.createFolder('Docs', 'root-1');
+  const folder = await drive.createFolder('Docs', 'root-1');
   assert.equal(folder.id, 'd1');
   assert.deepEqual(JSON.parse(requests[2].body.toString()), {
     kind: 'folder',
@@ -165,10 +165,10 @@ test('list, getNode, createFolder, deleteNode, search hit the right paths', asyn
     parent_id: 'root-1',
   });
 
-  await khetm.deleteNode('f1');
+  await drive.deleteNode('f1');
   assert.equal(requests[3].method, 'DELETE');
 
-  const hits = await khetm.search('report', { pageSize: 5 });
+  const hits = await drive.search('report', { pageSize: 5 });
   assert.equal(hits.items.length, 1);
   assert.equal(hits.nextPageToken, null);
   const searchUrl = new URL(requests[4].url, 'http://mock');
@@ -177,7 +177,7 @@ test('list, getNode, createFolder, deleteNode, search hit the right paths', asyn
   assertApiKey(requests);
 });
 
-test('server errors map to KhetmError with status, code, requestId', async (t) => {
+test('server errors map to OpenDriveError with status, code, requestId', async (t) => {
   const { baseUrl } = await startMock(t, (req, res) => {
     if (req.url === '/api/v1/nodes/missing') {
       sendError(res, 404, 'not_found');
@@ -202,23 +202,23 @@ test('server errors map to KhetmError with status, code, requestId', async (t) =
     }
     return false;
   });
-  const khetm = client(baseUrl);
+  const drive = client(baseUrl);
 
-  await assert.rejects(khetm.getNode('missing'), (error) => {
-    assert.ok(error instanceof KhetmError);
+  await assert.rejects(drive.getNode('missing'), (error) => {
+    assert.ok(error instanceof OpenDriveError);
     assert.equal(error.status, 404);
     assert.equal(error.code, 'not_found');
     assert.equal(error.requestId, REQUEST_ID);
     assert.ok(!error.message.includes(API_KEY));
     return true;
   });
-  await assert.rejects(khetm.list(), (error) => {
+  await assert.rejects(drive.list(), (error) => {
     assert.equal(error.status, 400);
     assert.equal(error.code, 'validation_failed');
     assert.deepEqual(error.details, { detail: 'list.invalid_sort' });
     return true;
   });
-  await assert.rejects(khetm.search('x'), (error) => {
+  await assert.rejects(drive.search('x'), (error) => {
     assert.equal(error.status, 429);
     assert.equal(error.code, 'rate_limited');
     assert.equal(error.retryAfterSecs, 7);
@@ -304,10 +304,10 @@ function tusMock({ pollsBeforeComplete = 1, fileIdHeader = false } = {}) {
 test('tus upload: create, chunked PATCH, poll until file_id', async (t) => {
   const { state, handler } = tusMock({ pollsBeforeComplete: 2 });
   const { baseUrl, requests } = await startMock(t, handler);
-  const khetm = client(baseUrl);
+  const drive = client(baseUrl);
   const data = Buffer.from('0123456789'); // 10 bytes, chunks of 4
   const progress = [];
-  const result = await khetm.uploadFile(data, {
+  const result = await drive.uploadFile(data, {
     name: 'rapport été.txt',
     parentId: 'folder-1',
     chunkSizeBytes: 4,
@@ -363,8 +363,8 @@ test('tus upload: 409 triggers HEAD resync and resumes from server offset', asyn
     }
     return handler(req, res);
   });
-  const khetm = client(baseUrl);
-  const result = await khetm.uploadFile(Buffer.from('0123456789'), {
+  const drive = client(baseUrl);
+  const result = await drive.uploadFile(Buffer.from('0123456789'), {
     name: 'a.bin',
     chunkSizeBytes: 4,
     pollIntervalMs: 1,
@@ -378,8 +378,8 @@ test('tus upload: 409 triggers HEAD resync and resumes from server offset', asyn
 test('tus upload: X-File-Id on the final PATCH skips polling', async (t) => {
   const { state, handler } = tusMock({ fileIdHeader: true });
   const { baseUrl } = await startMock(t, handler);
-  const khetm = client(baseUrl);
-  const result = await khetm.uploadFile(Buffer.from('abc'), { name: 'a.txt' });
+  const drive = client(baseUrl);
+  const result = await drive.uploadFile(Buffer.from('abc'), { name: 'a.txt' });
   assert.equal(result.fileId, 'file-9');
   assert.equal(state.polls, 0);
 });
@@ -408,7 +408,7 @@ test('tus upload: failed status and poll timeout surface as errors', async (t) =
       name: 'a.txt',
       pollIntervalMs: 1,
     }),
-    (error) => error instanceof KhetmError && error.code === 'upload_failed',
+    (error) => error instanceof OpenDriveError && error.code === 'upload_failed',
   );
 
   const stuck = await startMock(t, (req, res) => {
@@ -435,7 +435,7 @@ test('tus upload: failed status and poll timeout surface as errors', async (t) =
       pollIntervalMs: 1,
       pollTimeoutMs: 5,
     }),
-    (error) => error instanceof KhetmError && error.code === 'upload_timeout',
+    (error) => error instanceof OpenDriveError && error.code === 'upload_timeout',
   );
 });
 
@@ -447,8 +447,8 @@ test('uploadSmall sends multipart file + parent_id; zero-byte uploadFile falls b
     }
     return false;
   });
-  const khetm = client(baseUrl);
-  const file = await khetm.uploadSmall(Buffer.from('hello world'), {
+  const drive = client(baseUrl);
+  const file = await drive.uploadSmall(Buffer.from('hello world'), {
     name: 'hello.txt',
     parentId: 'folder-1',
   });
@@ -464,7 +464,7 @@ test('uploadSmall sends multipart file + parent_id; zero-byte uploadFile falls b
 
   // Zero-byte: no tus session is created; the multipart endpoint is
   // used and uploadId is null.
-  const empty = await khetm.uploadFile(new Uint8Array(0), { name: 'empty.txt' });
+  const empty = await drive.uploadFile(new Uint8Array(0), { name: 'empty.txt' });
   assert.deepEqual(empty, {
     fileId: 'file-1',
     uploadId: null,
@@ -478,16 +478,16 @@ test('uploadSmall sends multipart file + parent_id; zero-byte uploadFile falls b
 test('uploadFile accepts a path and a stream source', async (t) => {
   const { state, handler } = tusMock({ pollsBeforeComplete: 0 });
   const { baseUrl } = await startMock(t, handler);
-  const khetm = client(baseUrl);
-  const dir = await mkdtemp(join(tmpdir(), 'khetm-sdk-'));
+  const drive = client(baseUrl);
+  const dir = await mkdtemp(join(tmpdir(), 'open-drive-sdk-'));
   const path = join(dir, 'from-disk.txt');
   await writeFile(path, 'disk-bytes');
-  const byPath = await khetm.uploadFile(path, { pollIntervalMs: 1 });
+  const byPath = await drive.uploadFile(path, { pollIntervalMs: 1 });
   assert.equal(byPath.name, 'from-disk.txt');
   assert.equal(state.stored.toString(), 'disk-bytes');
 
   state.stored = Buffer.alloc(0);
-  const byStream = await khetm.uploadFile(
+  const byStream = await drive.uploadFile(
     Readable.from([Buffer.from('stream-'), Buffer.from('bytes')]),
     { name: 's.txt', pollIntervalMs: 1 },
   );
@@ -501,7 +501,7 @@ test('createShareLink sends the exact body and validates the target', async (t) 
       sendData(res, {
         id: 'sh1',
         token: 'tok',
-        url: 'https://khetm.example.com/s/tok',
+        url: 'https://drive.example.com/s/tok',
         role: 'viewer',
         has_password: true,
         hide_download: true,
@@ -511,9 +511,9 @@ test('createShareLink sends the exact body and validates the target', async (t) 
     }
     return false;
   });
-  const khetm = client(baseUrl);
+  const drive = client(baseUrl);
   const expires = new Date('2030-01-01T00:00:00Z');
-  const share = await khetm.createShareLink({
+  const share = await drive.createShareLink({
     fileId: 'file-1',
     password: 'pw',
     expiresAt: expires,
@@ -521,7 +521,7 @@ test('createShareLink sends the exact body and validates the target', async (t) 
     label: 'for the team',
     hideDownload: true,
   });
-  assert.equal(share.url, 'https://khetm.example.com/s/tok');
+  assert.equal(share.url, 'https://drive.example.com/s/tok');
   assert.deepEqual(JSON.parse(requests[0].body.toString()), {
     role: 'viewer',
     file_id: 'file-1',
@@ -531,9 +531,9 @@ test('createShareLink sends the exact body and validates the target', async (t) 
     label: 'for the team',
     hide_download: true,
   });
-  await assert.rejects(khetm.createShareLink({}), /exactly one/);
+  await assert.rejects(drive.createShareLink({}), /exactly one/);
   await assert.rejects(
-    khetm.createShareLink({ fileId: 'a', folderId: 'b' }),
+    drive.createShareLink({ fileId: 'a', folderId: 'b' }),
     /exactly one/,
   );
   assert.equal(requests.length, 1, 'validation happens before any request');
@@ -554,8 +554,8 @@ test('createUploadToken mints a browser token', async (t) => {
     }
     return false;
   });
-  const khetm = client(baseUrl);
-  const token = await khetm.createUploadToken({
+  const drive = client(baseUrl);
+  const token = await drive.createUploadToken({
     folderId: 'folder-1',
     lifetimeSecs: 600,
   });
@@ -579,13 +579,13 @@ test('download returns bytes, downloadToFile writes them, errors map', async (t)
     }
     return false;
   });
-  const khetm = client(baseUrl);
-  assert.deepEqual([...(await khetm.download('file-1'))], [1, 2, 3, 4]);
-  const dir = await mkdtemp(join(tmpdir(), 'khetm-sdk-'));
+  const drive = client(baseUrl);
+  assert.deepEqual([...(await drive.download('file-1'))], [1, 2, 3, 4]);
+  const dir = await mkdtemp(join(tmpdir(), 'open-drive-sdk-'));
   const path = join(dir, 'a.bin');
-  assert.equal(await khetm.downloadToFile('file-1', path), path);
+  assert.equal(await drive.downloadToFile('file-1', path), path);
   assert.deepEqual([...(await readFile(path))], [1, 2, 3, 4]);
-  await assert.rejects(khetm.download('nope'), (error) => {
+  await assert.rejects(drive.download('nope'), (error) => {
     assert.equal(error.status, 404);
     assert.equal(error.code, 'not_found');
     return true;
@@ -594,24 +594,24 @@ test('download returns bytes, downloadToFile writes them, errors map', async (t)
 });
 
 test('constructor validation and network failures never leak the key', async () => {
-  assert.throws(() => new KhetmClient({ baseUrl: '', apiKey: API_KEY }), /baseUrl/);
+  assert.throws(() => new OpenDriveClient({ baseUrl: '', apiKey: API_KEY }), /baseUrl/);
   assert.throws(
-    () => new KhetmClient({ baseUrl: 'https://x.example', apiKey: '' }),
+    () => new OpenDriveClient({ baseUrl: 'https://x.example', apiKey: '' }),
     /apiKey/,
   );
   assert.throws(
-    () => new KhetmClient({ baseUrl: 'not a url', apiKey: API_KEY }),
+    () => new OpenDriveClient({ baseUrl: 'not a url', apiKey: API_KEY }),
     /not a valid URL/,
   );
-  const khetm = new KhetmClient({
-    baseUrl: 'https://khetm.example.com',
+  const drive = new OpenDriveClient({
+    baseUrl: 'https://drive.example.com',
     apiKey: API_KEY,
     fetch: async () => {
       throw new Error('socket hang up');
     },
   });
-  await assert.rejects(khetm.me(), (error) => {
-    assert.ok(error instanceof KhetmError);
+  await assert.rejects(drive.me(), (error) => {
+    assert.ok(error instanceof OpenDriveError);
     assert.equal(error.status, 0);
     assert.equal(error.code, 'network_error');
     assert.ok(!error.message.includes(API_KEY));

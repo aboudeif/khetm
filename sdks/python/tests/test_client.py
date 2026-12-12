@@ -1,4 +1,4 @@
-"""SDK tests against a stub Khetm server (stdlib http.server).
+"""SDK tests against a stub Open Drive server (stdlib http.server).
 
 Run from the repository root:
 
@@ -16,7 +16,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from khetm import KhetmClient, KhetmError
+from open_drive import OpenDriveClient, OpenDriveError
 
 API_KEY = "test-api-key-not-a-real-secret"
 REQUEST_ID = "req-test-1"
@@ -143,7 +143,7 @@ class ClientTestCase(unittest.TestCase):
     def setUp(self):
         StubHandler.routes = {}
         StubHandler.requests = []
-        self.client = KhetmClient(self.base_url, API_KEY)
+        self.client = OpenDriveClient(self.base_url, API_KEY)
 
     def route(self, method, pathname, handler):
         StubHandler.routes[(method, pathname)] = handler
@@ -322,7 +322,7 @@ class TestIdentityAndNodes(ClientTestCase):
             "/api/v1/nodes/missing",
             lambda req: (404, {}, envelope_error("not_found", "no such node")),
         )
-        with self.assertRaises(KhetmError) as caught:
+        with self.assertRaises(OpenDriveError) as caught:
             self.client.get_node("missing")
         error = caught.exception
         self.assertEqual(error.status, 404)
@@ -343,7 +343,7 @@ class TestSharesAndTokens(ClientTestCase):
                     {
                         "id": "share-1",
                         "token": "tok123",
-                        "url": "https://khetm.example.com/s/tok123",
+                        "url": "https://drive.example.com/s/tok123",
                         "role": "viewer",
                         "label": "For review",
                         "has_password": True,
@@ -363,7 +363,7 @@ class TestSharesAndTokens(ClientTestCase):
             download_limit=5,
             label="For review",
         )
-        self.assertEqual(link.url, "https://khetm.example.com/s/tok123")
+        self.assertEqual(link.url, "https://drive.example.com/s/tok123")
         self.assertTrue(link.has_password)
         self.assertEqual(
             self.last_request().json_body(),
@@ -539,7 +539,7 @@ class TestTusUpload(ClientTestCase):
                 {"id": "up-3", "status": "failed", "file_id": None,
                  "upload_length": 3, "upload_offset": 3})),
         )
-        with self.assertRaises(KhetmError) as caught:
+        with self.assertRaises(OpenDriveError) as caught:
             self.client.upload_file(self.make_file(b"abc"), poll_interval=0)
         self.assertEqual(caught.exception.code, "upload_failed")
 
@@ -606,7 +606,7 @@ class TestMultipartAndDownload(ClientTestCase):
             "GET", "/api/v1/files/nope/download",
             lambda req: (404, {}, envelope_error("not_found")),
         )
-        with self.assertRaises(KhetmError) as caught:
+        with self.assertRaises(OpenDriveError) as caught:
             self.client.download("nope")
         self.assertEqual(caught.exception.status, 404)
         self.assertEqual(caught.exception.code, "not_found")
@@ -643,21 +643,21 @@ class TestInjectableTransport(unittest.TestCase):
                 200, envelope({"user": {"id": "u1", "email": "e@x.io"}})
             )
 
-        client = KhetmClient(
-            "https://khetm.example.com/api/v1/", API_KEY, opener=fake_opener
+        client = OpenDriveClient(
+            "https://drive.example.com/api/v1/", API_KEY, opener=fake_opener
         )
         user = client.me()
         self.assertEqual(user.id, "u1")
         self.assertEqual(
-            seen[0].full_url, "https://khetm.example.com/api/v1/me"
+            seen[0].full_url, "https://drive.example.com/api/v1/me"
         )
         self.assertEqual(seen[0].get_header("X-api-key"), API_KEY)
 
     def test_constructor_validation(self):
         with self.assertRaises(ValueError):
-            KhetmClient("", API_KEY)
+            OpenDriveClient("", API_KEY)
         with self.assertRaises(ValueError):
-            KhetmClient("https://khetm.example.com", "")
+            OpenDriveClient("https://drive.example.com", "")
 
 
 if __name__ == "__main__":

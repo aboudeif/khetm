@@ -31,13 +31,7 @@ pub const SEARCH_MIN_CHARS: usize = 1;
 /// Ungated (unlike the locale/theme keys): the pure upload-manager
 /// module references the key name in its docs/tests on the host too,
 /// and a `&str` constant is harmless off wasm.
-pub const UPLOAD_SESSIONS_STORAGE_KEY: &str = "khetm-uploads";
-
-/// Pre-rename localStorage key for the persisted tus uploads, read
-/// only as a migration fallback (see `dom::storage_get_migrating`):
-/// sessions persisted before the Khetm rename must survive it. Writes
-/// always go to [`UPLOAD_SESSIONS_STORAGE_KEY`].
-pub const LEGACY_UPLOAD_SESSIONS_STORAGE_KEY: &str = "open-drive-uploads";
+pub const UPLOAD_SESSIONS_STORAGE_KEY: &str = "open-drive-uploads";
 
 /// Delay in milliseconds between polls that mirror live tus progress
 /// into an upload entry (doc 02 FR-F2: progress comes from the real
@@ -201,13 +195,7 @@ pub const PNG_LEVEL_MAXIMUM: u8 = 4;
 /// Name of the double-submit CSRF cookie (Phase 1, item 1.9): the
 /// server sets it at login; the fetch layer reads it from
 /// `document.cookie` and echoes it in `CSRF_HEADER_NAME`.
-pub const CSRF_COOKIE_NAME: &str = "khetm_csrf";
-
-/// Pre-rename name of the double-submit CSRF cookie, read only as a
-/// fallback (see `api::csrf_token`): a session minted before the
-/// Khetm rename may still carry the old cookie until the server
-/// re-mints it under [`CSRF_COOKIE_NAME`].
-pub const LEGACY_CSRF_COOKIE_NAME: &str = "open_drive_csrf";
+pub const CSRF_COOKIE_NAME: &str = "open_drive_csrf";
 
 /// Request header carrying the CSRF token (Phase 1, item 1.9).
 pub const CSRF_HEADER_NAME: &str = "X-CSRF-Token";
@@ -216,36 +204,13 @@ pub const CSRF_HEADER_NAME: &str = "X-CSRF-Token";
 /// Only read on wasm32 (`i18n::stored_locale` / `set_locale`), so the
 /// definition is gated the same way as its import there.
 #[cfg(target_arch = "wasm32")]
-pub const LOCALE_STORAGE_KEY: &str = "khetm-locale";
-
-/// Pre-rename localStorage key for the persisted UI locale, read only
-/// as a migration fallback (see `dom::storage_get_migrating`).
-#[cfg(target_arch = "wasm32")]
-pub const LEGACY_LOCALE_STORAGE_KEY: &str = "open-drive-locale";
+pub const LOCALE_STORAGE_KEY: &str = "open-drive-locale";
 
 /// localStorage key for the persisted UI theme (`light` / `dark`).
 /// Only read on wasm32 (`theme::stored_theme`), so the definition is
 /// gated the same way as its import there.
 #[cfg(target_arch = "wasm32")]
-pub const THEME_STORAGE_KEY: &str = "khetm-theme";
-
-/// Pre-rename localStorage key for the persisted UI theme, read only
-/// as a migration fallback (see `dom::storage_get_migrating`).
-#[cfg(target_arch = "wasm32")]
-pub const LEGACY_THEME_STORAGE_KEY: &str = "open-drive-theme";
-
-/// localStorage key for the persisted file-browser view mode
-/// (`list` / `grid`). Only read on wasm32
-/// (`components::file_browser`), so the definition is gated the same
-/// way as the locale/theme keys above.
-#[cfg(target_arch = "wasm32")]
-pub const FILE_VIEW_STORAGE_KEY: &str = "khetm-file-view";
-
-/// Pre-rename localStorage key for the persisted file-browser view
-/// mode, read only as a migration fallback (see
-/// `dom::storage_get_migrating`).
-#[cfg(target_arch = "wasm32")]
-pub const LEGACY_FILE_VIEW_STORAGE_KEY: &str = "open-drive-file-view";
+pub const THEME_STORAGE_KEY: &str = "open-drive-theme";
 
 // localStorage key for the persisted UI language name (unused; the locale
 // code in `LOCALE_STORAGE_KEY` is the single source of truth).

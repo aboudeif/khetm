@@ -6,8 +6,8 @@ import { csrfHeaders } from './helpers/api';
 
 // SDK end-to-end tests (doc 04 §3.10, AC26).
 //
-// The demo page (`sdk/demo.html`) and the SDK file (`sdk/khetm-sdk.js`)
-// are served to the browser by intercepting their requests: the Khetm
+// The demo page (`sdk/demo.html`) and the SDK file (`sdk/open-drive-sdk.js`)
+// are served to the browser by intercepting their requests: the Open Drive
 // server under test does not serve `sdk/` itself. The page runs on the
 // server's origin, so `baseUrl` defaults to that origin.
 //
@@ -25,14 +25,14 @@ import { csrfHeaders } from './helpers/api';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const demoHtml = readFileSync(join(repoRoot, 'sdk', 'demo.html'), 'utf-8');
-const sdkJs = readFileSync(join(repoRoot, 'sdk', 'khetm-sdk.js'), 'utf-8');
+const sdkJs = readFileSync(join(repoRoot, 'sdk', 'open-drive-sdk.js'), 'utf-8');
 
 // Types for the demo page's globals (the SDK global + the test-only
-// hook `window.__khetmTest` defined in sdk/demo.html).
+// hook `window.__openDriveTest` defined in sdk/demo.html).
 declare global {
   interface Window {
-    Khetm: { version: string };
-    __khetmTest: {
+    OpenDrive: { version: string };
+    __openDriveTest: {
       lastComplete: { fileId: string; uploadId: string } | null;
       buildUploader: () => unknown;
       dispatchLegitMessage: () => void;
@@ -45,7 +45,7 @@ async function gotoDemo(page: import('@playwright/test').Page) {
   await page.route('**/sdk-demo', (route) =>
     route.fulfill({ status: 200, contentType: 'text/html', body: demoHtml }),
   );
-  await page.route('**/khetm-sdk.js', (route) =>
+  await page.route('**/open-drive-sdk.js', (route) =>
     route.fulfill({ status: 200, contentType: 'text/javascript', body: sdkJs }),
   );
   await page.goto('/sdk-demo');
@@ -54,12 +54,12 @@ async function gotoDemo(page: import('@playwright/test').Page) {
 
 test('sdk loads and refuses to build an uploader without a token', async ({ page }) => {
   await gotoDemo(page);
-  const globalExists = await page.evaluate(() => typeof window.Khetm !== 'undefined');
+  const globalExists = await page.evaluate(() => typeof window.OpenDrive !== 'undefined');
   expect(globalExists).toBe(true);
-  expect(await page.evaluate(() => window.Khetm.version)).toBe('0.2.0');
+  expect(await page.evaluate(() => window.OpenDrive.version)).toBe('0.2.0');
   const code = await page.evaluate(() => {
     try {
-      window.__khetmTest.buildUploader();
+      window.__openDriveTest.buildUploader();
       return 'no-error';
     } catch (error) {
       return (error as { code?: string }).code || 'unknown';
@@ -71,15 +71,15 @@ test('sdk loads and refuses to build an uploader without a token', async ({ page
 test('forged postMessage is ignored, trusted frame message is accepted', async ({ page }) => {
   await gotoDemo(page);
   await page.fill('#token', 'test-only-token');
-  await page.evaluate(() => window.__khetmTest.buildUploader());
+  await page.evaluate(() => window.__openDriveTest.buildUploader());
 
-  await page.evaluate(() => window.__khetmTest.dispatchForgedMessage());
+  await page.evaluate(() => window.__openDriveTest.dispatchForgedMessage());
   await page.waitForTimeout(200);
-  expect(await page.evaluate(() => window.__khetmTest.lastComplete)).toBeNull();
+  expect(await page.evaluate(() => window.__openDriveTest.lastComplete)).toBeNull();
 
-  await page.evaluate(() => window.__khetmTest.dispatchLegitMessage());
+  await page.evaluate(() => window.__openDriveTest.dispatchLegitMessage());
   await page.waitForTimeout(200);
-  const accepted = await page.evaluate(() => window.__khetmTest.lastComplete);
+  const accepted = await page.evaluate(() => window.__openDriveTest.lastComplete);
   expect(accepted).not.toBeNull();
   expect(accepted.fileId).toBe('file-legit');
   expect(accepted.uploadId).toBe('upload-legit');
@@ -165,7 +165,7 @@ test('sdk end-to-end: mint token, upload via sdk, complete fires with file id', 
   //    so it is not sent here). Content search is not asserted: text
   //    extraction runs as a background job and may lag the upload.
   await expect(page.locator('#log')).toContainText('complete: fileId=', { timeout: 30_000 });
-  const complete = await page.evaluate(() => window.__khetmTest.lastComplete);
+  const complete = await page.evaluate(() => window.__openDriveTest.lastComplete);
   expect(complete).not.toBeNull();
   expect(complete.fileId).toBeTruthy();
   const search = await request.get(`/api/v1/search?q=${encodeURIComponent('hello.txt')}`);

@@ -1,3 +1,3 @@
 include README.md LICENSE pyproject.toml
-recursive-include khetm *.py py.typed
+recursive-include open_drive *.py py.typed
 recursive-include tests *.py

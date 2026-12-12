@@ -1,23 +1,23 @@
-"""Named constants for the Khetm Python SDK.
+"""Named constants for the Open Drive Python SDK.
 
 Every tunable number and protocol string lives here (Technical
 Requirements §6: no magic numbers, no hardcoded environment values).
 The base URL and API key are never constants — they come from the
-``KhetmClient`` constructor.
+``OpenDriveClient`` constructor.
 """
 
-#: SDK version. Versioned independently of the Khetm server;
+#: SDK version. Versioned independently of the Open Drive server;
 #: keep in sync with ``version`` in ``sdks/python/pyproject.toml``.
 SDK_VERSION = "0.1.0"
 
-#: Path prefix of the versioned HTTP API on every Khetm server.
+#: Path prefix of the versioned HTTP API on every Open Drive server.
 API_PREFIX = "/api/v1"
 
 #: Header carrying the server-to-server API key.
 API_KEY_HEADER = "X-API-Key"
 
 #: User-Agent sent with every request (identifies the SDK, no secrets).
-USER_AGENT = f"khetm-python/{SDK_VERSION}"
+USER_AGENT = f"open-drive-python/{SDK_VERSION}"
 
 #: Default per-request timeout in seconds (connect + read of one
 #: request; a tus upload is many requests, each bounded by this).
@@ -38,8 +38,8 @@ TUS_METADATA_PARENT_ID_KEY = "parent_id"
 
 #: Response headers that may carry the finished file id on the final
 #: tus PATCH (the server sends ``X-File-Id``; the browser SDK also
-#: accepts the ``X-Khetm-File-Id`` spelling, so we check both).
-FILE_ID_HEADERS = ("x-file-id", "x-khetm-file-id")
+#: accepts the ``X-OpenDrive-File-Id`` spelling, so we check both).
+FILE_ID_HEADERS = ("x-file-id", "x-opendrive-file-id")
 
 #: Seconds between upload-status polls while the server processes a
 #: finished tus upload.
@@ -73,7 +73,7 @@ MULTIPART_FILE_FIELD = "file"
 MULTIPART_PARENT_ID_FIELD = "parent_id"
 
 #: Prefix of the generated multipart boundary (followed by random hex).
-MULTIPART_BOUNDARY_PREFIX = "khetm-"
+MULTIPART_BOUNDARY_PREFIX = "open-drive-"
 
 #: Fallback content type for a multipart file part whose type cannot
 #: be guessed from its name.
@@ -84,6 +84,6 @@ HTTP_STATUS_NO_CONTENT = 204
 HTTP_STATUS_CONFLICT = 409
 HTTP_STATUS_CREATED = 201
 
-#: ``KhetmError.status`` for failures with no HTTP response at all
+#: ``OpenDriveError.status`` for failures with no HTTP response at all
 #: (network error, poll timeout, stalled upload).
 NO_HTTP_STATUS = 0

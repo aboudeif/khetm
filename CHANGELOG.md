@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Khetm are documented here. The format is
+All notable changes to Open Drive are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
@@ -20,37 +20,6 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   subtree-split mirror repo. CI gains `sdk-node`, `sdk-php` (with
   `composer validate --strict`) and `sdk-python` jobs running the SDK
   suites on every push. No app version bump (stays 0.2.0).
-  *(Superseded in part by the rename below: the registry names in
-  this entry were never published and are replaced by the Khetm
-  names.)*
-
-### Changed
-
-- Project renamed **Open Drive → Khetm** (2026-12-12, approved by
-  Abdullah; Ancient Egyptian *ḫtm* — seal/sealed storehouse; Arabic
-  ختم). Reason: npm rejected the unscoped `open-drive` package name
-  as too similar to the existing `opendrive` package, so the project
-  took a unique name with clean package names everywhere. Nothing
-  had been published to any registry under the old names. Renamed:
-  repositories (`aboudeif/open-drive` → `aboudeif/khetm`, PHP mirror
-  `aboudeif/open-drive-php-sdk` → `aboudeif/khetm-php-sdk`), registry
-  packages (npm `khetm`, PyPI `khetm`, Composer `aboudeif/khetm`),
-  the server binary (`khetm`), environment variables (`KHETM_*`;
-  legacy `OPEN_DRIVE_*` names remain accepted as a deprecated
-  fallback, with `KHETM_*` winning when both are set), the default
-  database file (`data/khetm.db`; an existing `data/open-drive.db`
-  is picked up automatically when no database environment variable
-  is set), and the Docker image/volume (`khetm`, `khetm-data`, with
-  `KHETM_DATA_VOLUME=open-drive-data` to reuse an existing volume).
-  SDK surfaces renamed to match: `KhetmClient` / `KhetmError`
-  (Node), Python module `khetm` with `KhetmClient` / `KhetmError`,
-  PHP namespace `Khetm\` with `KhetmClient` / `KhetmException`, and
-  the browser uploader `sdk/khetm-sdk.js`. The upload file-id header
-  is now `X-Khetm-File-Id` and the session/CSRF cookies are
-  `khetm_session` / `khetm_csrf`. No version bump: the server stays
-  0.2.0 and the SDKs stay 0.1.0. Entries below this section are
-  preserved as history and keep the old name where they describe
-  work done under it.
 
 ## [0.2.0] - 2026-12-09
 

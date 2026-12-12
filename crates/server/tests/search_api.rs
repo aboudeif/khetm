@@ -18,21 +18,21 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use khetm_core::BlobStore;
-use khetm_core::config::Config;
-use khetm_core::db::Db;
-use khetm_core::hash::hash_bytes;
-use khetm_core::jobs::{Job, JobKind, JobStatus};
-use khetm_core::services::Actor;
-use khetm_core::services::extraction::{ExtractCtx, ExtractPayload, handle_extract_job};
-use khetm_core::services::search::{sanitize_match_query, search_files};
-use khetm_core::storage::LocalBlobStore;
+use open_drive_core::BlobStore;
+use open_drive_core::config::Config;
+use open_drive_core::db::Db;
+use open_drive_core::hash::hash_bytes;
+use open_drive_core::jobs::{Job, JobKind, JobStatus};
+use open_drive_core::services::Actor;
+use open_drive_core::services::extraction::{ExtractCtx, ExtractPayload, handle_extract_job};
+use open_drive_core::services::search::{sanitize_match_query, search_files};
+use open_drive_core::storage::LocalBlobStore;
 
 fn test_config(database_url: String) -> Config {
     let mut vars = HashMap::new();
-    vars.insert("KHETM_DATABASE_URL".to_string(), database_url);
+    vars.insert("OPEN_DRIVE_DATABASE_URL".to_string(), database_url);
     vars.insert(
-        "KHETM_SECRET_KEY".to_string(),
+        "OPEN_DRIVE_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     Config::from_map(&vars).expect("test config must load")
@@ -47,7 +47,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "khetm-search-api-test-{}",
+            "open-drive-search-api-test-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("system time")
@@ -344,7 +344,7 @@ async fn cursor_pagination_walks_pages_without_repeats_or_drops() {
     seen.sort();
     assert_eq!(seen, ["file-0", "file-1", "file-2"]);
     // An invalid cursor is a validation error (client resets to page 1).
-    let bad = khetm_core::services::search::SearchCursor::decode("!!!bad!!!");
+    let bad = open_drive_core::services::search::SearchCursor::decode("!!!bad!!!");
     assert!(bad.is_err());
 }
 
@@ -405,7 +405,7 @@ async fn extract_job_entry_point_indexes_a_text_file() {
         owner_id: Some("user-owner".to_string()),
         status: JobStatus::Pending,
         attempts: 0,
-        max_attempts: khetm_core::config::JOB_MAX_ATTEMPTS,
+        max_attempts: open_drive_core::config::JOB_MAX_ATTEMPTS,
         next_retry_at_ms: None,
         last_error: None,
         created_at_ms: 0,

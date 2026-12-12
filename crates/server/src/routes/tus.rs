@@ -21,7 +21,7 @@
 //!
 //! Every non-OPTIONS request requires `Tus-Resumable: 1.0.0`, else 412
 //! with `Tus-Version`. Handlers are thin adapters over
-//! `khetm_core::services::tus`; the protocol rules live there.
+//! `open_drive_core::services::tus`; the protocol rules live there.
 //! Error mapping: `validation_failed("tus.upload_expired")` → 410 Gone,
 //! `validation_failed("tus.checksum_mismatch")` → 460 Checksum Mismatch
 //! (tus checksum extension), `offset_mismatch` → 409 (foundation
@@ -40,12 +40,14 @@ use serde_json::json;
 use tokio_util::io::StreamReader;
 
 use crate::state::AppState;
-use khetm_core::config::MILLIS_PER_SECOND;
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::services::auth_service::{AuthService, SCOPE_FILES_WRITE, SCOPE_UPLOADS_CREATE};
-use khetm_core::services::{Actor, tus::TusMetadata};
+use open_drive_core::config::MILLIS_PER_SECOND;
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::auth_service::{
+    AuthService, SCOPE_FILES_WRITE, SCOPE_UPLOADS_CREATE,
+};
+use open_drive_core::services::{Actor, tus::TusMetadata};
 
-use khetm_core::services::tus::{
+use open_drive_core::services::tus::{
     AppendChunkParams, TUS_CHECKSUM_ALGORITHM, TUS_EXTENSIONS, TUS_VERSION, append_chunk,
     create_upload, expire_uploads, format_http_date, get_upload, parse_upload_checksum,
     require_tus_resumable, terminate_upload,
@@ -58,15 +60,6 @@ use crate::routes::rate_limit::{check_upload_create, rate_limited_response};
 /// tus checksum-extension status for a chunk checksum mismatch (460).
 /// Not a standard HTTP status; the tus checksum extension defines it.
 const TUS_CHECKSUM_MISMATCH_STATUS: u16 = 460;
-
-/// Response header carrying the completed file id on the final tus
-/// chunk (generic spelling every SDK honours).
-const FILE_ID_HEADER: &str = "x-file-id";
-
-/// Branded spelling of the completed-file-id header, read by the
-/// browser SDK (`sdk/khetm-sdk.js`). Sent alongside [`FILE_ID_HEADER`]
-/// with the same value.
-const KHETM_FILE_ID_HEADER: &str = "x-khetm-file-id";
 
 /// A resolved tus caller: the actor, plus the folder a minted upload
 /// JWT binds the caller to (FR-E4), if the caller authenticated with
@@ -167,12 +160,6 @@ fn tus_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     set_header(&mut headers, "tus-resumable", TUS_VERSION);
     headers
-}
-
-/// Set both completed-file-id headers (generic + branded spellings).
-fn set_file_id_headers(headers: &mut HeaderMap, file_id: &str) {
-    set_header(headers, FILE_ID_HEADER, file_id);
-    set_header(headers, KHETM_FILE_ID_HEADER, file_id);
 }
 
 /// Set a header, ignoring values that cannot parse (all values here are
@@ -381,7 +368,7 @@ async fn create_inner(
         &format_http_date(session.expires_at),
     );
     if let Some(file_id) = completed_file_id {
-        set_file_id_headers(&mut response_headers, &file_id);
+        set_header(&mut response_headers, "x-file-id", &file_id);
     }
     Ok((StatusCode::CREATED, response_headers, Body::empty()).into_response())
 }
@@ -531,7 +518,7 @@ async fn patch_handler(
                 .await
                 .map(|session| session.expires_at)
                 .unwrap_or_else(|_| {
-                    khetm_core::db::now_epoch_ms()
+                    open_drive_core::db::now_epoch_ms()
                         + (state.config.tus_upload_expiry_secs as i64) * MILLIS_PER_SECOND
                 });
             set_header(
@@ -540,7 +527,7 @@ async fn patch_handler(
                 &format_http_date(expires_at),
             );
             if let Some(completed) = outcome.completed {
-                set_file_id_headers(&mut response_headers, &completed.file_id);
+                set_header(&mut response_headers, "x-file-id", &completed.file_id);
             }
             (StatusCode::NO_CONTENT, response_headers, Body::empty()).into_response()
         }

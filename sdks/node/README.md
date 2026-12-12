@@ -1,7 +1,7 @@
-# Khetm (Node.js / TypeScript)
+# open-drive (Node.js / TypeScript)
 
 Typed server-to-server client for a self-hosted
-[Khetm](https://github.com/aboudeif/khetm) server:
+[Open Drive](https://github.com/aboudeif/open-drive) server:
 list, upload (resumable, via tus), download, share links, search,
 and minting short-lived upload tokens for browser embedding.
 
@@ -12,19 +12,19 @@ and minting short-lived upload tokens for browser embedding.
 - Version **0.1.0**. SDK versions start at 0.1.0 and are versioned
   independently of the server (currently 0.2.0).
   **Not published to npm yet** — registry publishing is prepared
-  (the npm package name will be `khetm`), but until it is
+  (the npm package name will be `open-drive`), but until it is
   actually published, install from the repository (below);
-  `npm install khetm` does not work yet.
+  `npm install open-drive` does not work yet.
 
 > Building for the browser instead? Do not put an API key in a web
 > page. Mint a short-lived token on your server with
 > `createUploadToken()` and hand it to the browser SDK in
-> [`../../sdk/khetm-sdk.js`](../../sdk/khetm-sdk.js).
+> [`../../sdk/open-drive-sdk.js`](../../sdk/open-drive-sdk.js).
 
 ## Install (from the repository)
 
 npm cannot install a package from a subdirectory of a git repository
-(`npm install github:aboudeif/khetm` would look for a
+(`npm install github:aboudeif/open-drive` would look for a
 `package.json` at the repo root, which is the Rust server — there
 isn't one), so use one of these two routes:
 
@@ -32,33 +32,33 @@ isn't one), so use one of these two routes:
 on install; the compiled `dist/` is not committed to the repo):
 
 ```sh
-git clone https://github.com/aboudeif/khetm.git
+git clone https://github.com/aboudeif/open-drive.git
 cd your-project
-npm install /path/to/khetm/sdks/node
+npm install /path/to/open-drive/sdks/node
 ```
 
 **Tarball** (handy for vendoring or CI artifacts):
 
 ```sh
-cd khetm/sdks/node
+cd open-drive/sdks/node
 npm install        # dev dependencies, needed to build
-npm pack           # produces khetm-0.1.0.tgz
+npm pack           # produces open-drive-0.1.0.tgz
 cd your-project
-npm install /path/to/khetm-0.1.0.tgz
+npm install /path/to/open-drive-0.1.0.tgz
 ```
 
 ## Quickstart
 
 ```ts
-import { KhetmClient } from 'khetm';
+import { OpenDriveClient } from 'open-drive';
 
-const khetm = new KhetmClient({
-  baseUrl: process.env.KHETM_URL,      // e.g. https://khetm.example.com
-  apiKey: process.env.KHETM_API_KEY,   // from Settings → API keys
+const drive = new OpenDriveClient({
+  baseUrl: process.env.OPEN_DRIVE_URL,      // e.g. https://drive.example.com
+  apiKey: process.env.OPEN_DRIVE_API_KEY,   // from Settings → API keys
 });
 
-const { fileId } = await khetm.uploadFile('./report.pdf');
-const share = await khetm.createShareLink({ fileId }); // viewer link
+const { fileId } = await drive.uploadFile('./report.pdf');
+const share = await drive.createShareLink({ fileId }); // viewer link
 console.log(share.url); // shown once — store it
 ```
 
@@ -112,15 +112,15 @@ in that case (and that path needs `files:write`).
 
 ## Errors
 
-Every method rejects with `KhetmError`:
+Every method rejects with `OpenDriveError`:
 
 ```ts
-import { KhetmError } from 'khetm';
+import { OpenDriveError } from 'open-drive';
 
 try {
-  await khetm.getNode(id);
+  await drive.getNode(id);
 } catch (error) {
-  if (error instanceof KhetmError) {
+  if (error instanceof OpenDriveError) {
     console.error(error.status, error.code, error.requestId);
     // e.g. 404 'not_found' req-…  ·  429 'rate_limited' (see error.retryAfterSecs)
     //      400 'validation_failed' (see error.details)  ·  0 'network_error'
@@ -139,14 +139,14 @@ for log correlation.
 
 ```ts
 // On your server (API key stays here):
-const { token } = await khetm.createUploadToken({ folderId });
+const { token } = await drive.createUploadToken({ folderId });
 // Send `token` to the page; the browser SDK uploads with it:
 ```
 
 ```html
 <script type="module">
-  import { createUploader } from './khetm-sdk.js'; // ../../sdk/
-  const uploader = createUploader({ token, baseUrl: 'https://khetm.example.com' });
+  import { createUploader } from './open-drive-sdk.js'; // ../../sdk/
+  const uploader = createUploader({ token, baseUrl: 'https://drive.example.com' });
   uploader.on('complete', ({ fileId }) => console.log(fileId));
   await uploader.upload(fileInput.files[0]);
 </script>
@@ -157,7 +157,7 @@ const { token } = await khetm.createUploadToken({ folderId });
 SDK versions start at 0.1.0 and are independent of the server
 version (server 0.2.0 at the time of writing) — a version bump
 here means the client changed, not necessarily the server.
-Registry publishing is prepared under the npm name `khetm`,
+Registry publishing is prepared under the npm name `open-drive`,
 but the package is not published yet; until it is, install from
 the repository and pin the commit you install from.
 

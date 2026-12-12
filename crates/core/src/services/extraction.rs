@@ -957,9 +957,9 @@ mod tests {
 
     fn test_config(database_url: String) -> Config {
         let mut vars = HashMap::new();
-        vars.insert("KHETM_DATABASE_URL".to_string(), database_url);
+        vars.insert("OPEN_DRIVE_DATABASE_URL".to_string(), database_url);
         vars.insert(
-            "KHETM_SECRET_KEY".to_string(),
+            "OPEN_DRIVE_SECRET_KEY".to_string(),
             "test-only-secret-key".to_string(),
         );
         Config::from_map(&vars).expect("test config must load")
@@ -967,7 +967,7 @@ mod tests {
 
     fn temp_dir(prefix: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "khetm-extract-test-{prefix}-{}",
+            "open-drive-extract-test-{prefix}-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("system time")

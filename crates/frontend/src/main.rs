@@ -1,4 +1,4 @@
-//! Khetm web UI — Leptos 0.8 CSR single-page app (Stream 7).
+//! Open Drive web UI — Leptos 0.8 CSR single-page app (Stream 7).
 //!
 //! Routes (doc 03 §5, D4 = Leptos):
 //! `/` and `/files` file browser, `/trash`, `/images`, `/music`,

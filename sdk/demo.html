@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Khetm SDK demo — third-party page</title>
+  <title>Open Drive SDK demo — third-party page</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
     label { display: block; margin: 1rem 0 0.25rem; }
@@ -13,7 +13,7 @@
   </style>
 </head>
 <body>
-  <h1>Khetm SDK demo</h1>
+  <h1>Open Drive SDK demo</h1>
   <p>
     A minimal third-party page using the SDK. Paste a short-lived upload
     token (minted server-side with an API key — never paste an API key
@@ -24,7 +24,7 @@
   <label for="token">Upload token (JWT, 5–15 min)</label>
   <input id="token" type="password" autocomplete="off" placeholder="eyJ...">
   <label for="baseUrl">Server base URL</label>
-  <input id="baseUrl" type="text" autocomplete="off" placeholder="https://khetm.example.com">
+  <input id="baseUrl" type="text" autocomplete="off" placeholder="https://drive.example.com">
   <label for="file">File</label>
   <input id="file" type="file">
   <p><button id="upload" type="button">Upload</button></p>
@@ -33,10 +33,10 @@
   <!-- A same-origin frame used only by the E2E test to exercise the
        SDK's postMessage origin+source validation (see the test hook
        below). It is intentionally blank. -->
-  <iframe id="khetm-frame" src="about:blank" title="SDK frame fixture" hidden></iframe>
+  <iframe id="od-frame" src="about:blank" title="SDK frame fixture" hidden></iframe>
 
   <script type="module">
-    import { createUploader } from './khetm-sdk.js';
+    import { createUploader } from './open-drive-sdk.js';
 
     const logEl = document.querySelector('#log');
     const tokenEl = document.querySelector('#token');
@@ -55,7 +55,7 @@
       uploader = createUploader({
         token: tokenEl.value.trim(),
         baseUrl: baseUrlEl.value.trim() || undefined,
-        target: document.querySelector('#khetm-frame'),
+        target: document.querySelector('#od-frame'),
       });
       uploader.on('progress', ({ detail }) => {
         log(`progress: ${detail.loaded} / ${detail.total}`);
@@ -89,7 +89,7 @@
     // Test-only hook for tests/e2e/sdk.spec.ts. NOT part of the SDK's
     // public API. It lets the E2E test dispatch synthetic postMessage
     // events and observe whether the SDK accepted them.
-    window.__khetmTest = {
+    window.__openDriveTest = {
       /** The most recent accepted `complete` detail, or null. */
       get lastComplete() { return lastComplete; },
       /** Build the uploader (as the Upload button does) without a file. */
@@ -99,11 +99,11 @@
        * (correct origin AND correct source). Must be accepted.
        */
       dispatchLegitMessage() {
-        const frame = document.querySelector('#khetm-frame');
+        const frame = document.querySelector('#od-frame');
         window.dispatchEvent(new MessageEvent('message', {
           origin: window.location.origin,
           source: frame.contentWindow,
-          data: { type: 'khetm:complete', fileId: 'file-legit', uploadId: 'upload-legit' },
+          data: { type: 'open-drive:complete', fileId: 'file-legit', uploadId: 'upload-legit' },
         }));
       },
       /**
@@ -114,7 +114,7 @@
         window.dispatchEvent(new MessageEvent('message', {
           origin: 'https://evil.example',
           source: window,
-          data: { type: 'khetm:complete', fileId: 'file-forged', uploadId: 'upload-forged' },
+          data: { type: 'open-drive:complete', fileId: 'file-forged', uploadId: 'upload-forged' },
         }));
       },
     };

@@ -10,15 +10,15 @@
 //!
 //! Thin translation layer: no business rule lives in a handler —
 //! ownership, the audio-only rule and ordering all live in
-//! `khetm-core`'s playlists service.
+//! `open-drive-core`'s playlists service.
 
 use axum::extract::{Path, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use khetm_core::error::AppResult;
-use khetm_core::services::playlists::{
+use open_drive_core::error::AppResult;
+use open_drive_core::services::playlists::{
     add_file_to_playlist, create_playlist, delete_playlist, get_playlist, list_playlists,
     remove_file_from_playlist,
 };
@@ -26,7 +26,7 @@ use khetm_core::services::playlists::{
 use crate::state::AppState;
 
 use super::auth::CurrentUser;
-use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the playlists router. Paths are relative; the router is
 /// merged into the `/api/v1` nest by `app::build_router`.

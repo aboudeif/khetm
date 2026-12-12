@@ -216,11 +216,11 @@ test('tus upload in the UI cancels and the server session is gone', async ({ pag
   // the record on cancel, so the URL must be captured first. Poll
   // until the mirror loop has written it (the row appears first).
   await expect
-    .poll(async () => page.evaluate(() => localStorage.getItem('khetm-uploads')), {
+    .poll(async () => page.evaluate(() => localStorage.getItem('open-drive-uploads')), {
       timeout: 10_000,
     })
     .toBeTruthy();
-  const persisted = await page.evaluate(() => localStorage.getItem('khetm-uploads'));
+  const persisted = await page.evaluate(() => localStorage.getItem('open-drive-uploads'));
   expect(persisted, 'session must be persisted before cancel').toBeTruthy();
   const uploadUrl = (JSON.parse(persisted!) as Array<{ upload_url: string }>)[0].upload_url;
   expect(uploadUrl, 'persisted record carries the upload URL').toBeTruthy();
@@ -265,7 +265,7 @@ test('tus upload interrupted by a refresh resumes from the server offset', async
   // offset below is exactly the offset the resume must start from.
   await expect
     .poll(async () => {
-      const raw = await page.evaluate(() => localStorage.getItem('khetm-uploads'));
+      const raw = await page.evaluate(() => localStorage.getItem('open-drive-uploads'));
       if (!raw) return 0;
       const records = JSON.parse(raw) as Array<{ uploaded_bytes: number }>;
       return records[0]?.uploaded_bytes ?? 0;
@@ -274,7 +274,7 @@ test('tus upload interrupted by a refresh resumes from the server offset', async
   await page.getByTestId('upload-pause').click();
   await expect(row).toContainText('Paused');
   const persistedOffset = await page.evaluate(() => {
-    const raw = localStorage.getItem('khetm-uploads');
+    const raw = localStorage.getItem('open-drive-uploads');
     if (!raw) return 0;
     return (JSON.parse(raw) as Array<{ uploaded_bytes: number }>)[0]?.uploaded_bytes ?? 0;
   });

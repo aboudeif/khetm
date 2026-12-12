@@ -17,9 +17,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
-use khetm_core::config::{DB_BACKUP_DIR_NAME, DB_BACKUP_FILE_PREFIX, DB_BACKUP_FILE_SUFFIX};
-use khetm_core::db::Db;
-use khetm_core::error::AppResult;
+use open_drive_core::config::{DB_BACKUP_DIR_NAME, DB_BACKUP_FILE_PREFIX, DB_BACKUP_FILE_SUFFIX};
+use open_drive_core::db::Db;
+use open_drive_core::error::AppResult;
 
 use crate::state::AppState;
 

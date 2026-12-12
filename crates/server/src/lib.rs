@@ -1,4 +1,4 @@
-//! Khetm server library: router, shared state and HTTP routes.
+//! Open Drive server library: router, shared state and HTTP routes.
 //!
 //! The binary (`main.rs`) is a thin entry point over this library so
 //! integration tests (`crates/server/tests/`) can build the real router

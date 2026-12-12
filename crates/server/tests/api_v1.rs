@@ -13,7 +13,7 @@
 //!
 //! Unlike the other suites, which merge individual route modules,
 //! this suite drives the REAL production router
-//! ([`khetm::app::build_router`]) layered with the test-only
+//! ([`open_drive::app::build_router`]) layered with the test-only
 //! auth middleware outermost — so the envelope middleware and the
 //! `/api/v1`-only routes are exercised exactly as production wires
 //! them.
@@ -28,12 +28,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use common::{call, call_raw, seed_file, seed_fixture, seed_user};
-use khetm::app::build_router;
-use khetm::routes::auth::test_auth_middleware;
-use khetm::state::AppState;
-use khetm_core::config::{Config, DEFAULT_QUOTA_BYTES};
-use khetm_core::db::Db;
-use khetm_core::storage::LocalBlobStore;
+use open_drive::app::build_router;
+use open_drive::routes::auth::test_auth_middleware;
+use open_drive::state::AppState;
+use open_drive_core::config::{Config, DEFAULT_QUOTA_BYTES};
+use open_drive_core::db::Db;
+use open_drive_core::storage::LocalBlobStore;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -54,16 +54,16 @@ async fn test_app() -> ApiV1App {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("khetm-api-v1-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!("open-drive-api-v1-test-{nanos}"));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();
     vars.insert(
-        "KHETM_DATABASE_URL".to_string(),
+        "OPEN_DRIVE_DATABASE_URL".to_string(),
         format!("sqlite://{}", db_path.display()),
     );
     vars.insert(
-        "KHETM_SECRET_KEY".to_string(),
+        "OPEN_DRIVE_SECRET_KEY".to_string(),
         "test-only-secret-key".to_string(),
     );
     let config = Config::from_map(&vars).expect("test config must load");
@@ -670,16 +670,16 @@ fn session_auth_from_headers(headers: &HeaderMap) -> SessionAuth {
     for value in headers.get_all("set-cookie") {
         let value = value.to_str().expect("Set-Cookie must be ASCII");
         let pair = value.split(';').next().expect("cookie pair");
-        if pair.starts_with("khetm_session=") {
+        if pair.starts_with("open_drive_session=") {
             session_pair = Some(pair.to_string());
-        } else if pair.starts_with("khetm_csrf=") {
+        } else if pair.starts_with("open_drive_csrf=") {
             csrf_pair = Some(pair.to_string());
         }
     }
     let session_pair = session_pair.expect("register must set a session cookie");
     let csrf_pair = csrf_pair.expect("register must set a CSRF cookie");
     let csrf_token = csrf_pair
-        .strip_prefix("khetm_csrf=")
+        .strip_prefix("open_drive_csrf=")
         .expect("csrf pair prefix")
         .to_string();
     SessionAuth {

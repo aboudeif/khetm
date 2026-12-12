@@ -1,6 +1,6 @@
 //! Notification routes (`/api/v1/notifications`).
 //!
-//! Exposes the in-app comment notifications stored by `khetm_core::services::notifications`:
+//! Exposes the in-app comment notifications stored by `open_drive_core::services::notifications`:
 //! - `GET /api/v1/notifications` — cursor-paginated list of notifications
 //! - `GET /api/v1/notifications/unread-count` — unread notification count
 //! - `POST /api/v1/notifications/{id}/read` — mark one notification read
@@ -19,15 +19,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::state::AppState;
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::services::notifications::{
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::notifications::{
     SetPreferencesRequest, get_notification_preferences, list_notifications, mark_all_read,
     mark_notification_read, set_notification_preferences, unread_count,
 };
-use khetm_core::types::{PageParams, SortOrder};
+use open_drive_core::types::{PageParams, SortOrder};
 
 use super::auth::CurrentUser;
-use khetm_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 pub fn routes(_state: AppState) -> Router<AppState> {
     Router::new()

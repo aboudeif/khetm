@@ -247,7 +247,7 @@ mod tests {
     fn test_config() -> Config {
         let mut vars = std::collections::HashMap::new();
         vars.insert(
-            "KHETM_SECRET_KEY".to_string(),
+            "OPEN_DRIVE_SECRET_KEY".to_string(),
             "test-only-secret-key".to_string(),
         );
         Config::from_map(&vars).expect("test config")

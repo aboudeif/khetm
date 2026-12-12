@@ -1,12 +1,12 @@
-"""Error type raised by every Khetm SDK call."""
+"""Error type raised by every Open Drive SDK call."""
 
 from __future__ import annotations
 
 from typing import Any, Optional
 
 
-class KhetmError(Exception):
-    """An Khetm API failure.
+class OpenDriveError(Exception):
+    """An Open Drive API failure.
 
     Attributes:
         status: HTTP status code, or ``0`` when no HTTP response was
@@ -38,13 +38,13 @@ class KhetmError(Exception):
         self.details = details
 
     def __str__(self) -> str:
-        text = f"Khetm error {self.status} ({self.code}): {self.message}"
+        text = f"Open Drive error {self.status} ({self.code}): {self.message}"
         if self.request_id:
             text += f" [request_id={self.request_id}]"
         return text
 
     def __repr__(self) -> str:
         return (
-            f"KhetmError(status={self.status!r}, code={self.code!r}, "
+            f"OpenDriveError(status={self.status!r}, code={self.code!r}, "
             f"message={self.message!r}, request_id={self.request_id!r})"
         )

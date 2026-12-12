@@ -6,7 +6,7 @@
 //! the search options, and calls [`search_files_with_options`]. No
 //! business rule lives in this handler: the `MATCH` sanitiser, BM25
 //! ranking, excerpts and SQL access scoping all live in
-//! `khetm-core`'s search service.
+//! `open-drive-core`'s search service.
 //!
 //! Errors: `401` without the auth extension; `422` (`validation_failed`)
 //! for an empty/overlong query or an invalid page token — the client
@@ -21,18 +21,18 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde::Serialize;
 
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::services::files::{Category, get_folder_readable};
-use khetm_core::services::search::{
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::files::{Category, get_folder_readable};
+use open_drive_core::services::search::{
     SearchHit, SearchOptions, SearchScope, SearchSortKey, search_files_with_options,
 };
-use khetm_core::types::{PageParams, SortOrder};
+use open_drive_core::types::{PageParams, SortOrder};
 
 use crate::routes::rate_limit::{check_search, rate_limited_response};
 use crate::state::AppState;
 
 use super::auth::CurrentUser;
-use khetm_core::services::auth_service::SCOPE_FILES_READ;
+use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 
 /// Build the search router. Takes the shared state for the
 /// `Router<AppState>` type; handlers read state from the extractor.
@@ -171,9 +171,9 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use khetm_core::config::Config;
-    use khetm_core::db::Db;
-    use khetm_core::storage::LocalBlobStore;
+    use open_drive_core::config::Config;
+    use open_drive_core::db::Db;
+    use open_drive_core::storage::LocalBlobStore;
     use tower::ServiceExt;
 
     use super::super::auth::test_auth_middleware;
@@ -184,7 +184,7 @@ mod tests {
     /// production.
     async fn test_state() -> (AppState, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "khetm-search-route-test-{}",
+            "open-drive-search-route-test-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("system time")
@@ -194,11 +194,11 @@ mod tests {
         let db_path = dir.join("test.db");
         let mut vars = HashMap::new();
         vars.insert(
-            "KHETM_DATABASE_URL".to_string(),
+            "OPEN_DRIVE_DATABASE_URL".to_string(),
             format!("sqlite://{}", db_path.display()),
         );
         vars.insert(
-            "KHETM_SECRET_KEY".to_string(),
+            "OPEN_DRIVE_SECRET_KEY".to_string(),
             "test-only-secret-key".to_string(),
         );
         let config = Arc::new(Config::from_map(&vars).expect("test config"));
@@ -206,7 +206,7 @@ mod tests {
         let state = AppState::new(
             config,
             db,
-            LocalBlobStore::new(PathBuf::from("/tmp/khetm-search-test-blobs")),
+            LocalBlobStore::new(PathBuf::from("/tmp/open-drive-search-test-blobs")),
         );
         (state, dir)
     }

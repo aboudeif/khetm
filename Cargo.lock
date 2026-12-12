@@ -1802,84 +1802,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "khetm"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "blake3",
- "futures",
- "image",
- "khetm-core",
- "oxipng",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tokio",
- "tokio-util",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "zip",
-]
-
-[[package]]
-name = "khetm-core"
-version = "0.2.0"
-dependencies = [
- "argon2",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "blake3",
- "bytes",
- "futures",
- "image",
- "imagesize",
- "infer",
- "jsonwebtoken",
- "kamadak-exif",
- "lofty",
- "mime_guess",
- "mozjpeg",
- "oxipng",
- "pdf-extract",
- "quick-xml",
- "rand 0.9.5",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tracing",
- "uuid",
- "zip",
- "zstd",
-]
-
-[[package]]
-name = "khetm-frontend"
-version = "0.2.0"
-dependencies = [
- "console_error_panic_hook",
- "js-sys",
- "leptos",
- "leptos_router",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2506,6 +2428,84 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "open-drive"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "futures",
+ "image",
+ "open-drive-core",
+ "oxipng",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "zip",
+]
+
+[[package]]
+name = "open-drive-core"
+version = "0.2.0"
+dependencies = [
+ "argon2",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "bytes",
+ "futures",
+ "image",
+ "imagesize",
+ "infer",
+ "jsonwebtoken",
+ "kamadak-exif",
+ "lofty",
+ "mime_guess",
+ "mozjpeg",
+ "oxipng",
+ "pdf-extract",
+ "quick-xml",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "open-drive-frontend"
+version = "0.2.0"
+dependencies = [
+ "console_error_panic_hook",
+ "js-sys",
+ "leptos",
+ "leptos_router",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
 
 [[package]]
 name = "or_poisoned"

@@ -1,17 +1,17 @@
 /**
- * Khetm JS SDK (FR-E5–E7) — thin, framework-free, no dependencies,
+ * Open Drive JS SDK (FR-E5–E7) — thin, framework-free, no dependencies,
  * no build step.
  *
- * This file is an ES module that ALSO assigns the `Khetm` global, so
+ * This file is an ES module that ALSO assigns the `OpenDrive` global, so
  * it works both ways:
  *
  *   <script type="module">
- *     import { createUploader } from './khetm-sdk.js';
+ *     import { createUploader } from './open-drive-sdk.js';
  *   </script>
  *
  *   <script type="module">
- *     import './khetm-sdk.js';
- *     const { createUploader } = window.Khetm;
+ *     import './open-drive-sdk.js';
+ *     const { createUploader } = window.OpenDrive;
  *   </script>
  *
  * The SDK wraps the REST + tus 1.0.0 upload endpoints. It takes ONLY the
@@ -29,7 +29,7 @@
  *   3. The server processes the upload asynchronously (FR-E2), so the
  *      SDK polls `GET /api/v1/uploads/{id}` until the status is `completed`
  *      (with `file_id`) or `failed`/`expired` — or, if the server sends
- *      an `X-Khetm-File-Id` header on the final `PATCH`, the SDK
+ *      an `X-OpenDrive-File-Id` header on the final `PATCH`, the SDK
  *      completes immediately without polling. The status endpoint is a
  *      Stream 3 contract (see API-COVERAGE.md, gap G-1).
  *   4. A `complete` event fires with `{ fileId, uploadId, name, size }`,
@@ -73,11 +73,11 @@ const POLL_TIMEOUT_MS = 5 * 60 * 1000;
 /** Response header carrying the file id on the final PATCH, when the
  * server knows it already (Stream 3 may send it; polling is the
  * fallback). Header names are case-insensitive on the wire. */
-const FILE_ID_HEADER = 'x-khetm-file-id';
+const FILE_ID_HEADER = 'x-opendrive-file-id';
 
 /** postMessage type the SDK accepts as an upload-completion notice from
  * an embedded frame, and sends to a parent frame. */
-const MESSAGE_COMPLETE = 'khetm:complete';
+const MESSAGE_COMPLETE = 'open-drive:complete';
 
 /**
  * Base64-encode a UTF-8 string (tus `Upload-Metadata` values are
@@ -114,14 +114,14 @@ function uploadIdFromLocation(location, baseUrl) {
  * never a secret). The `upload()` promise rejects with one of these;
  * an `error` event fires with the same object.
  */
-class KhetmError extends Error {
+class OpenDriveError extends Error {
   /**
    * @param {string} code Stable code, e.g. `upload_failed`.
    * @param {string} message Human-readable detail (no secrets).
    */
   constructor(code, message) {
     super(message);
-    this.name = 'KhetmError';
+    this.name = 'OpenDriveError';
     this.code = code;
   }
 }
@@ -133,7 +133,7 @@ class KhetmError extends Error {
  * @property {HTMLElement|string} [target] Drop target element (or
  *   selector) for drag-and-drop, or an `<iframe>` whose hosted uploader
  *   frame the SDK should accept postMessage completion notices from.
- * @property {string} [baseUrl] Khetm server origin. Defaults to
+ * @property {string} [baseUrl] Open Drive server origin. Defaults to
  *   the page's own origin (same-origin embed).
  * @property {string[]} [allowedOrigins] Origins accepted for postMessage
  *   (default: the SDK's own base origin). Other origins are ignored.
@@ -141,7 +141,7 @@ class KhetmError extends Error {
  *   (default `TUS_CHUNK_SIZE_BYTES`).
  * @property {(detail: object) => void} [onComplete] Called with the
  *   `complete` event detail.
- * @property {(error: KhetmError) => void} [onError] Called when the
+ * @property {(error: OpenDriveError) => void} [onError] Called when the
  *   upload fails.
  * @property {(detail: object) => void} [onProgress] Called with
  *   `{ loaded, total }` after each chunk.
@@ -156,14 +156,14 @@ class KhetmError extends Error {
  * @property {number} size The uploaded file size in bytes.
  */
 
-class KhetmUploader extends EventTarget {
+class OpenDriveUploader extends EventTarget {
   /**
    * @param {UploaderOptions} options
    */
   constructor(options) {
     super();
     if (!options || typeof options.token !== 'string' || options.token === '') {
-      throw new KhetmError('token_required', 'createUploader requires a token');
+      throw new OpenDriveError('token_required', 'createUploader requires a token');
     }
     /** @private The minted JWT; closure-only, never stored or logged. */
     this._token = options.token;
@@ -171,7 +171,7 @@ class KhetmUploader extends EventTarget {
     this._baseUrl = String(options.baseUrl || '').replace(/\/$/, '')
       || (typeof window !== 'undefined' ? window.location.origin : '');
     if (this._baseUrl === '') {
-      throw new KhetmError('base_url_required', 'createUploader requires a baseUrl');
+      throw new OpenDriveError('base_url_required', 'createUploader requires a baseUrl');
     }
     /** @private Origins accepted for postMessage. */
     this._allowedOrigins = options.allowedOrigins || [new URL(this._baseUrl).origin];
@@ -204,7 +204,7 @@ class KhetmUploader extends EventTarget {
    *
    * @param {string} type
    * @param {EventListener} listener
-   * @returns {KhetmUploader}
+   * @returns {OpenDriveUploader}
    */
   on(type, listener) {
     this.addEventListener(type, listener);
@@ -238,9 +238,9 @@ class KhetmUploader extends EventTarget {
       this._emitComplete(result);
       return result;
     } catch (error) {
-      const failure = error instanceof KhetmError
+      const failure = error instanceof OpenDriveError
         ? error
-        : new KhetmError('upload_failed', 'upload failed');
+        : new OpenDriveError('upload_failed', 'upload failed');
       this._emitError(failure);
       throw failure;
     }
@@ -267,15 +267,15 @@ class KhetmUploader extends EventTarget {
       signal: this._abort.signal,
     });
     if (response.status === 413) {
-      throw new KhetmError('upload_too_large', 'upload exceeds the server size limit');
+      throw new OpenDriveError('upload_too_large', 'upload exceeds the server size limit');
     }
     if (!response.ok) {
-      throw new KhetmError('upload_failed', `upload creation failed (${response.status})`);
+      throw new OpenDriveError('upload_failed', `upload creation failed (${response.status})`);
     }
     const location = response.headers.get('Location') || '';
     const uploadId = uploadIdFromLocation(location, this._baseUrl);
     if (uploadId === '') {
-      throw new KhetmError('upload_failed', 'upload creation returned no location');
+      throw new OpenDriveError('upload_failed', 'upload creation returned no location');
     }
     return { uploadId, uploadUrl: new URL(location, this._baseUrl).toString() };
   }
@@ -302,11 +302,11 @@ class KhetmUploader extends EventTarget {
       return this._serverOffset(uploadUrl);
     }
     if (!response.ok && response.status !== 204) {
-      throw new KhetmError('upload_failed', `upload chunk failed (${response.status})`);
+      throw new OpenDriveError('upload_failed', `upload chunk failed (${response.status})`);
     }
     const next = Number(response.headers.get('Upload-Offset'));
     if (!Number.isFinite(next) || next <= offset) {
-      throw new KhetmError('upload_failed', 'upload stalled: server offset did not advance');
+      throw new OpenDriveError('upload_failed', 'upload stalled: server offset did not advance');
     }
     // The server may already know the file id on the final chunk.
     const fileId = response.headers.get(FILE_ID_HEADER);
@@ -327,7 +327,7 @@ class KhetmUploader extends EventTarget {
       signal: this._abort.signal,
     });
     if (!response.ok) {
-      throw new KhetmError('upload_failed', `upload resume failed (${response.status})`);
+      throw new OpenDriveError('upload_failed', `upload resume failed (${response.status})`);
     }
     return Number(response.headers.get('Upload-Offset') || '0');
   }
@@ -347,17 +347,17 @@ class KhetmUploader extends EventTarget {
     const started = Date.now();
     for (;;) {
       if (Date.now() - started > POLL_TIMEOUT_MS) {
-        throw new KhetmError('upload_timeout', 'upload processing timed out');
+        throw new OpenDriveError('upload_timeout', 'upload processing timed out');
       }
       const response = await fetch(`${this._baseUrl}/api/v1/uploads/${uploadId}`, {
         headers: { Authorization: `Bearer ${this._token}` },
         signal: this._abort.signal,
       });
       if (response.status === 404) {
-        throw new KhetmError('upload_failed', 'upload session not found');
+        throw new OpenDriveError('upload_failed', 'upload session not found');
       }
       if (!response.ok) {
-        throw new KhetmError('upload_failed', `upload status failed (${response.status})`);
+        throw new OpenDriveError('upload_failed', `upload status failed (${response.status})`);
       }
       // The status body arrives in the `{data, meta}` envelope
       // (Phase 1 item 1.1); unwrap it, tolerating a bare body.
@@ -367,7 +367,7 @@ class KhetmUploader extends EventTarget {
         return status.file_id;
       }
       if (status.status === 'failed' || status.status === 'expired') {
-        throw new KhetmError('upload_failed', `upload ${status.status}`);
+        throw new OpenDriveError('upload_failed', `upload ${status.status}`);
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
     }
@@ -465,21 +465,21 @@ function resolveTarget(target) {
  * Create an uploader bound to one short-lived upload JWT.
  *
  * @param {UploaderOptions} options
- * @returns {KhetmUploader} An `EventTarget` emitting `progress`,
+ * @returns {OpenDriveUploader} An `EventTarget` emitting `progress`,
  *   `complete` and `error` events, with an `upload(file)` method.
  */
 function createUploader(options) {
-  return new KhetmUploader(options);
+  return new OpenDriveUploader(options);
 }
 
-const Khetm = {
+const OpenDrive = {
   createUploader,
   version: SDK_VERSION,
 };
 
 if (typeof globalThis !== 'undefined') {
-  globalThis.Khetm = Khetm;
+  globalThis.OpenDrive = OpenDrive;
 }
 
-export { createUploader, Khetm, KhetmError };
-export default Khetm;
+export { createUploader, OpenDrive, OpenDriveError };
+export default OpenDrive;

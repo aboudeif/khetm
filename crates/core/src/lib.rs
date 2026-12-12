@@ -1,4 +1,4 @@
-//! Khetm core library — the shared foundation for the server, the
+//! Open Drive core library — the shared foundation for the server, the
 //! desktop app and later mobile (doc 03 §1, principle 2).
 //!
 //! This crate owns: the single config/defaults module (NFR-C4), errors,

@@ -1,17 +1,17 @@
 # Python example — upload a file, get a share link
 
-[`upload.py`](upload.py) uploads one file to a Khetm server from
+[`upload.py`](upload.py) uploads one file to an Open Drive server from
 your backend and prints a public share link for it. The actual
 integration is about ten lines; the rest is environment configuration.
 
 ## Prerequisites
 
 - Python 3.10 or newer (standard library only — nothing to install).
-- A running Khetm server you can reach.
+- A running Open Drive server you can reach.
 - An API key for that server with the **`files:write`** and
   **`shares:create`** scopes (`files:write` covers the tus upload;
   `uploads:create` would too, but the share link needs
-  `shares:create`). Create the key in the Khetm web UI under
+  `shares:create`). Create the key in the Open Drive web UI under
   account/API-key settings.
 
 ## Run
@@ -19,8 +19,8 @@ integration is about ten lines; the rest is environment configuration.
 From the repository root:
 
 ```bash
-export KHETM_URL="https://khetm.example.com"   # your server
-export KHETM_API_KEY="<your api key>"
+export OPEN_DRIVE_URL="https://drive.example.com"   # your server
+export OPEN_DRIVE_API_KEY="<your api key>"
 
 # Upload a real file:
 PYTHONPATH=sdks/python python3 examples/python/upload.py report.pdf
@@ -33,7 +33,7 @@ PYTHONPATH=sdks/python python3 examples/python/upload.py
 installing it. If you prefer, install it once instead
 (`pip install ./sdks/python`) and drop the `PYTHONPATH=` prefix.
 
-Optional: set `KHETM_FOLDER_ID` to a folder id to upload into
+Optional: set `OPEN_DRIVE_FOLDER_ID` to a folder id to upload into
 that folder instead of the root.
 
 ## Expected output
@@ -41,7 +41,7 @@ that folder instead of the root.
 ```text
 Uploaded 48213/48213 bytes
 File id:    0193f2c4-…
-Share link: https://khetm.example.com/s/<token>
+Share link: https://drive.example.com/s/<token>
 ```
 
 The share link is a viewer link anyone with the URL can open. The
@@ -54,9 +54,9 @@ example to download the file later with `client.download(file_id)`).
   never hardcoded, and never sent to a browser. To let *browsers*
   upload directly, mint a short-lived token with
   `client.create_upload_token(folder_id)` and hand that to the
-  browser SDK (`sdk/khetm-sdk.js`) instead.
+  browser SDK (`sdk/open-drive-sdk.js`) instead.
 - Uploads are resumable (tus): if the connection drops mid-chunk, the
   SDK resyncs with the server offset and continues.
 - Errors print the server's error code and request id and exit
-  non-zero, e.g. `Khetm error: Khetm error 403 (forbidden): …`
+  non-zero, e.g. `Open Drive error: Open Drive error 403 (forbidden): …`
   usually means the key is missing a scope.

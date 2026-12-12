@@ -20,7 +20,7 @@
 //!
 //! Thin translation layer: no business rule lives in a handler —
 //! validation, storage and aggregates all live in
-//! `khetm-core`'s auth and dashboard services. The name-edit
+//! `open-drive-core`'s auth and dashboard services. The name-edit
 //! (`PATCH /api/v1/me`) and password-change
 //! (`POST /api/v1/auth/change-password`) endpoints already exist in
 //! `routes::auth_api` and are not duplicated here.
@@ -34,10 +34,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use khetm_core::config::{MULTIPART_FORM_OVERHEAD_BYTES, SECS_PER_HOUR};
-use khetm_core::error::{AppError, AppResult};
-use khetm_core::services::auth_service::AuthService;
-use khetm_core::services::dashboard::dashboard_stats;
+use open_drive_core::config::{MULTIPART_FORM_OVERHEAD_BYTES, SECS_PER_HOUR};
+use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::services::auth_service::AuthService;
+use open_drive_core::services::dashboard::dashboard_stats;
 
 use crate::routes::rate_limit::{check_search, rate_limited_response};
 use crate::state::AppState;
