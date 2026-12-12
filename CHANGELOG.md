@@ -1,9 +1,22 @@
 # Changelog
 
-All notable changes to Open Drive are documented here. The format is
+All notable changes to Khetm are documented here. Entries before the Khetm foundation fork are inherited Open Drive history. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+### Changed
+
+- Khetm foundation fork (2026-12-12): Khetm (Ancient Egyptian ḫtm,
+  seal/sealed storehouse; Arabic ختم) starts as an independent
+  open-source project forked from Open Drive, aiming to become a
+  social network for sharing media/files and collaborating on them.
+  Khetm as a whole is licensed AGPL-3.0 with a Contributor License
+  Agreement (see `CLA.md`); portions originally from Open Drive remain
+  under Apache-2.0 (see `NOTICE`). Product/UI branding renamed to
+  Khetm; inherited SDKs/examples and internal env/binary/crate names
+  are pending Khetm direction. Social features are not built yet.
+  No app version bump (stays 0.2.0).
 
 ### Added
 

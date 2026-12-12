@@ -1,4 +1,4 @@
-# Open Drive CI (Stream 1).
+# Khetm CI (Stream 1).
 #
 # Jobs: lockfile (regenerates Cargo.lock when absent or out of date;
 # local Cargo exists — see COMPLIANCE.md §2), fmt,
@@ -117,7 +117,7 @@ jobs:
       - name: Upload server binary for the e2e job
         uses: actions/upload-artifact@v4
         with:
-          name: open-drive-server
+          name: khetm-server
           path: target/release/open-drive
           if-no-files-found: error
 
@@ -163,7 +163,7 @@ jobs:
       - name: Upload frontend dist for the e2e job
         uses: actions/upload-artifact@v4
         with:
-          name: open-drive-frontend-dist
+          name: khetm-frontend-dist
           path: crates/frontend/dist
           if-no-files-found: error
 
@@ -181,12 +181,12 @@ jobs:
       - name: Download server binary
         uses: actions/download-artifact@v4
         with:
-          name: open-drive-server
+          name: khetm-server
           path: ./e2e-bin
       - name: Download frontend dist
         uses: actions/download-artifact@v4
         with:
-          name: open-drive-frontend-dist
+          name: khetm-frontend-dist
           path: ./e2e-dist
       - name: Install Playwright + Chromium
         working-directory: tests/e2e

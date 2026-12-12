@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn locales_contain_the_skeleton_keys() {
-        assert_eq!(t("app.title", Locale::En), "Open Drive");
+        assert_eq!(t("app.title", Locale::En), "Khetm");
         assert_eq!(t("app.tagline", Locale::Ar), "ملفاتك، تحت سيطرتك");
     }
 

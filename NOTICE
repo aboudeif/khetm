@@ -1,0 +1,25 @@
+Khetm
+Copyright (c) Abdullah and Khetm contributors
+
+Khetm as a whole is licensed under the GNU Affero General Public
+License v3.0 (AGPL-3.0). See the LICENSE file for the full license
+text.
+
+Portions of this project were originally developed in Open Drive
+(https://github.com/aboudeif/open-drive) and are used under the terms
+of the Apache License, Version 2.0. Those portions remain subject to
+their original Apache-2.0 terms; nothing in this project claims that
+the original Apache-2.0 code has been relicensed. A copy of the Apache
+License, Version 2.0 is available at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Apache License, Version 2.0 is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
+express or implied. See the Apache License, Version 2.0 for the
+specific language governing permissions and limitations under that
+license.
+
+Contributions to Khetm are accepted under the terms of the Khetm
+Contributor License Agreement (see CLA.md).

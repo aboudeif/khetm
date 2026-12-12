@@ -1,5 +1,7 @@
 # API coverage — doc 03 §5 endpoint list vs. streams (Stream 6)
 
+> **Khetm fork note:** This document was inherited from [Open Drive](https://github.com/aboudeif/open-drive) at the foundation fork and still describes the inherited codebase / Open Drive integration surface. Names and instructions are pending Khetm direction; do not treat it as a Khetm social-network specification.
+
 Project: Open Drive (OSP-2026-005), MVP 0.1.0. Written by Stream 6
 (search + SDK + embeddable integration) on 2026-12-08, from doc 03 §5
 and doc 04 §§3.2–3.11, checked against what was actually present in

@@ -1,4 +1,4 @@
-# Open Drive web UI — Stream 7 notes
+# Khetm web UI — inherited Open Drive Stream 7 notes
 
 Leptos 0.8 CSR single-page app (decision D4), plain CSS, served by the
 Rust server from `crates/frontend/dist/` (see `crates/server/src/app.rs`).

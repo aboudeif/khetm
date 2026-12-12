@@ -1,5 +1,7 @@
 # Integrating Open Drive in your app
 
+> **Khetm fork note:** This document was inherited from [Open Drive](https://github.com/aboudeif/open-drive) at the foundation fork and still describes the inherited codebase / Open Drive integration surface. Names and instructions are pending Khetm direction; do not treat it as a Khetm social-network specification.
+
 Open Drive is a self-hosted file drive (one Rust binary + SQLite, no
 mandatory database server) that you can also use as the file backend
 for your own site or app: your code uploads, lists, downloads and

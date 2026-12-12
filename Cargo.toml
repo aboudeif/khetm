@@ -10,9 +10,9 @@ members = [
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.94.0"
-license = "Apache-2.0"
-repository = "https://github.com/aboudeif/open-drive"
-homepage = "https://github.com/aboudeif/open-drive"
+license = "AGPL-3.0-only"
+repository = "https://github.com/aboudeif/khetm"
+homepage = "https://github.com/aboudeif/khetm"
 
 [workspace.dependencies]
 # Pinned exact versions are recorded in COMPLIANCE.md with their verification

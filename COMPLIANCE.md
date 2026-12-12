@@ -1,5 +1,7 @@
 # COMPLIANCE.md — Stream 1 foundation notes
 
+> **Khetm fork note:** This document was inherited from [Open Drive](https://github.com/aboudeif/open-drive) at the foundation fork and still describes the inherited codebase / Open Drive integration surface. Names and instructions are pending Khetm direction; do not treat it as a Khetm social-network specification.
+
 Project: Open Drive (OSP-2026-005), MVP 0.1.0. This file records every
 implementation choice Stream 1 made where docs 02/03 gave no number,
 every deviation from doc 03, and the verified crate versions. It is the

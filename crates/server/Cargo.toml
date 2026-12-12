@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Open Drive server binary: axum HTTP server, REST API v1, tus uploads, static frontend serving"
+description = "Khetm server binary: axum HTTP server, REST API v1, tus uploads, static frontend serving"
 repository.workspace = true
 homepage.workspace = true
 

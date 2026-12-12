@@ -1,5 +1,5 @@
-# Open Drive — multi-stage Docker build (FR-O1: single binary).
-# Build: docker build -t open-drive .
+# Khetm — multi-stage Docker build (inherited from Open Drive) (FR-O1: single binary).
+# Build: docker build -t khetm .
 # The runtime image contains only the binary; migrations are embedded
 # in it via sqlx::migrate!, and the database + blobs live in /data.
 FROM rust:1.100.1-slim-bookworm AS builder

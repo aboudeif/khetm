@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Open Drive web UI (Leptos CSR single-page app)"
+description = "Khetm web UI (Leptos CSR single-page app)"
 repository.workspace = true
 homepage.workspace = true
 

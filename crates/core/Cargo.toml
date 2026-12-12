@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Shared core library for Open Drive: config, errors, SQLite, blob store, hashing, auth helpers, jobs, audit"
+description = "Shared core library for Khetm: config, errors, SQLite, blob store, hashing, auth helpers, jobs, audit"
 repository.workspace = true
 homepage.workspace = true
 

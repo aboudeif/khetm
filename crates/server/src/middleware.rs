@@ -1,7 +1,7 @@
 //! Dynamic per-key CORS and security headers (doc 02 FR-E7, NFR-S7).
 //!
 //! `tower-http`'s `CorsLayer` is static: one allow-list for the whole
-//! server. Open Drive's allow-list is bound to each API key's registered
+//! server. Khetm's allow-list is bound to each API key's registered
 //! origins (`api_keys.origins`, FR-E7), so CORS is enforced here, per
 //! request, against the credential the request carries:
 //!

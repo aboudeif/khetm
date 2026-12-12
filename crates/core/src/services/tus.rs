@@ -7,7 +7,7 @@
 //! Apache-2.0, repo `sagikazarmark/tus-rs`) were reviewed on docs.rs and
 //! crates.io. The crates are real and axum 0.8-compatible, but they own
 //! their own upload state and storage backends (`state-file` /
-//! `storage-file`), separate from Open Drive's `uploads` table —
+//! `storage-file`), separate from Khetm's `uploads` table —
 //! adopting them would mean two sources of truth for upload state, no
 //! per-user ownership, folder, idempotency key, audit event or promotion
 //! hook, and a checksum feature that pulls `md5`/`sha1` dependencies.
