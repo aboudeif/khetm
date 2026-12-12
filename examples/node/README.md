@@ -63,7 +63,7 @@ yet; see [`../../sdks/node/README.md`](../../sdks/node/README.md)),
 change the import to:
 
 ```js
-import { OpenDriveClient } from 'open-drive';
+import { OpenDriveClient } from '@aaboudeif/open-drive';
 ```
 
 and keep the rest as-is.

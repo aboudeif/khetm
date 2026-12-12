@@ -12,9 +12,11 @@ and minting short-lived upload tokens for browser embedding.
 - Version **0.1.0**. SDK versions start at 0.1.0 and are versioned
   independently of the server (currently 0.2.0).
   **Not published to npm yet** — registry publishing is prepared
-  (the npm package name will be `open-drive`), but until it is
+  (the npm package name will be `@aaboudeif/open-drive` — scoped,
+  because npm blocks unscoped `open-drive` as too similar to the
+  existing `opendrive` package), but until it is
   actually published, install from the repository (below);
-  `npm install open-drive` does not work yet.
+  `npm install @aaboudeif/open-drive` does not work yet.
 
 > Building for the browser instead? Do not put an API key in a web
 > page. Mint a short-lived token on your server with
@@ -42,15 +44,15 @@ npm install /path/to/open-drive/sdks/node
 ```sh
 cd open-drive/sdks/node
 npm install        # dev dependencies, needed to build
-npm pack           # produces open-drive-0.1.0.tgz
+npm pack           # produces aaboudeif-open-drive-0.1.0.tgz
 cd your-project
-npm install /path/to/open-drive-0.1.0.tgz
+npm install /path/to/aaboudeif-open-drive-0.1.0.tgz
 ```
 
 ## Quickstart
 
 ```ts
-import { OpenDriveClient } from 'open-drive';
+import { OpenDriveClient } from '@aaboudeif/open-drive';
 
 const drive = new OpenDriveClient({
   baseUrl: process.env.OPEN_DRIVE_URL,      // e.g. https://drive.example.com
@@ -115,7 +117,7 @@ in that case (and that path needs `files:write`).
 Every method rejects with `OpenDriveError`:
 
 ```ts
-import { OpenDriveError } from 'open-drive';
+import { OpenDriveError } from '@aaboudeif/open-drive';
 
 try {
   await drive.getNode(id);

@@ -18,7 +18,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// In your own project this is `from 'open-drive'` (see
+// In your own project this is `from '@aaboudeif/open-drive'` (see
 // sdks/node/README.md for install routes). Inside this repo the
 // example imports the built SDK by relative path, so it runs
 // without publishing: build it first with

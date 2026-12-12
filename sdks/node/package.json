@@ -1,5 +1,5 @@
 {
-  "name": "open-drive",
+  "name": "@aaboudeif/open-drive",
   "version": "0.1.0",
   "description": "Typed Node.js/TypeScript client for a self-hosted Open Drive server (server-to-server, API-key auth, resumable tus uploads). Zero runtime dependencies.",
   "license": "Apache-2.0",

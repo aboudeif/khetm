@@ -31,13 +31,18 @@ distribute builds of them.
    are scoped to publishing the one package where the registry allows
    it.
 
-## npm — `open-drive`
+## npm — `@aaboudeif/open-drive`
+
+Scoped name: npm rejects unscoped `open-drive` as too similar to the
+existing `opendrive` package (verified on the first publish attempt,
+2026-12-12), so the package publishes under the maintainer's scope
+with public access.
 
 **Account needed:** an npm account (npmjs.com) with publish rights;
-for automation, a granular access token scoped to the `open-drive`
-package (or an automation token). 2FA on the account is strongly
-recommended; `npm publish` will prompt for the OTP unless the token
-bypasses it.
+for automation, a granular access token scoped to the
+`@aaboudeif/open-drive` package (or an automation token). 2FA on the
+account is strongly recommended; `npm publish` will prompt for the
+OTP unless the token bypasses it.
 
 ```sh
 cd sdks/node
@@ -47,8 +52,8 @@ npm pack --dry-run   # inspect the tarball contents one last time
 npm publish          # publishConfig.access is already "public"
 ```
 
-Verify in a clean directory: `npm install open-drive` and run the
-README quickstart against a test server.
+Verify in a clean directory: `npm install @aaboudeif/open-drive`
+and run the README quickstart against a test server.
 
 ## PyPI — `open-drive`
 
@@ -176,7 +181,8 @@ dispatch with `release_tag` empty.
 Flip the install instructions from install-from-repo to the registry
 command, keeping the repo route as the development alternative:
 
-- `sdks/node/README.md` + `docs/integration.md`: `npm install open-drive`
+- `sdks/node/README.md` + `docs/integration.md`:
+  `npm install @aaboudeif/open-drive`
 - `sdks/python/README.md` + `docs/integration.md`: `pip install open-drive`
 - `sdks/php/README.md` + `docs/integration.md`:
   `composer require aboudeif/open-drive` (only after the Packagist
