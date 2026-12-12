@@ -3,10 +3,12 @@
 # licence not listed here is denied by default (cargo-deny removed the
 # `deny` / `copyleft` / `default` keys in PR #611, finished in PR #681:
 # there is no deny list anymore — omission from `allow` is the denial).
-# In particular this forbids copyleft (GPL/LGPL/AGPL) outright — this
-# project is Apache-2.0 and must stay embeddable without copyleft
-# obligations — which forbids tree_magic (GPL magic database) and
-# MinIO-adjacent AGPL code. Unlicensed crates are errors by default.
+# Third-party copyleft dependencies (GPL/LGPL/AGPL) remain forbidden by
+# omission from `allow`, which forbids tree_magic (GPL magic database)
+# and MinIO-adjacent AGPL code. Khetm's own workspace crates are
+# AGPL-3.0-only and are excepted explicitly below; that exception does
+# not allow third-party AGPL dependencies. Unlicensed crates are
+# errors by default.
 [licenses]
 allow = [
     "Apache-2.0",
@@ -31,9 +33,14 @@ allow = [
     "bzip2-1.0.6",
     "IJG",
 ]
-# Crates whose licence text cargo-deny cannot classify automatically.
-# Keep this list empty and fix it only with an explicit, recorded reason.
-exceptions = []
+# Explicit exceptions only, each with a recorded reason. The three
+# workspace crates carry Khetm's own AGPL-3.0-only license; third-party
+# AGPL dependencies remain denied by omission from `allow` above.
+exceptions = [
+    { allow = ["AGPL-3.0-only"], name = "open-drive" },
+    { allow = ["AGPL-3.0-only"], name = "open-drive-core" },
+    { allow = ["AGPL-3.0-only"], name = "open-drive-frontend" },
+]
 
 [bans]
 # No crate is banned by name today; the licence rules above are the gate.
