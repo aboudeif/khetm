@@ -15,10 +15,10 @@ privately.
 
 ## Name
 
-**Khetm** comes from Ancient Egyptian **ḫtm** (𓐍𓏏𓅓), meaning a seal, a
-sealed storehouse, or a fortress. The name reflects the idea of a trusted
-place where valuable things are kept, sealed, and shared on the owner's
-terms.
+**Khetm** comes from Ancient Egyptian **ḫtm** (𓋩𓅓𓉐), meaning a tightly
+sealed box, a vault, or a sealed storehouse. The name reflects the idea of
+a trusted place where valuable things are kept, sealed, and shared on the
+owner's terms.
 
 ## Origin
 
