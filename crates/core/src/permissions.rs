@@ -384,6 +384,19 @@ pub async fn can(
     ))
 }
 
+/// Whether a share link on this node may serve content: the node
+/// exists, is not trashed, is not blocked, and is not Private
+/// (Stage 1: setting a node Private, or blocking it, makes its
+/// links inert without deleting them).
+pub async fn node_link_accessible(db: &Db, node_kind: &str, node_id: &str) -> AppResult<bool> {
+    match load_node_facts(db, node_kind, node_id).await? {
+        Some(node) => Ok(!node.is_deleted
+            && !node.is_blocked
+            && node.mode != SharingMode::Private),
+        None => Ok(false),
+    }
+}
+
 /// Resolve a node id to (kind, owner), files first — the same
 /// resolution order as the grants service. `Ok(None)` when neither a
 /// file nor a folder has the id.
@@ -453,6 +466,19 @@ pub async fn set_sharing_mode(
 ) -> AppResult<SharingMode> {
     let (node_kind, node) = resolve_node(db, node_id).await?.ok_or(AppError::NotFound)?;
     require_owner_or_admin(actor, &node)?;
+    // Build the audit event before opening the write transaction:
+    // its snapshot reads must not run against the pool while the
+    // transaction holds the write lock.
+    let event = sharing_event(
+        db,
+        actor,
+        meta,
+        "share.visibility_changed",
+        node_kind,
+        node_id,
+        json!({ "from": node.mode.as_str(), "to": mode.as_str() }),
+    )
+    .await?;
     let mut tx = db.pool().begin().await?;
     // Literal SQL per table: no string-concatenated SQL reaches the
     // driver (codebase convention; sqlx 0.9 enforces it).
@@ -474,16 +500,6 @@ pub async fn set_sharing_mode(
                 .await?;
         }
     }
-    let event = sharing_event(
-        db,
-        actor,
-        meta,
-        "share.visibility_changed",
-        node_kind,
-        node_id,
-        json!({ "from": node.mode.as_str(), "to": mode.as_str() }),
-    )
-    .await?;
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
     Ok(mode)
@@ -566,6 +582,21 @@ pub async fn set_rule(
         created_by: actor.user_id.clone(),
         created_at: now_epoch_ms(),
     };
+    let event = sharing_event(
+        db,
+        actor,
+        meta,
+        "share.permission_granted",
+        node_kind,
+        node_id,
+        json!({
+            "subject_kind": subject_kind.as_str(),
+            "subject_id": rule.subject_id,
+            "capability": capability.as_str(),
+            "effect": effect.as_str(),
+        }),
+    )
+    .await?;
     let mut tx = db.pool().begin().await?;
     sqlx::query(
         "INSERT INTO permission_rules \
@@ -584,21 +615,6 @@ pub async fn set_rule(
     .bind(&rule.created_by)
     .bind(rule.created_at)
     .execute(&mut *tx)
-    .await?;
-    let event = sharing_event(
-        db,
-        actor,
-        meta,
-        "share.permission_granted",
-        node_kind,
-        node_id,
-        json!({
-            "subject_kind": subject_kind.as_str(),
-            "subject_id": rule.subject_id,
-            "capability": capability.as_str(),
-            "effect": effect.as_str(),
-        }),
-    )
     .await?;
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
@@ -625,11 +641,6 @@ pub async fn remove_rule(
         .await?
         .ok_or(AppError::NotFound)?;
     require_owner_or_admin(actor, &node)?;
-    let mut tx = db.pool().begin().await?;
-    sqlx::query("DELETE FROM permission_rules WHERE id = ?")
-        .bind(rule_id)
-        .execute(&mut *tx)
-        .await?;
     let event = sharing_event(
         db,
         actor,
@@ -644,6 +655,11 @@ pub async fn remove_rule(
         }),
     )
     .await?;
+    let mut tx = db.pool().begin().await?;
+    sqlx::query("DELETE FROM permission_rules WHERE id = ?")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await?;
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
     Ok(())
