@@ -957,8 +957,9 @@ mod tests {
         seed(&db).await;
         let owner = Actor::new("owner-1", false);
         let other = Actor::new("other-1", false);
+        let meta = RequestMeta::default();
         // Public: anyone reads, nobody downloads without an allow.
-        set_sharing_mode(&db, &owner, &meta(), "file-1", SharingMode::Public)
+        set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Public)
             .await
             .expect("public");
         assert!(
@@ -981,7 +982,7 @@ mod tests {
         set_rule(
             &db,
             &owner,
-            &meta(),
+            &meta,
             "file-1",
             &SetRuleRequest {
                 subject_kind: "user".to_string(),
