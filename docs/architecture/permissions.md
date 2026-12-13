@@ -80,3 +80,5 @@ or grant changes take effect on the next check (no auth caching).
 - #4 permission defaults for new capabilities (current default:
   deny without an allow source).
 - #5 public download by default (current: no; explicit rule needed).
+
+<!-- Stage 1 wiring merged via PR #3. -->
