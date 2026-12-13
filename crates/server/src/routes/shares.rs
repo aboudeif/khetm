@@ -61,14 +61,14 @@ use crate::state::AppState;
 use open_drive_core::config::MULTIPART_FORM_OVERHEAD_BYTES;
 use open_drive_core::db::now_epoch_ms;
 use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::permissions::{
+    SetRuleRequest, SharingMode, list_rules, remove_rule, set_rule, set_sharing_mode,
+};
 use open_drive_core::services::Actor;
 use open_drive_core::services::files::{ensure_root_folder, load_download};
 use open_drive_core::services::grants::{
     CreateGrantRequest, UpdateGrantRequest, create_grant, grant_exists, list_grants_for_node,
     list_shared_with_me, revoke_grant, update_grant,
-};
-use open_drive_core::permissions::{
-    SetRuleRequest, SharingMode, list_rules, remove_rule, set_rule, set_sharing_mode,
 };
 use open_drive_core::services::shares::{
     CreateShareRequest, ShareRole, UpdateShareRequest, check_download_allowed, create_share,
@@ -115,10 +115,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
             "/nodes/{id}/shares",
             post(create_grant_handler).get(list_node_grants_handler),
         )
-        .route(
-            "/nodes/{id}/sharing-mode",
-            patch(set_sharing_mode_handler),
-        )
+        .route("/nodes/{id}/sharing-mode", patch(set_sharing_mode_handler))
         .route(
             "/nodes/{id}/permission-rules",
             get(list_rules_handler).post(set_rule_handler),
@@ -523,7 +520,6 @@ async fn share_content_handler(
     )
     .await
 }
-
 
 /// `PATCH /api/v1/nodes/{id}/sharing-mode` — set a node's sharing
 /// mode (Stage 1): `private` | `selected` | `public`. Owner or
