@@ -241,6 +241,15 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
     if facts.is_owner || facts.is_admin {
         return true;
     }
+    // Recipient grants allow read and download (both roles, FL-21),
+    // including inherited folder grants over files whose own mode
+    // was never set (default Private). A grant is an explicit
+    // sharing decision by the owner; Private blocks public access,
+    // rules, library subjects and links — revoking a grantee means
+    // revoking the grant.
+    if facts.grant_role.is_some() && matches!(capability, Capability::Read | Capability::Download) {
+        return true;
+    }
     if facts.mode == SharingMode::Private {
         return false;
     }
@@ -248,10 +257,6 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
     // and every other capability need another allow source
     // (unresolved decision #5: public download is not implied).
     if facts.mode == SharingMode::Public && capability == Capability::Read {
-        return true;
-    }
-    // Recipient grants allow read and download (both roles, FL-21).
-    if facts.grant_role.is_some() && matches!(capability, Capability::Read | Capability::Download) {
         return true;
     }
     // Explicit rules: any applicable Allow wins over every Deny.
@@ -714,11 +719,19 @@ mod tests {
     }
 
     #[test]
-    fn private_denies_everyone_except_owner_and_admin() {
+    fn private_denies_everyone_except_owner_admin_and_grantees() {
         let mut f = facts(SharingMode::Private);
-        f.grant_role = Some(GrantRole::Editor);
         f.rules = vec![(Capability::Read, Effect::Allow)];
+        // Rules do not pierce Private.
         assert!(!evaluate(&f, Capability::Read));
+        // A recipient grant is an explicit sharing decision and
+        // stays live (inherited folder grants cover files whose
+        // own mode was never set).
+        f.grant_role = Some(GrantRole::Editor);
+        assert!(evaluate(&f, Capability::Read));
+        assert!(evaluate(&f, Capability::Download));
+        assert!(!evaluate(&f, Capability::Comment));
+        f.grant_role = None;
         f.is_owner = true;
         assert!(evaluate(&f, Capability::Read));
         f.is_owner = false;
@@ -1036,13 +1049,15 @@ mod tests {
         .execute(db.pool())
         .await
         .expect("seed grant");
-        // Private mode: the grant is inert.
+        // A recipient grant stays live even in Private mode (it is
+        // an explicit sharing decision; Private blocks public,
+        // rules, library subjects and links).
         assert!(
-            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+            can(&db, Some(&other), "file", "file-1", Capability::Read)
                 .await
                 .expect("can")
         );
-        // Promotion (what grant creation does) activates it.
+        // Promotion (what grant creation does) marks it Selected.
         promote_private_to_selected(&db, "file", "file-1")
             .await
             .expect("promote");
@@ -1056,14 +1071,19 @@ mod tests {
                 .await
                 .expect("can")
         );
-        // Back to private: inert again, grant row untouched.
+        // Back to private: links go inert, the grant stays live.
         set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Private)
             .await
             .expect("set private");
         assert!(
-            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+            can(&db, Some(&other), "file", "file-1", Capability::Read)
                 .await
                 .expect("can")
+        );
+        assert!(
+            !node_link_accessible(&db, "file", "file-1")
+                .await
+                .expect("link")
         );
     }
 }
