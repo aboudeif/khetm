@@ -317,7 +317,7 @@ async fn download_inner(
     variant: Option<&str>,
     attachment: bool,
 ) -> AppResult<Response> {
-    match load_download_variant(&state.db, &user.as_actor(), id, variant).await {
+    match load_download_variant(&state.db, &user.as_actor(), id, variant, attachment).await {
         Ok(target) => {
             let content_type = target
                 .detected_mime

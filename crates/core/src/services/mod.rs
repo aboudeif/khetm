@@ -134,38 +134,33 @@ pub async fn user_display_name(db: &Db, user_id: &str) -> AppResult<Option<Strin
     Ok(name)
 }
 
-/// Whether `actor` may access `file_id`: the file owner, an admin,
-/// or a grantee (FL-20/FL-21 "final look", decision D-02: recipient
-/// grants are a real access path now — the FR-S6 deferral is over).
-/// Anonymous access exists only through a share link and is checked
-/// by the shares service, never here.
+/// Whether `actor` may read `file_id`, decided by the centralized
+/// permission engine (Stage 1): owner, admin, grantee, explicit
+/// rule, or public sharing mode. Anonymous access exists only
+/// through a share link (checked by the shares service) or a public
+/// node via `permissions::can` with no actor.
 pub async fn user_has_file_access(db: &Db, actor: &Actor, file_id: &str) -> AppResult<bool> {
-    if actor.is_admin {
-        return Ok(true);
-    }
-    match file_owner_id(db, file_id).await? {
-        Some(owner_id) if owner_id == actor.user_id => Ok(true),
-        Some(_) => Ok(grants::grant_role_for_file(db, &actor.user_id, file_id)
-            .await?
-            .is_some()),
-        None => Ok(false),
-    }
+    crate::permissions::can(
+        db,
+        Some(actor),
+        "file",
+        file_id,
+        crate::permissions::Capability::Read,
+    )
+    .await
 }
 
-/// Whether `actor` may access `folder_id`: the folder owner, an
-/// admin, or a grantee (direct grant on the folder or an inherited
-/// grant on an ancestor — FL-20/FL-21).
+/// Whether `actor` may read `folder_id`, decided by the centralized
+/// permission engine (Stage 1).
 pub async fn user_has_folder_access(db: &Db, actor: &Actor, folder_id: &str) -> AppResult<bool> {
-    if actor.is_admin {
-        return Ok(true);
-    }
-    match folder_owner_id(db, folder_id).await? {
-        Some(owner_id) if owner_id == actor.user_id => Ok(true),
-        Some(_) => Ok(grants::grant_role_for_folder(db, &actor.user_id, folder_id)
-            .await?
-            .is_some()),
-        None => Ok(false),
-    }
+    crate::permissions::can(
+        db,
+        Some(actor),
+        "folder",
+        folder_id,
+        crate::permissions::Capability::Read,
+    )
+    .await
 }
 
 /// Require file access; `NotFound` when the file does not exist,
@@ -192,48 +187,52 @@ pub async fn require_file_access(db: &Db, actor: &Actor, file_id: &str) -> AppRe
     }
 }
 
-/// Require file *read* access (FL-21): the owner, an admin, or a
-/// grantee (viewer or editor). `NotFound` when the file does not exist
-/// (or is trashed); `Forbidden` when it exists but the actor has no
-/// grant on it. Read paths — timeline, comments, thumbnails,
-/// downloads, search visibility — use this; ownership operations
-/// keep [`require_file_access`].
+/// Require file *read* access via the permission engine (Stage 1).
+/// `NotFound` when the file does not exist (or is trashed);
+/// `Forbidden` when it exists but the engine denies read. Read
+/// paths — timeline, comments, thumbnails, search visibility — use
+/// this; ownership operations keep [`require_file_access`].
 pub async fn require_file_read_access(db: &Db, actor: &Actor, file_id: &str) -> AppResult<()> {
-    match file_owner_id(db, file_id).await? {
-        None => Err(AppError::NotFound),
-        Some(owner_id) => {
-            if actor.is_admin
-                || owner_id == actor.user_id
-                || grants::grant_role_for_file(db, &actor.user_id, file_id)
-                    .await?
-                    .is_some()
-            {
-                Ok(())
-            } else {
-                Err(AppError::Forbidden)
-            }
-        }
+    // Existence first (NotFound contract), then the centralized
+    // permission engine decides (Stage 1: sharing mode, blocked
+    // state, grants and rules all count).
+    if file_owner_id(db, file_id).await?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    if crate::permissions::can(
+        db,
+        Some(actor),
+        "file",
+        file_id,
+        crate::permissions::Capability::Read,
+    )
+    .await?
+    {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
     }
 }
 
-/// Require folder *read* access (FL-21): the owner, an admin, or a
-/// grantee (direct or inherited grant). Same `NotFound` / `Forbidden`
-/// split as [`require_file_read_access`].
+/// Require folder *read* access via the permission engine
+/// (Stage 1). Same `NotFound` / `Forbidden` split as
+/// [`require_file_read_access`].
 pub async fn require_folder_read_access(db: &Db, actor: &Actor, folder_id: &str) -> AppResult<()> {
-    match folder_owner_id(db, folder_id).await? {
-        None => Err(AppError::NotFound),
-        Some(owner_id) => {
-            if actor.is_admin
-                || owner_id == actor.user_id
-                || grants::grant_role_for_folder(db, &actor.user_id, folder_id)
-                    .await?
-                    .is_some()
-            {
-                Ok(())
-            } else {
-                Err(AppError::Forbidden)
-            }
-        }
+    if folder_owner_id(db, folder_id).await?.is_none() {
+        return Err(AppError::NotFound);
+    }
+    if crate::permissions::can(
+        db,
+        Some(actor),
+        "folder",
+        folder_id,
+        crate::permissions::Capability::Read,
+    )
+    .await?
+    {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
     }
 }
 

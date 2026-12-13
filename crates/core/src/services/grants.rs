@@ -577,6 +577,10 @@ pub async fn create_grant(
     )
     .await?;
     tx.commit().await?;
+    // Stage 1: sharing a private node promotes it to Selected, so
+    // the grant is live under the permission engine. After commit:
+    // a crash in between leaves an inert grant, never over-sharing.
+    crate::permissions::promote_private_to_selected(db, &node_kind, node_id).await?;
     Ok(grant)
 }
 
