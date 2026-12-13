@@ -251,9 +251,7 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
         return true;
     }
     // Recipient grants allow read and download (both roles, FL-21).
-    if facts.grant_role.is_some()
-        && matches!(capability, Capability::Read | Capability::Download)
-    {
+    if facts.grant_role.is_some() && matches!(capability, Capability::Read | Capability::Download) {
         return true;
     }
     // Explicit rules: any applicable Allow wins over every Deny.
@@ -272,25 +270,24 @@ struct NodeFacts {
 }
 
 async fn load_node_facts(db: &Db, node_kind: &str, node_id: &str) -> AppResult<Option<NodeFacts>> {
-    let row: Option<(String, String, i64, i64)> = match node_kind {
-        "file" => {
-            sqlx::query_as(
-                "SELECT owner_id, sharing_mode, is_blocked, is_deleted FROM files WHERE id = ?",
-            )
-            .bind(node_id)
-            .fetch_optional(db.pool())
-            .await?
-        }
-        "folder" => {
-            sqlx::query_as(
+    let row: Option<(String, String, i64, i64)> =
+        match node_kind {
+            "file" => {
+                sqlx::query_as(
+                    "SELECT owner_id, sharing_mode, is_blocked, is_deleted FROM files WHERE id = ?",
+                )
+                .bind(node_id)
+                .fetch_optional(db.pool())
+                .await?
+            }
+            "folder" => sqlx::query_as(
                 "SELECT owner_id, sharing_mode, is_blocked, is_deleted FROM folders WHERE id = ?",
             )
             .bind(node_id)
             .fetch_optional(db.pool())
-            .await?
-        }
-        _ => return Err(AppError::validation_failed("share.invalid_node_kind")),
-    };
+            .await?,
+            _ => return Err(AppError::validation_failed("share.invalid_node_kind")),
+        };
     match row {
         Some((owner_id, mode, is_blocked, is_deleted)) => Ok(Some(NodeFacts {
             owner_id,
@@ -328,11 +325,7 @@ pub async fn can(
                     _ => grants::grant_role_for_folder(db, &actor.user_id, node_id).await?,
                 }
             };
-            (
-                node.owner_id == actor.user_id,
-                actor.is_admin,
-                grant_role,
-            )
+            (node.owner_id == actor.user_id, actor.is_admin, grant_role)
         }
         None => (false, false, None),
     };
@@ -503,11 +496,7 @@ pub async fn set_sharing_mode(
 /// (separate pool), so this runs as its own statement immediately
 /// after creation; a crash between the two leaves a private node
 /// with an inert grant, never an over-shared one.
-pub async fn promote_private_to_selected(
-    db: &Db,
-    node_kind: &str,
-    node_id: &str,
-) -> AppResult<()> {
+pub async fn promote_private_to_selected(db: &Db, node_kind: &str, node_id: &str) -> AppResult<()> {
     match node_kind {
         "file" => {
             sqlx::query(
@@ -662,11 +651,7 @@ pub async fn remove_rule(
 
 /// List a node's permission rules. Owner or admin only (rules reveal
 /// who a node is shared with).
-pub async fn list_rules(
-    db: &Db,
-    actor: &Actor,
-    node_id: &str,
-) -> AppResult<Vec<PermissionRule>> {
+pub async fn list_rules(db: &Db, actor: &Actor, node_id: &str) -> AppResult<Vec<PermissionRule>> {
     let (node_kind, node) = resolve_node(db, node_id).await?.ok_or(AppError::NotFound)?;
     require_owner_or_admin(actor, &node)?;
     let rows: Vec<(String, String, String, String, String, String, i64)> = sqlx::query_as(
@@ -678,19 +663,21 @@ pub async fn list_rules(
     .fetch_all(db.pool())
     .await?;
     rows.into_iter()
-        .map(|(id, subject_kind, subject_id, capability, effect, created_by, created_at)| {
-            Ok(PermissionRule {
-                id,
-                node_kind: node_kind.to_string(),
-                node_id: node_id.to_string(),
-                subject_kind: SubjectKind::from_db_value(&subject_kind)?,
-                subject_id,
-                capability: Capability::from_db_value(&capability)?,
-                effect: Effect::from_db_value(&effect)?,
-                created_by,
-                created_at,
-            })
-        })
+        .map(
+            |(id, subject_kind, subject_id, capability, effect, created_by, created_at)| {
+                Ok(PermissionRule {
+                    id,
+                    node_kind: node_kind.to_string(),
+                    node_id: node_id.to_string(),
+                    subject_kind: SubjectKind::from_db_value(&subject_kind)?,
+                    subject_id,
+                    capability: Capability::from_db_value(&capability)?,
+                    effect: Effect::from_db_value(&effect)?,
+                    created_by,
+                    created_at,
+                })
+            },
+        )
         .collect()
 }
 
@@ -793,7 +780,10 @@ mod tests {
             assert_eq!(Capability::from_db_value(cap.as_str()).expect("cap"), cap);
         }
         for mode in SharingMode::all() {
-            assert_eq!(SharingMode::from_db_value(mode.as_str()).expect("mode"), mode);
+            assert_eq!(
+                SharingMode::from_db_value(mode.as_str()).expect("mode"),
+                mode
+            );
         }
         assert!(Capability::from_db_value("edit").is_err());
         assert!(SharingMode::from_db_value("friends").is_err());
@@ -847,26 +837,36 @@ mod tests {
         let meta = RequestMeta::default();
 
         // Default private: owner yes, other no, anonymous no.
-        assert!(can(&db, Some(&owner), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
-        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
-        assert!(!can(&db, None, "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
+        assert!(
+            can(&db, Some(&owner), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, None, "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
 
         // Public: anonymous read yes, download no until a rule allows.
         set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Public)
             .await
             .expect("set public");
-        assert!(can(&db, None, "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
-        assert!(!can(&db, None, "file", "file-1", Capability::Download)
-            .await
-            .expect("can"));
+        assert!(
+            can(&db, None, "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, None, "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
         set_rule(
             &db,
             &owner,
@@ -881,17 +881,21 @@ mod tests {
         )
         .await
         .expect("public download rule");
-        assert!(can(&db, None, "file", "file-1", Capability::Download)
-            .await
-            .expect("can"));
+        assert!(
+            can(&db, None, "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
 
         // Selected + direct user rule; removal revokes immediately.
         set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Selected)
             .await
             .expect("set selected");
-        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
         let rule = set_rule(
             &db,
             &owner,
@@ -906,23 +910,31 @@ mod tests {
         )
         .await
         .expect("user read rule");
-        assert!(can(&db, Some(&other), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
-        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Download)
-            .await
-            .expect("can"));
+        assert!(
+            can(&db, Some(&other), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
         remove_rule(&db, &owner, &meta, &rule.id)
             .await
             .expect("remove rule");
-        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
 
         // Non-owner cannot change mode or rules.
-        assert!(set_sharing_mode(&db, &other, &meta, "file-1", SharingMode::Public)
-            .await
-            .is_err());
+        assert!(
+            set_sharing_mode(&db, &other, &meta, "file-1", SharingMode::Public)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -940,25 +952,33 @@ mod tests {
         .await
         .expect("seed grant");
         // Private mode: the grant is inert.
-        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
         // Promotion (what grant creation does) activates it.
         promote_private_to_selected(&db, "file", "file-1")
             .await
             .expect("promote");
-        assert!(can(&db, Some(&other), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
-        assert!(can(&db, Some(&other), "file", "file-1", Capability::Download)
-            .await
-            .expect("can"));
+        assert!(
+            can(&db, Some(&other), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        assert!(
+            can(&db, Some(&other), "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
         // Back to private: inert again, grant row untouched.
         set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Private)
             .await
             .expect("set private");
-        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
-            .await
-            .expect("can"));
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
     }
 }
