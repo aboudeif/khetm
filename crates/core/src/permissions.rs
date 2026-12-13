@@ -460,16 +460,27 @@ pub async fn set_sharing_mode(
 ) -> AppResult<SharingMode> {
     let (node_kind, node) = resolve_node(db, node_id).await?.ok_or(AppError::NotFound)?;
     require_owner_or_admin(actor, &node)?;
-    let table = if node_kind == "file" { "files" } else { "folders" };
     let mut tx = db.pool().begin().await?;
-    sqlx::query(&format!(
-        "UPDATE {table} SET sharing_mode = ?, updated_at = ? WHERE id = ?"
-    ))
-    .bind(mode.as_str())
-    .bind(now_epoch_ms())
-    .bind(node_id)
-    .execute(&mut *tx)
-    .await?;
+    // Literal SQL per table: no string-concatenated SQL reaches the
+    // driver (codebase convention; sqlx 0.9 enforces it).
+    match node_kind {
+        "file" => {
+            sqlx::query("UPDATE files SET sharing_mode = ?, updated_at = ? WHERE id = ?")
+                .bind(mode.as_str())
+                .bind(now_epoch_ms())
+                .bind(node_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        _ => {
+            sqlx::query("UPDATE folders SET sharing_mode = ?, updated_at = ? WHERE id = ?")
+                .bind(mode.as_str())
+                .bind(now_epoch_ms())
+                .bind(node_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
     let event = sharing_event(
         db,
         actor,
@@ -497,18 +508,27 @@ pub async fn promote_private_to_selected(
     node_kind: &str,
     node_id: &str,
 ) -> AppResult<()> {
-    let table = match node_kind {
-        "file" => "files",
-        "folder" => "folders",
+    match node_kind {
+        "file" => {
+            sqlx::query(
+                "UPDATE files SET sharing_mode = 'selected' \
+                 WHERE id = ? AND sharing_mode = 'private'",
+            )
+            .bind(node_id)
+            .execute(db.pool())
+            .await?;
+        }
+        "folder" => {
+            sqlx::query(
+                "UPDATE folders SET sharing_mode = 'selected' \
+                 WHERE id = ? AND sharing_mode = 'private'",
+            )
+            .bind(node_id)
+            .execute(db.pool())
+            .await?;
+        }
         _ => return Err(AppError::validation_failed("share.invalid_node_kind")),
-    };
-    sqlx::query(&format!(
-        "UPDATE {table} SET sharing_mode = 'selected' \
-         WHERE id = ? AND sharing_mode = 'private'"
-    ))
-    .bind(node_id)
-    .execute(db.pool())
-    .await?;
+    }
     Ok(())
 }
 
