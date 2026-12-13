@@ -66,6 +66,21 @@
       "system.log_exported",
       "system.log_archived",
       "system.trash_purged"
+    ],
+    "library": [
+      "library.created",
+      "library.updated",
+      "library.deleted",
+      "library.member_joined",
+      "library.member_left",
+      "library.member_removed",
+      "library.section_created",
+      "library.section_updated",
+      "library.section_deleted",
+      "library.responsible_assigned",
+      "library.responsible_removed",
+      "library.content_added",
+      "library.content_removed"
     ]
   },
   "description": "Event catalogue for the comprehensive activity log (doc 02 FR-L2). The single source of truth for valid action names (resource.verb). audit::record rejects any action not listed here. Categories follow FR-L2; denied and failed attempts are events too."
