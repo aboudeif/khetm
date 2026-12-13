@@ -952,6 +952,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_is_separate_from_read() {
+        let db = test_db().await;
+        seed_user(&db, "owner-1", "owner@example.com").await;
+        seed_user(&db, "other-1", "other@example.com").await;
+        seed_file(&db, "file-1", "owner-1").await;
+        let owner = Actor::new("owner-1", false);
+        let other = Actor::new("other-1", false);
+        // Public: anyone reads, nobody downloads without an allow.
+        set_sharing_mode(&db, &owner, &meta(), "file-1", SharingMode::Public)
+            .await
+            .expect("public");
+        assert!(
+            can(&db, None, "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, None, "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        // An explicit download allow for one user does not leak to
+        // anonymous or to other users.
+        set_rule(
+            &db,
+            &owner,
+            &meta(),
+            "file-1",
+            &SetRuleRequest {
+                subject_kind: "user".to_string(),
+                subject_id: "other-1".to_string(),
+                capability: "download".to_string(),
+                effect: "allow".to_string(),
+            },
+        )
+        .await
+        .expect("rule");
+        assert!(
+            can(&db, Some(&other), "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, None, "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        // Blocked denies even the owner; admin keeps access for
+        // moderation.
+        sqlx::query("UPDATE files SET is_blocked = 1 WHERE id = 'file-1'")
+            .execute(db.pool())
+            .await
+            .expect("block");
+        assert!(
+            !can(&db, Some(&owner), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        let admin = Actor::new("admin-1", true);
+        assert!(
+            can(&db, Some(&admin), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+    }
+
+    #[tokio::test]
     async fn grant_promotion_and_private_inertness() {
         let db = test_db().await;
         seed(&db).await;
