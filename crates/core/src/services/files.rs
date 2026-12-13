@@ -732,12 +732,17 @@ pub async fn get_file_readable(db: &Db, actor: &Actor, file_id: &str) -> AppResu
     if file.is_deleted {
         return Err(AppError::NotFound);
     }
-    if actor.is_admin || file.owner_id == actor.user_id {
-        return Ok(file);
-    }
-    if grants::grant_role_for_file(db, &actor.user_id, file_id)
-        .await?
-        .is_some()
+    // Centralized permission engine (Stage 1): owner, admin, grant,
+    // explicit rule, or public sharing mode. Blocked denies all but
+    // admins; private denies everyone but the owner.
+    if crate::permissions::can(
+        db,
+        Some(actor),
+        "file",
+        file_id,
+        crate::permissions::Capability::Read,
+    )
+    .await?
     {
         return Ok(file);
     }
@@ -779,12 +784,14 @@ pub async fn get_folder_readable(db: &Db, actor: &Actor, folder_id: &str) -> App
     if folder.is_deleted {
         return Err(AppError::NotFound);
     }
-    if actor.is_admin || folder.owner_id == actor.user_id {
-        return Ok(folder);
-    }
-    if grants::grant_role_for_folder(db, &actor.user_id, folder_id)
-        .await?
-        .is_some()
+    if crate::permissions::can(
+        db,
+        Some(actor),
+        "folder",
+        folder_id,
+        crate::permissions::Capability::Read,
+    )
+    .await?
     {
         return Ok(folder);
     }
@@ -3438,7 +3445,7 @@ pub struct DownloadTarget {
 /// `application/octet-stream` when detection has not run yet, which is
 /// Stream 4's classification step).
 pub async fn load_download(db: &Db, actor: &Actor, file_id: &str) -> AppResult<DownloadTarget> {
-    load_download_variant(db, actor, file_id, None).await
+    load_download_variant(db, actor, file_id, None, true).await
 }
 
 /// Like [`load_download`], but `variant = "compressed"` serves the
@@ -3453,9 +3460,26 @@ pub async fn load_download_variant(
     actor: &Actor,
     file_id: &str,
     variant: Option<&str>,
+    attachment: bool,
 ) -> AppResult<DownloadTarget> {
-    // A viewer grantee may download a shared file (FL-21).
+    // Read access first (NotFound contract), then — for actual
+    // downloads — the separate Download capability (Stage 1: read
+    // does not imply download; a public file is readable by all but
+    // downloadable only with an allow source). Inline preview /
+    // playback (`attachment == false`) needs Read only.
     let file = get_file_readable(db, actor, file_id).await?;
+    if attachment
+        && !crate::permissions::can(
+            db,
+            Some(actor),
+            "file",
+            file_id,
+            crate::permissions::Capability::Download,
+        )
+        .await?
+    {
+        return Err(AppError::Forbidden);
+    }
     let version_id = file.current_version_id.clone().ok_or(AppError::NotFound)?;
     let is_marker: i64 = sqlx::query_scalar("SELECT is_delete_marker FROM versions WHERE id = ?")
         .bind(&version_id)
@@ -3519,6 +3543,19 @@ pub async fn collect_folder_zip_entries(
     if folder.is_deleted {
         return Err(AppError::NotFound);
     }
+    // A ZIP is a download: the Download capability on the folder is
+    // required separately from read (Stage 1).
+    if !crate::permissions::can(
+        db,
+        Some(actor),
+        "folder",
+        folder_id,
+        crate::permissions::Capability::Download,
+    )
+    .await?
+    {
+        return Err(AppError::Forbidden);
+    }
     let ids = subtree_folder_ids(db.pool(), folder_id).await?;
     // Folder names + parents for the whole subtree, in two bulk
     // queries. Both `IN (...)` lists hold one bound parameter per id —
@@ -3548,9 +3585,14 @@ pub async fn collect_folder_zip_entries(
     let mut file_builder = sqlx::QueryBuilder::new(
         "SELECT f.folder_id, f.name, v.blob_hash, v.size_bytes \
          FROM files f JOIN versions v ON v.id = f.current_version_id \
-         WHERE f.owner_id = ",
+         WHERE f.is_blocked = 0 AND f.owner_id = ",
     );
     file_builder.push_bind(&folder.owner_id);
+    // A private file inside a shared folder stays private (Stage 1):
+    // only the owner (or an admin) gets it in the archive.
+    if !actor.is_admin && folder.owner_id != actor.user_id {
+        file_builder.push(" AND f.sharing_mode <> 'private'");
+    }
     file_builder.push(" AND f.is_deleted = 0 AND v.is_delete_marker = 0 AND f.folder_id IN (");
     for (index, id) in ids.iter().enumerate() {
         if index > 0 {

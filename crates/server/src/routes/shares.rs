@@ -61,6 +61,9 @@ use crate::state::AppState;
 use open_drive_core::config::MULTIPART_FORM_OVERHEAD_BYTES;
 use open_drive_core::db::now_epoch_ms;
 use open_drive_core::error::{AppError, AppResult};
+use open_drive_core::permissions::{
+    SetRuleRequest, SharingMode, list_rules, remove_rule, set_rule, set_sharing_mode,
+};
 use open_drive_core::services::Actor;
 use open_drive_core::services::files::{ensure_root_folder, load_download};
 use open_drive_core::services::grants::{
@@ -69,8 +72,9 @@ use open_drive_core::services::grants::{
 };
 use open_drive_core::services::shares::{
     CreateShareRequest, ShareRole, UpdateShareRequest, check_download_allowed, create_share,
-    find_share_by_token, increment_download_count_tx, list_shares_for_file, preview_content,
-    public_metadata, revoke_share, unlock_share, update_share, validate_share_session,
+    ensure_target_link_accessible, find_share_by_token, increment_download_count_tx,
+    list_shares_for_file, preview_content, public_metadata, revoke_share, unlock_share,
+    update_share, validate_share_session,
 };
 use open_drive_core::types::{PageParams, SortOrder};
 
@@ -110,6 +114,15 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route(
             "/nodes/{id}/shares",
             post(create_grant_handler).get(list_node_grants_handler),
+        )
+        .route("/nodes/{id}/sharing-mode", patch(set_sharing_mode_handler))
+        .route(
+            "/nodes/{id}/permission-rules",
+            get(list_rules_handler).post(set_rule_handler),
+        )
+        .route(
+            "/permission-rules/{id}",
+            axum::routing::delete(remove_rule_handler),
         )
 }
 
@@ -398,6 +411,7 @@ async fn share_upload_handler(
     if !share.is_usable(now_epoch_ms()) {
         return Err(AppError::NotFound);
     }
+    ensure_target_link_accessible(&state.db, &share).await?;
     if share.role != ShareRole::Uploader {
         return Err(AppError::Forbidden);
     }
@@ -461,6 +475,7 @@ async fn share_content_handler(
     if !share.is_usable(now_ms) {
         return Err(AppError::NotFound);
     }
+    ensure_target_link_accessible(&state.db, &share).await?;
     if share.has_password {
         require_share_session(
             &state,
@@ -504,4 +519,67 @@ async fn share_content_handler(
         query.download.unwrap_or(false),
     )
     .await
+}
+
+/// `PATCH /api/v1/nodes/{id}/sharing-mode` — set a node's sharing
+/// mode (Stage 1): `private` | `selected` | `public`. Owner or
+/// admin only (enforced in the permission engine).
+#[derive(Debug, Deserialize)]
+pub struct SetSharingModeRequest {
+    pub mode: String,
+}
+
+async fn set_sharing_mode_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(node_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<SetSharingModeRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_SHARES_CREATE)?;
+    let mode = SharingMode::from_db_value(&req.mode)?;
+    let meta = request_meta(&headers);
+    let mode = set_sharing_mode(&state.db, &user.as_actor(), &meta, &node_id, mode).await?;
+    Ok(Json(json!({ "node_id": node_id, "sharing_mode": mode })))
+}
+
+/// `GET /api/v1/nodes/{id}/permission-rules` — list a node's
+/// permission rules. Owner or admin only.
+async fn list_rules_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(node_id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let items = list_rules(&state.db, &user.as_actor(), &node_id).await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// `POST /api/v1/nodes/{id}/permission-rules` — create or replace
+/// one permission rule. Owner or admin only.
+async fn set_rule_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(node_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<SetRuleRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_SHARES_CREATE)?;
+    let meta = request_meta(&headers);
+    let rule = set_rule(&state.db, &user.as_actor(), &meta, &node_id, &req).await?;
+    Ok(Json(serde_json::to_value(rule)?))
+}
+
+/// `DELETE /api/v1/permission-rules/{id}` — remove one rule.
+/// Owner or admin only.
+async fn remove_rule_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(rule_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_SHARES_CREATE)?;
+    let meta = request_meta(&headers);
+    remove_rule(&state.db, &user.as_actor(), &meta, &rule_id).await?;
+    Ok(Json(json!({ "removed": true })))
 }

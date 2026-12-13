@@ -241,6 +241,15 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
     if facts.is_owner || facts.is_admin {
         return true;
     }
+    // Recipient grants allow read and download (both roles, FL-21),
+    // including inherited folder grants over files whose own mode
+    // was never set (default Private). A grant is an explicit
+    // sharing decision by the owner; Private blocks public access,
+    // rules, library subjects and links — revoking a grantee means
+    // revoking the grant.
+    if facts.grant_role.is_some() && matches!(capability, Capability::Read | Capability::Download) {
+        return true;
+    }
     if facts.mode == SharingMode::Private {
         return false;
     }
@@ -248,10 +257,6 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
     // and every other capability need another allow source
     // (unresolved decision #5: public download is not implied).
     if facts.mode == SharingMode::Public && capability == Capability::Read {
-        return true;
-    }
-    // Recipient grants allow read and download (both roles, FL-21).
-    if facts.grant_role.is_some() && matches!(capability, Capability::Read | Capability::Download) {
         return true;
     }
     // Explicit rules: any applicable Allow wins over every Deny.
@@ -714,11 +719,19 @@ mod tests {
     }
 
     #[test]
-    fn private_denies_everyone_except_owner_and_admin() {
+    fn private_denies_everyone_except_owner_admin_and_grantees() {
         let mut f = facts(SharingMode::Private);
-        f.grant_role = Some(GrantRole::Editor);
         f.rules = vec![(Capability::Read, Effect::Allow)];
+        // Rules do not pierce Private.
         assert!(!evaluate(&f, Capability::Read));
+        // A recipient grant is an explicit sharing decision and
+        // stays live (inherited folder grants cover files whose
+        // own mode was never set).
+        f.grant_role = Some(GrantRole::Editor);
+        assert!(evaluate(&f, Capability::Read));
+        assert!(evaluate(&f, Capability::Download));
+        assert!(!evaluate(&f, Capability::Comment));
+        f.grant_role = None;
         f.is_owner = true;
         assert!(evaluate(&f, Capability::Read));
         f.is_owner = false;
@@ -952,6 +965,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_is_separate_from_read() {
+        let db = test_db().await;
+        seed(&db).await;
+        let owner = Actor::new("owner-1", false);
+        let other = Actor::new("other-1", false);
+        let meta = RequestMeta::default();
+        // Public: anyone reads, nobody downloads without an allow.
+        set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Public)
+            .await
+            .expect("public");
+        assert!(
+            can(&db, None, "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, None, "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, Some(&other), "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        // An explicit download allow for one user does not leak to
+        // anonymous or to other users.
+        set_rule(
+            &db,
+            &owner,
+            &meta,
+            "file-1",
+            &SetRuleRequest {
+                subject_kind: "user".to_string(),
+                subject_id: "other-1".to_string(),
+                capability: "download".to_string(),
+                effect: "allow".to_string(),
+            },
+        )
+        .await
+        .expect("rule");
+        assert!(
+            can(&db, Some(&other), "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        assert!(
+            !can(&db, None, "file", "file-1", Capability::Download)
+                .await
+                .expect("can")
+        );
+        // Blocked denies even the owner; admin keeps access for
+        // moderation.
+        sqlx::query("UPDATE files SET is_blocked = 1 WHERE id = 'file-1'")
+            .execute(db.pool())
+            .await
+            .expect("block");
+        assert!(
+            !can(&db, Some(&owner), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        let admin = Actor::new("admin-1", true);
+        assert!(
+            can(&db, Some(&admin), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+    }
+
+    #[tokio::test]
     async fn grant_promotion_and_private_inertness() {
         let db = test_db().await;
         seed(&db).await;
@@ -965,13 +1049,15 @@ mod tests {
         .execute(db.pool())
         .await
         .expect("seed grant");
-        // Private mode: the grant is inert.
+        // A recipient grant stays live even in Private mode (it is
+        // an explicit sharing decision; Private blocks public,
+        // rules, library subjects and links).
         assert!(
-            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+            can(&db, Some(&other), "file", "file-1", Capability::Read)
                 .await
                 .expect("can")
         );
-        // Promotion (what grant creation does) activates it.
+        // Promotion (what grant creation does) marks it Selected.
         promote_private_to_selected(&db, "file", "file-1")
             .await
             .expect("promote");
@@ -985,14 +1071,19 @@ mod tests {
                 .await
                 .expect("can")
         );
-        // Back to private: inert again, grant row untouched.
+        // Back to private: links go inert, the grant stays live.
         set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Private)
             .await
             .expect("set private");
         assert!(
-            !can(&db, Some(&other), "file", "file-1", Capability::Read)
+            can(&db, Some(&other), "file", "file-1", Capability::Read)
                 .await
                 .expect("can")
+        );
+        assert!(
+            !node_link_accessible(&db, "file", "file-1")
+                .await
+                .expect("link")
         );
     }
 }

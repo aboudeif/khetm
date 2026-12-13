@@ -808,6 +808,14 @@ pub async fn create_share(
     });
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
+    // Stage 1: a share link on a private node promotes it to
+    // Selected, so the link is live under the permission engine.
+    if let Some(file_id) = &file_id {
+        crate::permissions::promote_private_to_selected(db, "file", file_id).await?;
+    }
+    if let Some(folder_id) = &folder_id {
+        crate::permissions::promote_private_to_selected(db, "folder", folder_id).await?;
+    }
     Ok(CreateShareResponse {
         id: share_id,
         url: share_url(config, &token),
@@ -820,6 +828,25 @@ pub async fn create_share(
         hide_download: req.hide_download,
         created_at: now_ms,
     })
+}
+
+/// Stage 1: a link on a Private or blocked node is inert. Same
+/// `NotFound` as a revoked/expired/unknown token — no oracle.
+pub async fn ensure_target_link_accessible(db: &Db, share: &Share) -> AppResult<()> {
+    let accessible = match (&share.file_id, &share.folder_id) {
+        (Some(file_id), None) => {
+            crate::permissions::node_link_accessible(db, "file", file_id).await?
+        }
+        (None, Some(folder_id)) => {
+            crate::permissions::node_link_accessible(db, "folder", folder_id).await?
+        }
+        _ => false,
+    };
+    if accessible {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
 }
 
 /// Public metadata for a share token (FR-E1). Revoked, expired and
@@ -836,6 +863,7 @@ pub async fn public_metadata(db: &Db, token: &str) -> AppResult<ShareView> {
     if !share.is_usable(now_ms) {
         return Err(AppError::NotFound);
     }
+    ensure_target_link_accessible(db, &share).await?;
     let item = share_item_view(db, &share).await?;
     Ok(share_to_view(&share, item, now_ms))
 }
@@ -1201,6 +1229,7 @@ pub async fn preview_content(
     if !share.is_usable(now_ms) {
         return Err(AppError::NotFound);
     }
+    ensure_target_link_accessible(db, &share).await?;
     if row.password_hash.is_some() {
         let Some(session_token) = session_token else {
             return Err(AppError::Unauthorized);
