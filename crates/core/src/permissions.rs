@@ -954,9 +954,7 @@ mod tests {
     #[tokio::test]
     async fn download_is_separate_from_read() {
         let db = test_db().await;
-        seed_user(&db, "owner-1", "owner@example.com").await;
-        seed_user(&db, "other-1", "other@example.com").await;
-        seed_file(&db, "file-1", "owner-1").await;
+        seed(&db).await;
         let owner = Actor::new("owner-1", false);
         let other = Actor::new("other-1", false);
         // Public: anyone reads, nobody downloads without an allow.
