@@ -15,6 +15,7 @@ pub mod db;
 pub mod error;
 pub mod hash;
 pub mod jobs;
+pub mod permissions;
 pub mod services;
 pub mod storage;
 pub mod types;
