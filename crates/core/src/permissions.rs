@@ -390,9 +390,7 @@ pub async fn can(
 /// links inert without deleting them).
 pub async fn node_link_accessible(db: &Db, node_kind: &str, node_id: &str) -> AppResult<bool> {
     match load_node_facts(db, node_kind, node_id).await? {
-        Some(node) => Ok(!node.is_deleted
-            && !node.is_blocked
-            && node.mode != SharingMode::Private),
+        Some(node) => Ok(!node.is_deleted && !node.is_blocked && node.mode != SharingMode::Private),
         None => Ok(false),
     }
 }
