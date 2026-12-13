@@ -1,0 +1,944 @@
+//! Centralized permission engine (Khetm Stage 1; master plan §5,
+//! §11.5; design contract in `docs/architecture/permissions.md`).
+//!
+//! Every access path — preview/content, download, folder ZIP,
+//! thumbnails/media, share links, search visibility, background jobs
+//! that expose content — evaluates through [`can`]. No controller or
+//! frontend component invents its own authorization logic, and
+//! frontend visibility is never an authorization mechanism.
+//!
+//! Model summary:
+//! - Each file/folder has a [`SharingMode`]: Private (owner only),
+//!   Selected (specific users, and from Stage 2 libraries as dynamic
+//!   membership groups), or Public (readable by everyone).
+//! - Capabilities ([`Capability`]) are independent: read does not
+//!   imply download. Read and Download are enforced now; the rest of
+//!   the catalog is defined with an explicit default (deny unless an
+//!   allow source exists) and enforced as features land.
+//! - Explicit rules ([`PermissionRule`]) allow or deny one capability
+//!   for one subject (user / library / public). Absence of a rule is
+//!   No Rule, not Deny. Aggregation is Allow-Overrides-Deny: any
+//!   applicable allow source wins over every deny.
+//! - Blocked content denies everyone except admins.
+//!
+//! Evaluation order: missing/trashed → blocked → owner/admin →
+//! private → any allow source → deny. See [`evaluate`] for the pure
+//! decision function (unit-tested without a database) and [`can`] for
+//! the database-backed entry point.
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::audit::{ActivityEvent, ActorKind, Outcome, record as audit_record};
+use crate::db::{Db, now_epoch_ms};
+use crate::error::{AppError, AppResult};
+use crate::services::grants::{self, GrantRole};
+use crate::services::{Actor, RequestMeta, file_snapshot, folder_snapshot};
+use crate::types::Id;
+
+/// How a node is shared (master plan §5.1). Stored string is the
+/// contract (`files.sharing_mode` / `folders.sharing_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharingMode {
+    /// Only the owner (and admins). No external sharing, no library
+    /// references.
+    Private,
+    /// Shared with specific users (and, Stage 2, libraries).
+    Selected,
+    /// Readable by everyone, including anonymous callers. Download
+    /// is not implied (unresolved decision #5).
+    Public,
+}
+
+impl SharingMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Selected => "selected",
+            Self::Public => "public",
+        }
+    }
+
+    pub fn from_db_value(value: &str) -> AppResult<Self> {
+        match value {
+            "private" => Ok(Self::Private),
+            "selected" => Ok(Self::Selected),
+            "public" => Ok(Self::Public),
+            _ => Err(AppError::validation_failed("sharing.invalid_mode")),
+        }
+    }
+
+    pub fn all() -> [SharingMode; 3] {
+        [Self::Private, Self::Selected, Self::Public]
+    }
+}
+
+/// An independently grantable capability (master plan §5.4). The
+/// catalog is extensible: adding a capability means adding a variant
+/// here, a string in the `permission_rules` CHECK, and an explicit
+/// default in [`evaluate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    Read,
+    Download,
+    Comment,
+    Broadcast,
+    Debate,
+    Share,
+    Print,
+}
+
+impl Capability {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Download => "download",
+            Self::Comment => "comment",
+            Self::Broadcast => "broadcast",
+            Self::Debate => "debate",
+            Self::Share => "share",
+            Self::Print => "print",
+        }
+    }
+
+    pub fn from_db_value(value: &str) -> AppResult<Self> {
+        match value {
+            "read" => Ok(Self::Read),
+            "download" => Ok(Self::Download),
+            "comment" => Ok(Self::Comment),
+            "broadcast" => Ok(Self::Broadcast),
+            "debate" => Ok(Self::Debate),
+            "share" => Ok(Self::Share),
+            "print" => Ok(Self::Print),
+            _ => Err(AppError::validation_failed("sharing.invalid_capability")),
+        }
+    }
+
+    pub fn all() -> [Capability; 7] {
+        [
+            Self::Read,
+            Self::Download,
+            Self::Comment,
+            Self::Broadcast,
+            Self::Debate,
+            Self::Share,
+            Self::Print,
+        ]
+    }
+}
+
+/// Who a permission rule applies to. Library subjects are defined
+/// now and enforced from Stage 2 (libraries do not exist yet, so no
+/// library rule can match a caller today).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    User,
+    Library,
+    Public,
+}
+
+impl SubjectKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Library => "library",
+            Self::Public => "public",
+        }
+    }
+
+    pub fn from_db_value(value: &str) -> AppResult<Self> {
+        match value {
+            "user" => Ok(Self::User),
+            "library" => Ok(Self::Library),
+            "public" => Ok(Self::Public),
+            _ => Err(AppError::validation_failed("sharing.invalid_subject")),
+        }
+    }
+}
+
+/// Rule effect. No Rule is the absence of a row, never a stored
+/// value, and is not the same as Deny.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    Allow,
+    Deny,
+}
+
+impl Effect {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+
+    pub fn from_db_value(value: &str) -> AppResult<Self> {
+        match value {
+            "allow" => Ok(Self::Allow),
+            "deny" => Ok(Self::Deny),
+            _ => Err(AppError::validation_failed("sharing.invalid_effect")),
+        }
+    }
+}
+
+/// One stored permission rule, as returned by the API.
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionRule {
+    pub id: String,
+    /// `"file"` or `"folder"`.
+    pub node_kind: String,
+    pub node_id: String,
+    pub subject_kind: SubjectKind,
+    /// User id / library id; empty for the public subject.
+    pub subject_id: String,
+    pub capability: Capability,
+    pub effect: Effect,
+    pub created_by: String,
+    pub created_at: i64,
+}
+
+/// The facts [`evaluate`] decides from. Loaded by [`can`]; built by
+/// hand in unit tests.
+#[derive(Debug, Clone)]
+pub struct AccessFacts {
+    pub mode: SharingMode,
+    pub is_blocked: bool,
+    pub is_deleted: bool,
+    /// The caller owns the node. Always false for anonymous callers.
+    pub is_owner: bool,
+    pub is_admin: bool,
+    /// The caller is authenticated (false = anonymous).
+    pub is_authenticated: bool,
+    /// Recipient-grant role on the node, if any (direct or inherited).
+    pub grant_role: Option<GrantRole>,
+    /// Explicit rules applicable to this caller: their user rules,
+    /// rules for libraries they belong to (Stage 2), and — in Public
+    /// mode — public-subject rules. Each entry is
+    /// (capability, effect); subject filtering happens at load time.
+    pub rules: Vec<(Capability, Effect)>,
+}
+
+/// Pure permission decision (master plan §5.3 + §5.5).
+///
+/// Order: trashed → blocked (admins excepted) → owner/admin →
+/// private → allow sources → deny. Allow sources: public-mode read,
+/// grant-role read/download, and explicit allow rules. Aggregation
+/// is Allow-Overrides-Deny, so deny rules never cancel an allow from
+/// another source; with no allow source the result is deny (the
+/// explicit default for every capability, including the ones whose
+/// features land later).
+pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
+    if facts.is_deleted {
+        return false;
+    }
+    if facts.is_blocked && !facts.is_admin {
+        return false;
+    }
+    if facts.is_owner || facts.is_admin {
+        return true;
+    }
+    if facts.mode == SharingMode::Private {
+        return false;
+    }
+    // Public mode: read for everyone, anonymous included. Download
+    // and every other capability need another allow source
+    // (unresolved decision #5: public download is not implied).
+    if facts.mode == SharingMode::Public && capability == Capability::Read {
+        return true;
+    }
+    // Recipient grants allow read and download (both roles, FL-21).
+    if facts.grant_role.is_some()
+        && matches!(capability, Capability::Read | Capability::Download)
+    {
+        return true;
+    }
+    // Explicit rules: any applicable Allow wins over every Deny.
+    facts
+        .rules
+        .iter()
+        .any(|(cap, effect)| *cap == capability && *effect == Effect::Allow)
+}
+
+/// Node row facts needed for evaluation.
+struct NodeFacts {
+    owner_id: String,
+    mode: SharingMode,
+    is_blocked: bool,
+    is_deleted: bool,
+}
+
+async fn load_node_facts(db: &Db, node_kind: &str, node_id: &str) -> AppResult<Option<NodeFacts>> {
+    let row: Option<(String, String, i64, i64)> = match node_kind {
+        "file" => {
+            sqlx::query_as(
+                "SELECT owner_id, sharing_mode, is_blocked, is_deleted FROM files WHERE id = ?",
+            )
+            .bind(node_id)
+            .fetch_optional(db.pool())
+            .await?
+        }
+        "folder" => {
+            sqlx::query_as(
+                "SELECT owner_id, sharing_mode, is_blocked, is_deleted FROM folders WHERE id = ?",
+            )
+            .bind(node_id)
+            .fetch_optional(db.pool())
+            .await?
+        }
+        _ => return Err(AppError::validation_failed("share.invalid_node_kind")),
+    };
+    match row {
+        Some((owner_id, mode, is_blocked, is_deleted)) => Ok(Some(NodeFacts {
+            owner_id,
+            mode: SharingMode::from_db_value(&mode)?,
+            is_blocked: is_blocked != 0,
+            is_deleted: is_deleted != 0,
+        })),
+        None => Ok(None),
+    }
+}
+
+/// Whether `actor` (or an anonymous caller when `None`) may exercise
+/// `capability` on one node. This is the single authorization entry
+/// point for content access; see the module docs for the model.
+///
+/// A missing node is `Ok(false)`, never an existence oracle: callers
+/// map `false` to their existing `NotFound`/`Forbidden` contract.
+pub async fn can(
+    db: &Db,
+    actor: Option<&Actor>,
+    node_kind: &str,
+    node_id: &str,
+    capability: Capability,
+) -> AppResult<bool> {
+    let Some(node) = load_node_facts(db, node_kind, node_id).await? else {
+        return Ok(false);
+    };
+    let (is_owner, is_admin, grant_role) = match actor {
+        Some(actor) => {
+            let grant_role = if actor.is_admin || node.owner_id == actor.user_id {
+                None
+            } else {
+                match node_kind {
+                    "file" => grants::grant_role_for_file(db, &actor.user_id, node_id).await?,
+                    _ => grants::grant_role_for_folder(db, &actor.user_id, node_id).await?,
+                }
+            };
+            (
+                node.owner_id == actor.user_id,
+                actor.is_admin,
+                grant_role,
+            )
+        }
+        None => (false, false, None),
+    };
+    // Applicable explicit rules: the caller's user rules always;
+    // public-subject rules only in Public mode. Library-subject rules
+    // join here in Stage 2, evaluated against live membership.
+    let mut rules: Vec<(Capability, Effect)> = Vec::new();
+    if node.mode != SharingMode::Private && !is_owner && !is_admin {
+        let rows: Vec<(String, String)> = match actor {
+            Some(actor) => {
+                sqlx::query_as(
+                    "SELECT capability, effect FROM permission_rules \
+                     WHERE node_kind = ? AND node_id = ? AND ( \
+                       (subject_kind = 'user' AND subject_id = ?) \
+                       OR (subject_kind = 'public' AND ? = 'public'))",
+                )
+                .bind(node_kind)
+                .bind(node_id)
+                .bind(&actor.user_id)
+                .bind(node.mode.as_str())
+                .fetch_all(db.pool())
+                .await?
+            }
+            None => {
+                sqlx::query_as(
+                    "SELECT capability, effect FROM permission_rules \
+                     WHERE node_kind = ? AND node_id = ? \
+                       AND subject_kind = 'public' AND ? = 'public'",
+                )
+                .bind(node_kind)
+                .bind(node_id)
+                .bind(node.mode.as_str())
+                .fetch_all(db.pool())
+                .await?
+            }
+        };
+        for (capability, effect) in rows {
+            rules.push((
+                Capability::from_db_value(&capability)?,
+                Effect::from_db_value(&effect)?,
+            ));
+        }
+    }
+    Ok(evaluate(
+        &AccessFacts {
+            mode: node.mode,
+            is_blocked: node.is_blocked,
+            is_deleted: node.is_deleted,
+            is_owner,
+            is_admin,
+            is_authenticated: actor.is_some(),
+            grant_role,
+            rules,
+        },
+        capability,
+    ))
+}
+
+/// Resolve a node id to (kind, owner), files first — the same
+/// resolution order as the grants service. `Ok(None)` when neither a
+/// file nor a folder has the id.
+async fn resolve_node(db: &Db, node_id: &str) -> AppResult<Option<(&'static str, NodeFacts)>> {
+    if let Some(node) = load_node_facts(db, "file", node_id).await? {
+        return Ok(Some(("file", node)));
+    }
+    if let Some(node) = load_node_facts(db, "folder", node_id).await? {
+        return Ok(Some(("folder", node)));
+    }
+    Ok(None)
+}
+
+fn require_owner_or_admin(actor: &Actor, node: &NodeFacts) -> AppResult<()> {
+    if actor.is_admin || node.owner_id == actor.user_id {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+async fn sharing_event(
+    db: &Db,
+    actor: &Actor,
+    meta: &RequestMeta,
+    action: &str,
+    node_kind: &str,
+    node_id: &str,
+    details: serde_json::Value,
+) -> AppResult<ActivityEvent> {
+    let (file_name, file_path) = match node_kind {
+        "file" => file_snapshot(db, node_id).await?,
+        _ => folder_snapshot(db, node_id).await?,
+    };
+    Ok(ActivityEvent {
+        actor_id: Some(actor.user_id.clone()),
+        actor_kind: ActorKind::User,
+        actor_label: None,
+        actor_ip: meta.actor_ip.clone(),
+        user_agent: meta.user_agent.clone(),
+        action: action.to_string(),
+        target_type: Some(node_kind.to_string()),
+        target_id: Some(node_id.to_string()),
+        file_id: if node_kind == "file" {
+            Some(node_id.to_string())
+        } else {
+            None
+        },
+        outcome: Outcome::Success,
+        file_name_snapshot: file_name,
+        file_path_snapshot: file_path,
+        version_id: None,
+        details,
+        correlation_id: meta.correlation_id.clone(),
+    })
+}
+
+/// Set a node's sharing mode. Owner or admin only. Setting
+/// `private` makes existing grants/links inert (nothing is deleted);
+/// Stage 2 adds the library-reference guard on top of this.
+pub async fn set_sharing_mode(
+    db: &Db,
+    actor: &Actor,
+    meta: &RequestMeta,
+    node_id: &str,
+    mode: SharingMode,
+) -> AppResult<SharingMode> {
+    let (node_kind, node) = resolve_node(db, node_id).await?.ok_or(AppError::NotFound)?;
+    require_owner_or_admin(actor, &node)?;
+    let table = if node_kind == "file" { "files" } else { "folders" };
+    let mut tx = db.pool().begin().await?;
+    sqlx::query(&format!(
+        "UPDATE {table} SET sharing_mode = ?, updated_at = ? WHERE id = ?"
+    ))
+    .bind(mode.as_str())
+    .bind(now_epoch_ms())
+    .bind(node_id)
+    .execute(&mut *tx)
+    .await?;
+    let event = sharing_event(
+        db,
+        actor,
+        meta,
+        "share.visibility_changed",
+        node_kind,
+        node_id,
+        json!({ "from": node.mode.as_str(), "to": mode.as_str() }),
+    )
+    .await?;
+    audit_record(&mut tx, &event).await?;
+    tx.commit().await?;
+    Ok(mode)
+}
+
+/// Promote a private node to `selected` when a grant or link share
+/// is created on it, preserving the pre-Stage-1 sharing flow. A
+/// no-op for nodes already selected/public. Called by the grants and
+/// shares services inside their own transactions is not possible
+/// (separate pool), so this runs as its own statement immediately
+/// after creation; a crash between the two leaves a private node
+/// with an inert grant, never an over-shared one.
+pub async fn promote_private_to_selected(
+    db: &Db,
+    node_kind: &str,
+    node_id: &str,
+) -> AppResult<()> {
+    let table = match node_kind {
+        "file" => "files",
+        "folder" => "folders",
+        _ => return Err(AppError::validation_failed("share.invalid_node_kind")),
+    };
+    sqlx::query(&format!(
+        "UPDATE {table} SET sharing_mode = 'selected' \
+         WHERE id = ? AND sharing_mode = 'private'"
+    ))
+    .bind(node_id)
+    .execute(db.pool())
+    .await?;
+    Ok(())
+}
+
+/// Client-supplied rule body.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetRuleRequest {
+    /// `user` | `library` | `public`.
+    pub subject_kind: String,
+    /// User id / library id; omitted or empty for `public`.
+    #[serde(default)]
+    pub subject_id: String,
+    /// Capability string (see [`Capability`]).
+    pub capability: String,
+    /// `allow` | `deny`.
+    pub effect: String,
+}
+
+/// Create or replace one permission rule. Owner or admin only.
+pub async fn set_rule(
+    db: &Db,
+    actor: &Actor,
+    meta: &RequestMeta,
+    node_id: &str,
+    req: &SetRuleRequest,
+) -> AppResult<PermissionRule> {
+    let subject_kind = SubjectKind::from_db_value(&req.subject_kind)?;
+    let capability = Capability::from_db_value(&req.capability)?;
+    let effect = Effect::from_db_value(&req.effect)?;
+    let subject_id = match subject_kind {
+        SubjectKind::Public => String::new(),
+        _ if req.subject_id.trim().is_empty() => {
+            return Err(AppError::validation_failed("sharing.subject_required"));
+        }
+        _ => req.subject_id.clone(),
+    };
+    let (node_kind, node) = resolve_node(db, node_id).await?.ok_or(AppError::NotFound)?;
+    require_owner_or_admin(actor, &node)?;
+    let rule = PermissionRule {
+        id: Id::new().to_string(),
+        node_kind: node_kind.to_string(),
+        node_id: node_id.to_string(),
+        subject_kind,
+        subject_id,
+        capability,
+        effect,
+        created_by: actor.user_id.clone(),
+        created_at: now_epoch_ms(),
+    };
+    let mut tx = db.pool().begin().await?;
+    sqlx::query(
+        "INSERT INTO permission_rules \
+         (id, node_kind, node_id, subject_kind, subject_id, capability, effect, created_by, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(node_kind, node_id, subject_kind, subject_id, capability) \
+         DO UPDATE SET effect = excluded.effect, created_by = excluded.created_by",
+    )
+    .bind(&rule.id)
+    .bind(&rule.node_kind)
+    .bind(&rule.node_id)
+    .bind(subject_kind.as_str())
+    .bind(&rule.subject_id)
+    .bind(capability.as_str())
+    .bind(effect.as_str())
+    .bind(&rule.created_by)
+    .bind(rule.created_at)
+    .execute(&mut *tx)
+    .await?;
+    let event = sharing_event(
+        db,
+        actor,
+        meta,
+        "share.permission_granted",
+        node_kind,
+        node_id,
+        json!({
+            "subject_kind": subject_kind.as_str(),
+            "subject_id": rule.subject_id,
+            "capability": capability.as_str(),
+            "effect": effect.as_str(),
+        }),
+    )
+    .await?;
+    audit_record(&mut tx, &event).await?;
+    tx.commit().await?;
+    Ok(rule)
+}
+
+/// Remove one permission rule by id. Owner or admin only.
+pub async fn remove_rule(
+    db: &Db,
+    actor: &Actor,
+    meta: &RequestMeta,
+    rule_id: &str,
+) -> AppResult<()> {
+    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT node_kind, node_id, subject_kind, subject_id, capability \
+         FROM permission_rules WHERE id = ?",
+    )
+    .bind(rule_id)
+    .fetch_optional(db.pool())
+    .await?;
+    let (node_kind, node_id, subject_kind, subject_id, capability) =
+        row.ok_or(AppError::NotFound)?;
+    let node = load_node_facts(db, &node_kind, &node_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    require_owner_or_admin(actor, &node)?;
+    let mut tx = db.pool().begin().await?;
+    sqlx::query("DELETE FROM permission_rules WHERE id = ?")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await?;
+    let event = sharing_event(
+        db,
+        actor,
+        meta,
+        "share.permission_revoked",
+        &node_kind,
+        &node_id,
+        json!({
+            "subject_kind": subject_kind,
+            "subject_id": subject_id,
+            "capability": capability,
+        }),
+    )
+    .await?;
+    audit_record(&mut tx, &event).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// List a node's permission rules. Owner or admin only (rules reveal
+/// who a node is shared with).
+pub async fn list_rules(
+    db: &Db,
+    actor: &Actor,
+    node_id: &str,
+) -> AppResult<Vec<PermissionRule>> {
+    let (node_kind, node) = resolve_node(db, node_id).await?.ok_or(AppError::NotFound)?;
+    require_owner_or_admin(actor, &node)?;
+    let rows: Vec<(String, String, String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, subject_kind, subject_id, capability, effect, created_by, created_at \
+         FROM permission_rules WHERE node_kind = ? AND node_id = ? ORDER BY created_at ASC",
+    )
+    .bind(node_kind)
+    .bind(node_id)
+    .fetch_all(db.pool())
+    .await?;
+    rows.into_iter()
+        .map(|(id, subject_kind, subject_id, capability, effect, created_by, created_at)| {
+            Ok(PermissionRule {
+                id,
+                node_kind: node_kind.to_string(),
+                node_id: node_id.to_string(),
+                subject_kind: SubjectKind::from_db_value(&subject_kind)?,
+                subject_id,
+                capability: Capability::from_db_value(&capability)?,
+                effect: Effect::from_db_value(&effect)?,
+                created_by,
+                created_at,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::SqlitePool;
+
+    fn facts(mode: SharingMode) -> AccessFacts {
+        AccessFacts {
+            mode,
+            is_blocked: false,
+            is_deleted: false,
+            is_owner: false,
+            is_admin: false,
+            is_authenticated: true,
+            grant_role: None,
+            rules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn private_denies_everyone_except_owner_and_admin() {
+        let mut f = facts(SharingMode::Private);
+        f.grant_role = Some(GrantRole::Editor);
+        f.rules = vec![(Capability::Read, Effect::Allow)];
+        assert!(!evaluate(&f, Capability::Read));
+        f.is_owner = true;
+        assert!(evaluate(&f, Capability::Read));
+        f.is_owner = false;
+        f.is_admin = true;
+        assert!(evaluate(&f, Capability::Download));
+    }
+
+    #[test]
+    fn blocked_denies_owner_but_not_admin() {
+        let mut f = facts(SharingMode::Public);
+        f.is_blocked = true;
+        f.is_owner = true;
+        assert!(!evaluate(&f, Capability::Read));
+        f.is_admin = true;
+        assert!(evaluate(&f, Capability::Read));
+    }
+
+    #[test]
+    fn trashed_denies_everyone() {
+        let mut f = facts(SharingMode::Public);
+        f.is_deleted = true;
+        f.is_admin = true;
+        assert!(!evaluate(&f, Capability::Read));
+    }
+
+    #[test]
+    fn public_reads_for_anonymous_but_download_needs_an_allow() {
+        let mut f = facts(SharingMode::Public);
+        f.is_authenticated = false;
+        assert!(evaluate(&f, Capability::Read));
+        assert!(!evaluate(&f, Capability::Download));
+        // Explicit public allow rule grants download.
+        f.rules = vec![(Capability::Download, Effect::Allow)];
+        assert!(evaluate(&f, Capability::Download));
+    }
+
+    #[test]
+    fn selected_needs_grant_or_rule() {
+        let mut f = facts(SharingMode::Selected);
+        assert!(!evaluate(&f, Capability::Read));
+        f.grant_role = Some(GrantRole::Viewer);
+        assert!(evaluate(&f, Capability::Read));
+        assert!(evaluate(&f, Capability::Download));
+        // Grant roles do not imply the later-stage capabilities.
+        assert!(!evaluate(&f, Capability::Broadcast));
+        assert!(!evaluate(&f, Capability::Debate));
+    }
+
+    #[test]
+    fn allow_overrides_deny_across_sources() {
+        // Plan §5.5 example shape: denies everywhere, one allow wins.
+        let mut f = facts(SharingMode::Selected);
+        f.rules = vec![
+            (Capability::Download, Effect::Deny),
+            (Capability::Download, Effect::Deny),
+            (Capability::Download, Effect::Allow),
+        ];
+        assert!(evaluate(&f, Capability::Download));
+        // Deny alone (and No Rule) both end at deny.
+        f.rules = vec![(Capability::Download, Effect::Deny)];
+        assert!(!evaluate(&f, Capability::Download));
+        f.rules = Vec::new();
+        assert!(!evaluate(&f, Capability::Download));
+        // A grant allow also wins over a deny rule.
+        f.grant_role = Some(GrantRole::Viewer);
+        f.rules = vec![(Capability::Download, Effect::Deny)];
+        assert!(evaluate(&f, Capability::Download));
+    }
+
+    #[test]
+    fn capability_strings_round_trip() {
+        for cap in Capability::all() {
+            assert_eq!(Capability::from_db_value(cap.as_str()).expect("cap"), cap);
+        }
+        for mode in SharingMode::all() {
+            assert_eq!(SharingMode::from_db_value(mode.as_str()).expect("mode"), mode);
+        }
+        assert!(Capability::from_db_value("edit").is_err());
+        assert!(SharingMode::from_db_value("friends").is_err());
+    }
+
+    async fn test_db() -> Db {
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        sqlx::migrate!("../../migrations")
+            .run(&pool)
+            .await
+            .expect("migrations must apply");
+        Db::from_pool(pool)
+    }
+
+    async fn seed(db: &Db) {
+        for user in ["owner-1", "other-1"] {
+            sqlx::query(
+                "INSERT INTO users (id, email, password_hash, display_name, created_at, updated_at) \
+                 VALUES (?, ?, 'x', 'Test', 0, 0)",
+            )
+            .bind(user)
+            .bind(format!("{user}@example.invalid"))
+            .execute(db.pool())
+            .await
+            .expect("seed user");
+        }
+        sqlx::query(
+            "INSERT INTO folders (id, parent_id, owner_id, name, version, is_deleted, created_at, updated_at) \
+             VALUES ('root-1', NULL, 'owner-1', 'Drive', 1, 0, 0, 0)",
+        )
+        .execute(db.pool())
+        .await
+        .expect("seed folder");
+        sqlx::query(
+            "INSERT INTO files (id, folder_id, owner_id, name, category, is_deleted, created_at, updated_at) \
+             VALUES ('file-1', 'root-1', 'owner-1', 'notes.txt', 'other', 0, 0, 0)",
+        )
+        .execute(db.pool())
+        .await
+        .expect("seed file");
+    }
+
+    #[tokio::test]
+    async fn db_backed_can_follows_mode_grant_and_rules() {
+        let db = test_db().await;
+        seed(&db).await;
+        let owner = Actor::new("owner-1", false);
+        let other = Actor::new("other-1", false);
+        let meta = RequestMeta::default();
+
+        // Default private: owner yes, other no, anonymous no.
+        assert!(can(&db, Some(&owner), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+        assert!(!can(&db, None, "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+
+        // Public: anonymous read yes, download no until a rule allows.
+        set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Public)
+            .await
+            .expect("set public");
+        assert!(can(&db, None, "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+        assert!(!can(&db, None, "file", "file-1", Capability::Download)
+            .await
+            .expect("can"));
+        set_rule(
+            &db,
+            &owner,
+            &meta,
+            "file-1",
+            &SetRuleRequest {
+                subject_kind: "public".to_string(),
+                subject_id: String::new(),
+                capability: "download".to_string(),
+                effect: "allow".to_string(),
+            },
+        )
+        .await
+        .expect("public download rule");
+        assert!(can(&db, None, "file", "file-1", Capability::Download)
+            .await
+            .expect("can"));
+
+        // Selected + direct user rule; removal revokes immediately.
+        set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Selected)
+            .await
+            .expect("set selected");
+        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+        let rule = set_rule(
+            &db,
+            &owner,
+            &meta,
+            "file-1",
+            &SetRuleRequest {
+                subject_kind: "user".to_string(),
+                subject_id: "other-1".to_string(),
+                capability: "read".to_string(),
+                effect: "allow".to_string(),
+            },
+        )
+        .await
+        .expect("user read rule");
+        assert!(can(&db, Some(&other), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Download)
+            .await
+            .expect("can"));
+        remove_rule(&db, &owner, &meta, &rule.id)
+            .await
+            .expect("remove rule");
+        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+
+        // Non-owner cannot change mode or rules.
+        assert!(set_sharing_mode(&db, &other, &meta, "file-1", SharingMode::Public)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn grant_promotion_and_private_inertness() {
+        let db = test_db().await;
+        seed(&db).await;
+        let owner = Actor::new("owner-1", false);
+        let other = Actor::new("other-1", false);
+        let meta = RequestMeta::default();
+        sqlx::query(
+            "INSERT INTO grants (id, node_kind, node_id, grantee_user_id, role, granted_by, created_at) \
+             VALUES ('grant-1', 'file', 'file-1', 'other-1', 'viewer', 'owner-1', 0)",
+        )
+        .execute(db.pool())
+        .await
+        .expect("seed grant");
+        // Private mode: the grant is inert.
+        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+        // Promotion (what grant creation does) activates it.
+        promote_private_to_selected(&db, "file", "file-1")
+            .await
+            .expect("promote");
+        assert!(can(&db, Some(&other), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+        assert!(can(&db, Some(&other), "file", "file-1", Capability::Download)
+            .await
+            .expect("can"));
+        // Back to private: inert again, grant row untouched.
+        set_sharing_mode(&db, &owner, &meta, "file-1", SharingMode::Private)
+            .await
+            .expect("set private");
+        assert!(!can(&db, Some(&other), "file", "file-1", Capability::Read)
+            .await
+            .expect("can"));
+    }
+}
