@@ -51,7 +51,7 @@ use crate::components::social::{
     library_visibility_label, membership_policy_label,
 };
 use crate::format::{format_datetime_ms, format_relative_now_ms, format_size};
-use crate::i18n::{tr, tr_params};
+use crate::i18n::{tr, tr_now, tr_params};
 use crate::pages::feed::{PostComposer, WallList};
 
 /// Bounds for the add-content picker scan, mirroring the post
@@ -257,7 +257,7 @@ pub fn LibrariesPage() -> impl IntoView {
             spawn_local(async move {
                 match create_library(&name, &description, &visibility, &policy).await {
                     Ok(_) => {
-                        notice.set(Some(tr("libraries.created")));
+                        notice.set(Some(tr_now("libraries.created")));
                         load.run(());
                     }
                     Err(err) => error.set(Some(err)),
@@ -281,7 +281,7 @@ pub fn LibrariesPage() -> impl IntoView {
                 match run_library_action(&id, action).await {
                     Ok(()) => {
                         if matches!(action, LibraryAction::Request) {
-                            notice.set(Some(tr("libraries.request_sent")));
+                            notice.set(Some(tr_now("libraries.request_sent")));
                         }
                         load.run(());
                         load_inbox.run(());
@@ -1028,7 +1028,7 @@ pub fn LibraryPage() -> impl IntoView {
                 match run_library_action(&id, action).await {
                     Ok(()) => {
                         if matches!(action, LibraryAction::Request) {
-                            notice.set(Some(tr("libraries.request_sent")));
+                            notice.set(Some(tr_now("libraries.request_sent")));
                         }
                         reload_key.update(|key| *key += 1);
                     }
@@ -1491,7 +1491,7 @@ fn ContentBrowser(
         spawn_local(async move {
             match remove_library_content(&library_id, &reference_id).await {
                 Ok(()) => {
-                    notice.set(Some(tr("libraries.content_removed")));
+                    notice.set(Some(tr_now("libraries.content_removed")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -1757,7 +1757,7 @@ fn AddContentPicker(
             match add_library_content(&library_id, node_kind, &file.id, section_id.as_deref()).await
             {
                 Ok(_) => {
-                    notice.set(Some(tr("libraries.content_added")));
+                    notice.set(Some(tr_now("libraries.content_added")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -2225,7 +2225,7 @@ fn SectionsManager(
                 Ok(_) => {
                     new_name.set(String::new());
                     new_description.set(String::new());
-                    notice.set(Some(tr("libraries.section_created")));
+                    notice.set(Some(tr_now("libraries.section_created")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -2247,7 +2247,7 @@ fn SectionsManager(
             match update_library_section(&library_id, &section_id, &name, &description).await {
                 Ok(_) => {
                     editing.set(None);
-                    notice.set(Some(tr("libraries.section_saved")));
+                    notice.set(Some(tr_now("libraries.section_saved")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -2267,7 +2267,7 @@ fn SectionsManager(
             match delete_library_section(&library_id, &section_id).await {
                 Ok(()) => {
                     confirming_delete.set(None);
-                    notice.set(Some(tr("libraries.section_deleted")));
+                    notice.set(Some(tr_now("libraries.section_deleted")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -2567,7 +2567,7 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
             spawn_local(async move {
                 match decide_join_request(&library_id, &request_id, approve).await {
                     Ok(()) => {
-                        notice.set(Some(tr(if approve {
+                        notice.set(Some(tr_now(if approve {
                             "libraries.request_approved"
                         } else {
                             "libraries.request_rejected"
@@ -2590,7 +2590,7 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
         spawn_local(async move {
             match revoke_library_invitation(&library_id, &invitation_id).await {
                 Ok(()) => {
-                    notice.set(Some(tr("libraries.invitation_revoked")));
+                    notice.set(Some(tr_now("libraries.invitation_revoked")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -2612,7 +2612,7 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
                 Ok(user) => match invite_member(&library_id, &user.id).await {
                     Ok(_) => {
                         invite_email.set(String::new());
-                        notice.set(Some(tr("libraries.invite_sent")));
+                        notice.set(Some(tr_now("libraries.invite_sent")));
                         reload_key.update(|key| *key += 1);
                     }
                     Err(err) => error.set(Some(err)),
@@ -2809,7 +2809,7 @@ fn ResponsibilitiesManager(
         spawn_local(async move {
             match assign_responsible(&library_id, &user_id, section_id.as_deref()).await {
                 Ok(_) => {
-                    notice.set(Some(tr("libraries.responsible_assigned")));
+                    notice.set(Some(tr_now("libraries.responsible_assigned")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -2828,7 +2828,7 @@ fn ResponsibilitiesManager(
         spawn_local(async move {
             match remove_responsible(&library_id, &responsibility_id).await {
                 Ok(()) => {
-                    notice.set(Some(tr("libraries.responsible_removed")));
+                    notice.set(Some(tr_now("libraries.responsible_removed")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -3026,7 +3026,7 @@ fn MembersManager(library: LibraryItem, reload_key: RwSignal<u64>) -> impl IntoV
             match remove_library_member(&library_id, &user_id).await {
                 Ok(()) => {
                     confirming.set(None);
-                    notice.set(Some(tr("libraries.member_removed")));
+                    notice.set(Some(tr_now("libraries.member_removed")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -3170,7 +3170,7 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
         spawn_local(async move {
             match update_library(&library_id, &name, &description, &visibility, &policy).await {
                 Ok(_) => {
-                    notice.set(Some(tr("libraries.settings_saved")));
+                    notice.set(Some(tr_now("libraries.settings_saved")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -3198,7 +3198,7 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
         spawn_local(async move {
             match upload_library_cover(&library_id, &file).await {
                 Ok(_) => {
-                    notice.set(Some(tr("libraries.cover_saved")));
+                    notice.set(Some(tr_now("libraries.cover_saved")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -3217,7 +3217,7 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
         spawn_local(async move {
             match delete_library_cover(&library_id).await {
                 Ok(()) => {
-                    notice.set(Some(tr("libraries.cover_removed")));
+                    notice.set(Some(tr_now("libraries.cover_removed")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),
@@ -3238,7 +3238,7 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
             match transfer_ownership(&library_id, &target).await {
                 Ok(_) => {
                     confirming_transfer.set(false);
-                    notice.set(Some(tr("libraries.ownership_transferred")));
+                    notice.set(Some(tr_now("libraries.ownership_transferred")));
                     reload_key.update(|key| *key += 1);
                 }
                 Err(err) => error.set(Some(err)),

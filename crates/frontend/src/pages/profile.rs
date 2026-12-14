@@ -31,7 +31,7 @@ use crate::api::{
 use crate::components::icons::Icon;
 use crate::components::social::{ActorAvatar, FollowButton, PersonIdentity, ReportButton};
 use crate::format::{format_datetime_ms, format_relative_now_ms};
-use crate::i18n::{tr, tr_params};
+use crate::i18n::{tr, tr_now, tr_params};
 use crate::pages::feed::WallList;
 
 /// Shared error banner (localized, never raw server text).
@@ -357,7 +357,7 @@ fn BlockButton(
                         match result {
                             Ok(()) => {
                                 blocked.set(!was_blocked);
-                                notice.set(Some(tr(if was_blocked {
+                                notice.set(Some(tr_now(if was_blocked {
                                     "trust.unblocked"
                                 } else {
                                     "trust.blocked"
@@ -428,7 +428,7 @@ fn ProfileEditForm(
                         spawn_local(async move {
                             match update_my_profile(&bio_value, &website_value).await {
                                 Ok(_) => {
-                                    notice.set(Some(tr("profile.saved")));
+                                    notice.set(Some(tr_now("profile.saved")));
                                     open.set(false);
                                     reload.run(profile_id);
                                 }

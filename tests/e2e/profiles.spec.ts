@@ -35,7 +35,7 @@ test('profile navigation, personal wall, follow/unfollow, followers list', async
   await loginAsNewUser(page);
   await page.goto(`/users/${authorId}`);
   await expect(page.getByTestId('profile-header')).toBeVisible();
-  await expect(page.getByTestId('actor-avatar')).toBeVisible();
+  await expect(page.getByTestId('profile-header').getByTestId('actor-avatar')).toBeVisible();
   // The personal wall shows the author's post.
   await expect(page.getByTestId('profile-wall')).toContainText(body);
 
