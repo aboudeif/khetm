@@ -560,6 +560,16 @@ pub async fn create_grant(
         meta,
     );
     audit_record(&mut tx, &event).await?;
+    if !is_update {
+        super::feed::record(
+            &mut tx,
+            &super::feed::NewActivity::new(&actor.user_id, super::feed::ActivityType::FileShared)
+                .target(&node_kind, node_id)
+                .node(&node_kind, node_id)
+                .details(json!({ "sharing_mode": "selected", "via": "grant" })),
+        )
+        .await?;
+    }
     notify_share_granted(
         &mut tx,
         &req.grantee_user_id,

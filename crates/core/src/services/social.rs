@@ -281,6 +281,15 @@ pub async fn follow(
     .rows_affected();
     if inserted != 0 {
         audit_record(&mut tx, &event).await?;
+        let mut activity =
+            super::feed::NewActivity::new(&actor.user_id, super::feed::ActivityType::FollowCreated)
+                .target(target_kind, target_id);
+        activity = match target_kind {
+            "library" => activity.library(target_id),
+            "file" => activity.node("file", target_id),
+            _ => activity,
+        };
+        super::feed::record(&mut tx, &activity).await?;
     }
     tx.commit().await?;
     Ok(())

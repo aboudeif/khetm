@@ -29,6 +29,7 @@ pub mod compression;
 pub mod dashboard;
 pub mod extraction;
 pub mod favorites;
+pub mod feed;
 pub mod files;
 pub mod grants;
 pub mod job_handlers;

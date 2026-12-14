@@ -31,6 +31,7 @@ use crate::error::{AppError, AppResult};
 use crate::permissions::{self, Capability, SharingMode};
 use crate::types::Id;
 
+use super::feed::{ActivityType, NewActivity};
 use super::{Actor, RequestMeta};
 
 /// Maximum library/section name length, in characters.
@@ -436,6 +437,13 @@ pub async fn create_library(
         .execute(&mut *tx)
         .await?;
     audit_record(&mut tx, &event).await?;
+    super::feed::record(
+        &mut tx,
+        &NewActivity::new(&actor.user_id, ActivityType::LibraryCreated)
+            .target("library", &row.id)
+            .library(&row.id),
+    )
+    .await?;
     tx.commit().await?;
     let ctx = ViewerContext {
         is_member: true,
@@ -576,7 +584,7 @@ pub async fn join_library(
     }
     let event = library_event(actor, meta, "library.member_joined", &library, json!({}));
     let mut tx = db.pool().begin().await?;
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT OR IGNORE INTO library_members (library_id, user_id, joined_at) \
          VALUES (?, ?, ?)",
     )
@@ -584,8 +592,18 @@ pub async fn join_library(
     .bind(&actor.user_id)
     .bind(now_epoch_ms())
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
     audit_record(&mut tx, &event).await?;
+    if inserted != 0 {
+        super::feed::record(
+            &mut tx,
+            &NewActivity::new(&actor.user_id, ActivityType::LibraryJoined)
+                .target("library", &library.id)
+                .library(&library.id),
+        )
+        .await?;
+    }
     tx.commit().await?;
     let ctx = viewer_context(db, actor, library_id).await?;
     to_library_dto(db, actor, library, ctx).await
@@ -1196,6 +1214,15 @@ pub async fn add_content(
         return Err(AppError::Conflict);
     }
     audit_record(&mut tx, &event).await?;
+    super::feed::record(
+        &mut tx,
+        &NewActivity::new(&actor.user_id, ActivityType::LibraryContentAdded)
+            .target(&req.node_kind, &req.node_id)
+            .library(&library.id)
+            .node(&req.node_kind, &req.node_id)
+            .details(json!({ "section_id": req.section_id })),
+    )
+    .await?;
     tx.commit().await?;
     Ok(reference)
 }

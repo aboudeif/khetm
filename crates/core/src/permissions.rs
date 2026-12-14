@@ -410,6 +410,279 @@ pub async fn can(
     ))
 }
 
+/// Batched Read evaluation for feed/search paths (Stage 3): which
+/// of `nodes` (`(kind, id)` pairs) may `actor` read? Semantically
+/// identical to calling [`can`] with [`Capability::Read`] per node
+/// — same [`evaluate`] decision — but facts are loaded with a
+/// bounded number of queries (node rows, ancestor expansion by
+/// level, grants, rules, library references) instead of per-node
+/// round trips. Missing nodes are simply absent from the result.
+pub async fn readable_nodes(
+    db: &Db,
+    actor: &Actor,
+    nodes: &[(String, String)],
+) -> AppResult<std::collections::HashSet<(String, String)>> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for node in nodes {
+        if seen.insert(node.clone()) {
+            wanted.push(node.clone());
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let file_ids: Vec<&str> = wanted
+        .iter()
+        .filter(|(kind, _)| kind == "file")
+        .map(|(_, id)| id.as_str())
+        .collect();
+    let folder_ids: Vec<&str> = wanted
+        .iter()
+        .filter(|(kind, _)| kind == "folder")
+        .map(|(_, id)| id.as_str())
+        .collect();
+
+    // Node facts + each file's parent folder (ancestor seed).
+    let mut facts: HashMap<(String, String), NodeFacts> = HashMap::new();
+    let mut ancestors: HashMap<(String, String), HashSet<String>> = HashMap::new();
+    if !file_ids.is_empty() {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT id, owner_id, sharing_mode, is_blocked, is_deleted, folder_id \
+             FROM files WHERE id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &file_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, String, String, i64, i64, String)> =
+            query.build_query_as().fetch_all(db.pool()).await?;
+        for (id, owner_id, mode, is_blocked, is_deleted, folder_id) in rows {
+            ancestors
+                .entry(("file".to_string(), id.clone()))
+                .or_default()
+                .insert(folder_id);
+            facts.insert(
+                ("file".to_string(), id),
+                NodeFacts {
+                    owner_id,
+                    mode: SharingMode::from_db_value(&mode)?,
+                    is_blocked: is_blocked != 0,
+                    is_deleted: is_deleted != 0,
+                },
+            );
+        }
+    }
+    if !folder_ids.is_empty() {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT id, owner_id, sharing_mode, is_blocked, is_deleted \
+             FROM folders WHERE id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &folder_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, String, String, i64, i64)> =
+            query.build_query_as().fetch_all(db.pool()).await?;
+        for (id, owner_id, mode, is_blocked, is_deleted) in rows {
+            ancestors
+                .entry(("folder".to_string(), id.clone()))
+                .or_default()
+                .insert(id.clone());
+            facts.insert(
+                ("folder".to_string(), id),
+                NodeFacts {
+                    owner_id,
+                    mode: SharingMode::from_db_value(&mode)?,
+                    is_blocked: is_blocked != 0,
+                    is_deleted: is_deleted != 0,
+                },
+            );
+        }
+    }
+
+    // Expand ancestor folder sets level by level (grant and library
+    // reference inheritance both walk up the folder tree). Bounded
+    // by FILE_PATH_MAX_DEPTH like the snapshot walkers.
+    let mut parent_of: HashMap<String, Option<String>> = HashMap::new();
+    for _ in 0..crate::config::FILE_PATH_MAX_DEPTH {
+        let frontier: Vec<String> = ancestors
+            .values()
+            .flat_map(|set| set.iter())
+            .filter(|id| !parent_of.contains_key(*id))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if frontier.is_empty() {
+            break;
+        }
+        let mut query = sqlx::QueryBuilder::new("SELECT id, parent_id FROM folders WHERE id IN (");
+        let mut separated = query.separated(", ");
+        for id in &frontier {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, Option<String>)> =
+            query.build_query_as().fetch_all(db.pool()).await?;
+        for id in &frontier {
+            parent_of.entry(id.clone()).or_insert(None);
+        }
+        for (id, parent_id) in rows {
+            parent_of.insert(id, parent_id);
+        }
+        let mut grew = false;
+        for set in ancestors.values_mut() {
+            let parents: Vec<String> = set
+                .iter()
+                .filter_map(|id| parent_of.get(id).cloned().flatten())
+                .collect();
+            for parent in parents {
+                grew |= set.insert(parent);
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    // Every id that could carry a grant or a library reference for
+    // these nodes: the nodes themselves plus ancestor folders.
+    let mut grant_targets: HashSet<String> = HashSet::new();
+    for node in &wanted {
+        grant_targets.insert(node.1.clone());
+        if let Some(set) = ancestors.get(node) {
+            grant_targets.extend(set.iter().cloned());
+        }
+    }
+    let grant_targets: Vec<String> = grant_targets.into_iter().collect();
+
+    let mut granted: HashSet<(String, String)> = HashSet::new();
+    let mut library_refs: HashSet<(String, String)> = HashSet::new();
+    if !grant_targets.is_empty() && !actor.is_admin {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT node_kind, node_id FROM grants \
+             WHERE grantee_user_id = ",
+        );
+        query.push_bind(&actor.user_id);
+        query.push(" AND node_id IN (");
+        let mut separated = query.separated(", ");
+        for id in &grant_targets {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, String)> = query.build_query_as().fetch_all(db.pool()).await?;
+        granted.extend(rows);
+
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT r.node_kind, r.node_id FROM library_content_references r \
+             JOIN library_members m ON m.library_id = r.library_id \
+             WHERE m.user_id = ",
+        );
+        query.push_bind(&actor.user_id);
+        query.push(" AND r.node_id IN (");
+        let mut separated = query.separated(", ");
+        for id in &grant_targets {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, String)> = query.build_query_as().fetch_all(db.pool()).await?;
+        library_refs.extend(rows);
+    }
+
+    // Explicit rules on the requested nodes, subject-filtered in
+    // Rust (user / my libraries / public-in-public-mode).
+    let mut rules: HashMap<(String, String), Vec<(Capability, Effect)>> = HashMap::new();
+    if !actor.is_admin {
+        let my_libraries: HashSet<String> =
+            sqlx::query_scalar("SELECT library_id FROM library_members WHERE user_id = ?")
+                .bind(&actor.user_id)
+                .fetch_all(db.pool())
+                .await?
+                .into_iter()
+                .collect();
+        let node_ids: Vec<&str> = wanted.iter().map(|(_, id)| id.as_str()).collect();
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT node_kind, node_id, subject_kind, subject_id, capability, effect \
+             FROM permission_rules WHERE node_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &node_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, String, String, String, String, String)> =
+            query.build_query_as().fetch_all(db.pool()).await?;
+        for (node_kind, node_id, subject_kind, subject_id, capability, effect) in rows {
+            let key = (node_kind, node_id);
+            let Some(node) = facts.get(&key) else {
+                continue;
+            };
+            if node.mode == SharingMode::Private {
+                continue;
+            }
+            let applies = match subject_kind.as_str() {
+                "user" => subject_id == actor.user_id,
+                "library" => my_libraries.contains(&subject_id),
+                "public" => node.mode == SharingMode::Public,
+                _ => false,
+            };
+            if applies {
+                rules.entry(key).or_default().push((
+                    Capability::from_db_value(&capability)?,
+                    Effect::from_db_value(&effect)?,
+                ));
+            }
+        }
+    }
+
+    let mut readable = HashSet::new();
+    for node in &wanted {
+        let Some(node_facts) = facts.get(node) else {
+            continue;
+        };
+        let is_owner = node_facts.owner_id == actor.user_id;
+        let ancestor_set = ancestors.get(node);
+        let has_grant = granted.contains(node)
+            || ancestor_set.is_some_and(|set| {
+                set.iter()
+                    .any(|id| granted.contains(&("folder".to_string(), id.clone())))
+            });
+        let library_read = node_facts.mode != SharingMode::Private
+            && (library_refs.contains(node)
+                || ancestor_set.is_some_and(|set| {
+                    set.iter()
+                        .any(|id| library_refs.contains(&("folder".to_string(), id.clone())))
+                }));
+        let decision = evaluate(
+            &AccessFacts {
+                mode: node_facts.mode,
+                is_blocked: node_facts.is_blocked,
+                is_deleted: node_facts.is_deleted,
+                is_owner,
+                is_admin: actor.is_admin,
+                is_authenticated: true,
+                grant_role: if has_grant && !is_owner && !actor.is_admin {
+                    Some(GrantRole::Viewer)
+                } else {
+                    None
+                },
+                rules: rules.get(node).cloned().unwrap_or_default(),
+                library_read: library_read && !is_owner && !actor.is_admin,
+            },
+            Capability::Read,
+        );
+        if decision {
+            readable.insert(node.clone());
+        }
+    }
+    Ok(readable)
+}
+
 /// Whether `user_id` belongs to a library referencing this node or
 /// an ancestor folder of it (plan §5.2). Evaluated live on every
 /// check: joining grants, leaving/removal/unreferencing revokes, on
@@ -587,6 +860,22 @@ pub async fn set_sharing_mode(
         }
     }
     audit_record(&mut tx, &event).await?;
+    // Stage 3: publishing/sharing a node is a social activity.
+    // Going Private records nothing — and feed reads re-evaluate
+    // visibility live, so earlier activities hide themselves.
+    if mode != SharingMode::Private && node.mode != mode {
+        crate::services::feed::record(
+            &mut tx,
+            &crate::services::feed::NewActivity::new(
+                &actor.user_id,
+                crate::services::feed::ActivityType::FileShared,
+            )
+            .target(node_kind, node_id)
+            .node(node_kind, node_id)
+            .details(json!({ "sharing_mode": mode.as_str() })),
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(mode)
 }
