@@ -6,7 +6,7 @@
 //! authorization exactly like feeds: public content is
 //! discoverable, Selected only with Read, private never,
 //! members-only libraries hidden from non-members. Live sessions
-//! joined the search arms in Stage 4; debates and contributions
+//! and debates joined the search arms in Stage 4; contributions
 //! follow in the same stage.
 //!
 //! Ranking is a documented heuristic, not a relevance engine:
@@ -32,8 +32,8 @@ use crate::permissions;
 
 use super::Actor;
 use super::feed::{
-    LibrarySummary, LiveSummary, NodeSummary, load_library_summaries, load_live_summaries,
-    load_node_summaries,
+    DebateSummary, LibrarySummary, LiveSummary, NodeSummary, load_debate_summaries,
+    load_library_summaries, load_live_summaries, load_node_summaries,
 };
 
 /// Entity-type filter for unified search (§9).
@@ -75,7 +75,8 @@ impl UnifiedType {
             Self::People => kind == "user",
             Self::Posts => kind == "post",
             Self::Live => kind == "live_session",
-            Self::Debates | Self::Contributions => false,
+            Self::Debates => kind == "debate",
+            Self::Contributions => false,
         }
     }
 }
@@ -177,6 +178,9 @@ pub async fn unified_search(
     }
     if ty.includes("live_session") {
         hits.extend(search_live_arm(db, actor, &terms).await?);
+    }
+    if ty.includes("debate") {
+        hits.extend(search_debates_arm(db, actor, &terms).await?);
     }
 
     hits.sort_by(|a, b| {
@@ -588,6 +592,82 @@ async fn search_live_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResult<
     Ok(hits)
 }
 
+async fn search_debates_arm(
+    db: &Db,
+    actor: &Actor,
+    terms: &[String],
+) -> AppResult<Vec<UnifiedHit>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        creator_id: String,
+        creator_name: String,
+        title: String,
+        node_kind: String,
+        node_id: String,
+        status: String,
+        created_at: i64,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for term in terms {
+        let found: Vec<Row> = sqlx::query_as(
+            "SELECT d.id, d.creator_id, u.display_name AS creator_name, d.title, \
+             d.node_kind, d.node_id, d.status, d.created_at \
+             FROM debates d JOIN users u ON u.id = d.creator_id \
+             WHERE d.deleted_at IS NULL \
+               AND (d.title LIKE ? OR d.description LIKE ?) \
+             ORDER BY d.created_at DESC LIMIT ?",
+        )
+        .bind(like_pattern(term))
+        .bind(like_pattern(term))
+        .bind(ARM_FETCH)
+        .fetch_all(db.pool())
+        .await?;
+        for row in found {
+            if seen.insert(row.id.clone()) {
+                rows.push(row);
+            }
+        }
+    }
+    let node_keys: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| row.node_kind != "library")
+        .map(|row| (row.node_kind.clone(), row.node_id.clone()))
+        .collect();
+    let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
+    let library_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.node_kind == "library")
+        .map(|row| row.node_id.clone())
+        .collect();
+    let visible_libraries = super::feed::visible_library_ids(db, actor, &library_ids).await?;
+
+    let mut hits = Vec::new();
+    for row in rows {
+        let viewable = actor.is_admin
+            || row.creator_id == actor.user_id
+            || match row.node_kind.as_str() {
+                "library" => visible_libraries.contains(&row.node_id),
+                kind => readable.contains(&(kind.to_string(), row.node_id.clone())),
+            };
+        if !viewable {
+            continue;
+        }
+        hits.push(UnifiedHit {
+            kind: "debate".to_string(),
+            score: title_score(&row.title, terms),
+            title: row.title,
+            subtitle: format!("{} · {}", row.status, row.creator_name),
+            created_at: row.created_at,
+            library: None,
+            node: None,
+            id: row.id,
+        });
+    }
+    Ok(hits)
+}
+
 // ---- Discovery recommendations ----
 
 #[derive(Debug, Clone, Serialize)]
@@ -606,6 +686,9 @@ pub struct Discovery {
     pub suggested_people: Vec<SuggestedPerson>,
     /// Currently-live sessions the caller may see (right rail).
     pub live_now: Vec<LiveSummary>,
+    /// Open debates the caller may see, most recently argued
+    /// first (right rail).
+    pub active_debates: Vec<DebateSummary>,
 }
 
 /// New-user discovery (§9.1): honest heuristics, documented in
@@ -733,11 +816,58 @@ pub async fn discovery(db: &Db, actor: &Actor, limit: i64) -> AppResult<Discover
         }
     }
 
+    // Active debates: open, most recent argument first,
+    // visibility-filtered with a bounded candidate scan.
+    let debate_candidates: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM debates \
+         WHERE status = 'open' AND deleted_at IS NULL \
+         ORDER BY COALESCE((SELECT MAX(a.created_at) FROM debate_arguments a \
+                             WHERE a.debate_id = debates.id \
+                               AND a.deleted_at IS NULL), created_at) DESC, \
+                  id DESC LIMIT 100",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    let mut active_debates: Vec<DebateSummary> = Vec::new();
+    if !debate_candidates.is_empty() {
+        let summaries = load_debate_summaries(db, &debate_candidates).await?;
+        let node_keys: Vec<(String, String)> = summaries
+            .values()
+            .filter(|d| d.node_kind != "library")
+            .map(|d| (d.node_kind.clone(), d.node_id.clone()))
+            .collect();
+        let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
+        let library_ids: Vec<String> = summaries
+            .values()
+            .filter(|d| d.node_kind == "library")
+            .map(|d| d.node_id.clone())
+            .collect();
+        let visible_libraries = super::feed::visible_library_ids(db, actor, &library_ids).await?;
+        for id in &debate_candidates {
+            if active_debates.len() >= limit as usize {
+                break;
+            }
+            let Some(summary) = summaries.get(id) else {
+                continue;
+            };
+            let viewable = actor.is_admin
+                || summary.creator_id == actor.user_id
+                || match summary.node_kind.as_str() {
+                    "library" => visible_libraries.contains(&summary.node_id),
+                    kind => readable.contains(&(kind.to_string(), summary.node_id.clone())),
+                };
+            if viewable {
+                active_debates.push(summary.clone());
+            }
+        }
+    }
+
     Ok(Discovery {
         recommended_libraries,
         trending_files,
         suggested_people,
         live_now,
+        active_debates,
     })
 }
 

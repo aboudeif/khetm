@@ -325,6 +325,24 @@ pub struct LiveSummary {
     pub join_url: Option<String>,
 }
 
+/// Debate card summary (Stage 4). Present only when the caller
+/// may see the debate (visibility follows its content).
+#[derive(Debug, Clone, Serialize)]
+pub struct DebateSummary {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    /// `open` | `closed`.
+    pub status: String,
+    pub creator_id: String,
+    pub creator_name: String,
+    pub node_kind: String,
+    pub node_id: String,
+    pub participant_count: i64,
+    pub argument_count: i64,
+    pub created_at: i64,
+}
+
 /// One feed card: the activity plus hydrated, visibility-checked
 /// summaries. Summaries are only present when the caller may see
 /// the underlying entity.
@@ -338,6 +356,7 @@ pub struct FeedItem {
     pub library: Option<LibrarySummary>,
     pub post: Option<PostSummary>,
     pub live: Option<LiveSummary>,
+    pub debate: Option<DebateSummary>,
     pub node: Option<NodeSummary>,
     pub target_user: Option<ActorSummary>,
     pub details: serde_json::Value,
@@ -566,6 +585,16 @@ struct LiveFacts {
     deleted_at: Option<i64>,
 }
 
+/// Debate facts needed for visibility, loaded in bulk.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct DebateFacts {
+    id: String,
+    creator_id: String,
+    node_kind: String,
+    node_id: String,
+    deleted_at: Option<i64>,
+}
+
 /// Which libraries in `ids` may the caller see? Public, member,
 /// owner, or admin (mirrors `libraries::can_view`).
 pub(crate) async fn visible_library_ids(
@@ -608,6 +637,7 @@ async fn filter_visible(
     let mut library_ids: Vec<String> = Vec::new();
     let mut post_ids: Vec<String> = Vec::new();
     let mut live_ids: Vec<String> = Vec::new();
+    let mut debate_ids: Vec<String> = Vec::new();
     for row in &batch {
         if let (Some(kind), Some(id)) = (&row.node_kind, &row.node_id) {
             node_keys.push((kind.clone(), id.clone()));
@@ -629,6 +659,11 @@ async fn filter_visible(
             && let Some(session_id) = &row.target_id
         {
             live_ids.push(session_id.clone());
+        }
+        if row.target_kind.as_deref() == Some("debate")
+            && let Some(debate_id) = &row.target_id
+        {
+            debate_ids.push(debate_id.clone());
         }
     }
 
@@ -681,6 +716,28 @@ async fn filter_visible(
         }
     }
 
+    // Debate facts: associated content adds its own anchors.
+    let mut debates: HashMap<String, DebateFacts> = HashMap::new();
+    if !debate_ids.is_empty() {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT id, creator_id, node_kind, node_id, deleted_at \
+             FROM debates WHERE id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &debate_ids {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<DebateFacts> = query.build_query_as().fetch_all(db.pool()).await?;
+        for debate in rows {
+            match debate.node_kind.as_str() {
+                "library" => library_ids.push(debate.node_id.clone()),
+                kind => node_keys.push((kind.to_string(), debate.node_id.clone())),
+            }
+            debates.insert(debate.id.clone(), debate);
+        }
+    }
+
     let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
     let visible_libraries = visible_library_ids(db, actor, &library_ids).await?;
 
@@ -712,25 +769,26 @@ async fn filter_visible(
             .library_id
             .as_ref()
             .is_some_and(|id| visible_libraries.contains(id));
-        let visible = match activity_type {
-            ActivityType::PostCreated => row
-                .target_id
-                .as_ref()
-                .and_then(|id| posts.get(id))
-                .is_some_and(&post_viewable),
-            ActivityType::LibraryCreated | ActivityType::LibraryJoined => library_visible,
-            ActivityType::LibraryContentAdded => library_visible && node_readable,
-            ActivityType::FileShared => node_readable,
-            ActivityType::FollowCreated => match row.target_kind.as_deref() {
-                Some("user") => true,
-                Some("library") => library_visible,
-                Some("file") => node_readable,
-                _ => false,
-            },
-            // Stage 4: session visibility follows its content
-            // (host/admin always), evaluated live like posts.
-            ActivityType::LiveStarted => {
-                row.target_id
+        let visible =
+            match activity_type {
+                ActivityType::PostCreated => row
+                    .target_id
+                    .as_ref()
+                    .and_then(|id| posts.get(id))
+                    .is_some_and(&post_viewable),
+                ActivityType::LibraryCreated | ActivityType::LibraryJoined => library_visible,
+                ActivityType::LibraryContentAdded => library_visible && node_readable,
+                ActivityType::FileShared => node_readable,
+                ActivityType::FollowCreated => match row.target_kind.as_deref() {
+                    Some("user") => true,
+                    Some("library") => library_visible,
+                    Some("file") => node_readable,
+                    _ => false,
+                },
+                // Stage 4: session visibility follows its content
+                // (host/admin always), evaluated live like posts.
+                ActivityType::LiveStarted => row
+                    .target_id
                     .as_ref()
                     .and_then(|id| live_sessions.get(id))
                     .is_some_and(|session| {
@@ -742,12 +800,25 @@ async fn filter_visible(
                                     kind => readable
                                         .contains(&(kind.to_string(), session.node_id.clone())),
                                 })
-                    })
-            }
-            // Debate/contribution producers land later in Stage 4;
-            // never surface rows until their visibility rules exist.
-            ActivityType::DebateStarted | ActivityType::ContributionCreated => false,
-        };
+                    }),
+                ActivityType::DebateStarted => row
+                    .target_id
+                    .as_ref()
+                    .and_then(|id| debates.get(id))
+                    .is_some_and(|debate| {
+                        debate.deleted_at.is_none()
+                            && (actor.is_admin
+                                || debate.creator_id == actor.user_id
+                                || match debate.node_kind.as_str() {
+                                    "library" => visible_libraries.contains(&debate.node_id),
+                                    kind => readable
+                                        .contains(&(kind.to_string(), debate.node_id.clone())),
+                                })
+                    }),
+                // Contribution producers land later in Stage 4; never
+                // surface rows until their visibility rules exist.
+                ActivityType::ContributionCreated => false,
+            };
         if visible {
             kept.push(row);
         }
@@ -795,6 +866,14 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
         .collect();
     let live = load_live_summaries(db, &live_ids).await?;
 
+    // Debates.
+    let debate_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.target_kind.as_deref() == Some("debate"))
+        .filter_map(|row| row.target_id.clone())
+        .collect();
+    let debates = load_debate_summaries(db, &debate_ids).await?;
+
     // Nodes.
     let node_keys: Vec<(String, String)> = rows
         .iter()
@@ -829,6 +908,11 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
                 .as_ref()
                 .filter(|_| row.target_kind.as_deref() == Some("live_session"))
                 .and_then(|id| live.get(id).cloned()),
+            debate: row
+                .target_id
+                .as_ref()
+                .filter(|_| row.target_kind.as_deref() == Some("debate"))
+                .and_then(|id| debates.get(id).cloned()),
             node: match (&row.node_kind, &row.node_id) {
                 (Some(kind), Some(id)) => nodes.get(&(kind.clone(), id.clone())).cloned(),
                 _ => None,
@@ -970,6 +1054,66 @@ pub(crate) async fn load_live_summaries(
                     scheduled_at: row.scheduled_at,
                     started_at: row.started_at,
                     join_url: row.join_url,
+                },
+            )
+        })
+        .collect())
+}
+
+pub(crate) async fn load_debate_summaries(
+    db: &Db,
+    ids: &[String],
+) -> AppResult<HashMap<String, DebateSummary>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        title: String,
+        description: String,
+        status: String,
+        creator_id: String,
+        creator_name: String,
+        node_kind: String,
+        node_id: String,
+        created_at: i64,
+        participant_count: i64,
+        argument_count: i64,
+    }
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT d.id, d.title, d.description, d.status, d.creator_id, \
+         u.display_name AS creator_name, d.node_kind, d.node_id, d.created_at, \
+         (SELECT COUNT(*) FROM debate_participants p \
+          WHERE p.debate_id = d.id) AS participant_count, \
+         (SELECT COUNT(*) FROM debate_arguments a \
+          WHERE a.debate_id = d.id AND a.deleted_at IS NULL) AS argument_count \
+         FROM debates d JOIN users u ON u.id = d.creator_id \
+         WHERE d.deleted_at IS NULL AND d.id IN (",
+    );
+    let mut separated = query.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+    let rows: Vec<Row> = query.build_query_as().fetch_all(db.pool()).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id.clone(),
+                DebateSummary {
+                    id: row.id,
+                    title: row.title,
+                    description: row.description,
+                    status: row.status,
+                    creator_id: row.creator_id,
+                    creator_name: row.creator_name,
+                    node_kind: row.node_kind,
+                    node_id: row.node_id,
+                    participant_count: row.participant_count,
+                    argument_count: row.argument_count,
+                    created_at: row.created_at,
                 },
             )
         })

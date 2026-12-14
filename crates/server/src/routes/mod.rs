@@ -13,6 +13,7 @@ pub mod classifications;
 pub mod comments;
 pub mod compression;
 pub mod csrf;
+pub mod debates;
 pub mod discovery;
 pub mod envelope;
 pub mod favorites;

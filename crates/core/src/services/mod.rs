@@ -27,6 +27,7 @@ pub mod classifications;
 pub mod comments;
 pub mod compression;
 pub mod dashboard;
+pub mod debates;
 pub mod discovery;
 pub mod extraction;
 pub mod favorites;
