@@ -221,7 +221,8 @@ a { color: inherit; }
 
 .brand-logo { display: block; width: 34px; height: 34px; flex: none; }
 
-.mobile-menu-btn { display: none; }
+/* Specificity must beat `.btn { display: inline-flex }` below. */
+.btn.mobile-menu-btn { display: none; }
 
 .sidebar-nav { margin-top: 16px; }
 
@@ -292,7 +293,7 @@ a { color: inherit; }
 .nav-links-secondary a:hover { color: var(--text); }
 .nav-links-secondary a[aria-current="page"],
 .nav-links-secondary a.active { color: var(--text); }
-.drawer-close-btn { display: none; margin-inline-start: auto; }
+.btn.drawer-close-btn { display: none; margin-inline-start: auto; }
 
 /* Mobile bottom navigation (primary destinations + More drawer).
    Hidden above the mobile breakpoint; the sidebar is the nav there. */
@@ -2217,8 +2218,8 @@ html[dir="rtl"] .selection-toolbar-floating { transform: translateX(50%); }
   .app-sidebar.mobile-open .storage-card { display: flex; }
   .app-sidebar.mobile-open .nav-section-heading { display: block; }
   .app-sidebar.mobile-open .nav-links a { width: 100%; justify-content: flex-start; padding: 0 14px; }
-  .mobile-menu-btn { display: inline-flex; }
-  .drawer-close-btn { display: inline-flex; }
+  .btn.mobile-menu-btn { display: inline-flex; }
+  .btn.drawer-close-btn { display: inline-flex; }
   .sidebar-backdrop {
     position: fixed;
     inset: 0;
