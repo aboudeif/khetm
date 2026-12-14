@@ -18,7 +18,7 @@ env:
 jobs:
   windows:
     name: windows-x64
-    runs-on: windows-latest
+    runs-on: windows-2022  # VS18 MSVC breaks libdeflate-sys (C atomics need C11); 2022 image is known-good
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
