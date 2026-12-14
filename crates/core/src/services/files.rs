@@ -455,7 +455,7 @@ pub struct FolderDto {
 #[derive(Debug, Clone)]
 pub enum ListItem {
     File(Box<FileDto>),
-    Folder(FolderDto),
+    Folder(Box<FolderDto>),
 }
 
 impl Serialize for ListItem {
@@ -869,7 +869,7 @@ pub async fn get_item(db: &Db, actor: &Actor, id: &str) -> AppResult<ListItem> {
             folder.capabilities = Capabilities::for_granted_folder(role);
         }
     }
-    Ok(ListItem::Folder(folder))
+    Ok(ListItem::Folder(Box::new(folder)))
 }
 
 /// The caller's root folder (the single `parent_id IS NULL` folder), or
@@ -2136,7 +2136,7 @@ pub async fn list_children(
             NodeSortKey::Name => SortKeyValue::Text(folder.name.clone()),
             NodeSortKey::Size => SortKeyValue::Num(agg_size),
         };
-        merged.push((ListItem::Folder(folder), key));
+        merged.push((ListItem::Folder(Box::new(folder)), key));
     }
     for file in files {
         let key = match sort {
@@ -2498,7 +2498,7 @@ pub async fn move_node(
         return Err(AppError::NotFound);
     }
     if folder.parent_id.as_deref() == Some(target_parent.as_str()) {
-        return Ok(ListItem::Folder(folder));
+        return Ok(ListItem::Folder(Box::new(folder)));
     }
     let moved = rename_or_move_folder(
         db,
@@ -2510,7 +2510,7 @@ pub async fn move_node(
         base_version,
     )
     .await?;
-    Ok(ListItem::Folder(moved))
+    Ok(ListItem::Folder(Box::new(moved)))
 }
 
 /// The breadcrumb path of a file or a folder (Phase 1 item 1.6,

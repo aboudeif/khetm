@@ -123,8 +123,7 @@ async fn update_handler(
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
-    let library =
-        update_library(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
+    let library = update_library(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
     Ok(Json(serde_json::to_value(library)?))
 }
 
@@ -205,8 +204,7 @@ async fn create_section_handler(
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
-    let section =
-        create_section(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
+    let section = create_section(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
     Ok(Json(serde_json::to_value(section)?))
 }
 
@@ -325,8 +323,7 @@ async fn add_content_handler(
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
-    let reference =
-        add_content(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
+    let reference = add_content(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
     Ok(Json(serde_json::to_value(reference)?))
 }
 

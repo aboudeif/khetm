@@ -389,9 +389,7 @@ pub async fn can(
         }
     }
     let library_read = match actor {
-        Some(actor)
-            if !is_owner && !is_admin && node.mode != SharingMode::Private =>
-        {
+        Some(actor) if !is_owner && !is_admin && node.mode != SharingMode::Private => {
             library_reference_read(db, &actor.user_id, node_kind, node_id).await?
         }
         _ => false,
@@ -552,9 +550,7 @@ pub async fn set_sharing_mode(
     if mode == SharingMode::Private
         && crate::services::libraries::node_is_referenced(db, node_kind, node_id).await?
     {
-        return Err(AppError::validation_failed(
-            "sharing.referenced_by_library",
-        ));
+        return Err(AppError::validation_failed("sharing.referenced_by_library"));
     }
     // Build the audit event before opening the write transaction:
     // its snapshot reads must not run against the pool while the

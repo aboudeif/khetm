@@ -298,7 +298,7 @@ pub async fn list_favorites(
         }
         for (mut folder, favorited_at) in folders {
             folder.is_favorite = true;
-            merged.push((favorited_at, ListItem::Folder(folder)));
+            merged.push((favorited_at, ListItem::Folder(Box::new(folder))));
         }
         match order {
             SortOrder::Desc => merged.sort_by_key(|a| std::cmp::Reverse(a.0)),

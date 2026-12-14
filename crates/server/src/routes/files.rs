@@ -227,9 +227,15 @@ pub(crate) async fn get_item_handler(
             // (FL-21: a grantee viewing a shared folder sees the
             // owner's children).
             let owner_id = folder.owner_id.clone();
-            enrich_folder_aggregates(&state.db, &owner_id, std::slice::from_mut(folder), false)
+            enrich_folder_aggregates(
+                &state.db,
+                &owner_id,
+                std::slice::from_mut(&mut **folder),
+                false,
+            )
+            .await?;
+            enrich_folder_favorites(&state.db, &user.id, std::slice::from_mut(&mut **folder))
                 .await?;
-            enrich_folder_favorites(&state.db, &user.id, std::slice::from_mut(folder)).await?;
         }
     }
     Ok(Json(serde_json::to_value(item)?))

@@ -165,7 +165,7 @@ pub struct AssignResponsibleRequest {
     pub section_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 struct LibraryRow {
     id: String,
     owner_id: String,
@@ -267,46 +267,14 @@ fn library_event(
 }
 
 async fn load_library(db: &Db, library_id: &str) -> AppResult<Option<LibraryRow>> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        String,
-        i64,
-        i64,
-    )> = sqlx::query_as(
+    let row: Option<LibraryRow> = sqlx::query_as(
         "SELECT id, owner_id, name, description, cover_blob_hash, visibility, \
          membership_policy, created_at, updated_at FROM libraries WHERE id = ?",
     )
     .bind(library_id)
     .fetch_optional(db.pool())
     .await?;
-    Ok(row.map(
-        |(
-            id,
-            owner_id,
-            name,
-            description,
-            cover_blob_hash,
-            visibility,
-            membership_policy,
-            created_at,
-            updated_at,
-        )| LibraryRow {
-            id,
-            owner_id,
-            name,
-            description,
-            cover_blob_hash,
-            visibility,
-            membership_policy,
-            created_at,
-            updated_at,
-        },
-    ))
+    Ok(row)
 }
 
 async fn viewer_context(db: &Db, actor: &Actor, library_id: &str) -> AppResult<ViewerContext> {
@@ -388,12 +356,11 @@ async fn to_library_dto(
             .bind(&library.id)
             .fetch_one(db.pool())
             .await?;
-    let content_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM library_content_references WHERE library_id = ?",
-    )
-    .bind(&library.id)
-    .fetch_one(db.pool())
-    .await?;
+    let content_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM library_content_references WHERE library_id = ?")
+            .bind(&library.id)
+            .fetch_one(db.pool())
+            .await?;
     Ok(Library {
         is_owner: library.owner_id == actor.user_id,
         id: library.id,
@@ -462,14 +429,12 @@ pub async fn create_library(
     .bind(now)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO library_members (library_id, user_id, joined_at) VALUES (?, ?, ?)",
-    )
-    .bind(&row.id)
-    .bind(&actor.user_id)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("INSERT INTO library_members (library_id, user_id, joined_at) VALUES (?, ?, ?)")
+        .bind(&row.id)
+        .bind(&actor.user_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
     let ctx = ViewerContext {
@@ -490,17 +455,7 @@ pub async fn list_libraries(
     limit: i64,
 ) -> AppResult<Vec<Library>> {
     let pattern = format!("%{}%", query.unwrap_or("").trim());
-    let rows: Vec<(
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        String,
-        i64,
-        i64,
-    )> = sqlx::query_as(
+    let rows: Vec<LibraryRow> = sqlx::query_as(
         "SELECT l.id, l.owner_id, l.name, l.description, l.cover_blob_hash, \
          l.visibility, l.membership_policy, l.created_at, l.updated_at \
          FROM libraries l \
@@ -523,29 +478,7 @@ pub async fn list_libraries(
     .fetch_all(db.pool())
     .await?;
     let mut out = Vec::with_capacity(rows.len());
-    for (
-        id,
-        owner_id,
-        name,
-        description,
-        cover_blob_hash,
-        visibility,
-        membership_policy,
-        created_at,
-        updated_at,
-    ) in rows
-    {
-        let row = LibraryRow {
-            id,
-            owner_id,
-            name,
-            description,
-            cover_blob_hash,
-            visibility,
-            membership_policy,
-            created_at,
-            updated_at,
-        };
+    for row in rows {
         let ctx = viewer_context(db, actor, &row.id).await?;
         out.push(to_library_dto(db, actor, row, ctx).await?);
     }
@@ -681,13 +614,11 @@ pub async fn leave_library(
         .bind(&actor.user_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "DELETE FROM library_responsibilities WHERE library_id = ? AND user_id = ?",
-    )
-    .bind(&library.id)
-    .bind(&actor.user_id)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("DELETE FROM library_responsibilities WHERE library_id = ? AND user_id = ?")
+        .bind(&library.id)
+        .bind(&actor.user_id)
+        .execute(&mut *tx)
+        .await?;
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
     Ok(())
@@ -748,23 +679,20 @@ pub async fn remove_member(
         json!({ "user_id": user_id }),
     );
     let mut tx = db.pool().begin().await?;
-    let removed =
-        sqlx::query("DELETE FROM library_members WHERE library_id = ? AND user_id = ?")
-            .bind(&library.id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+    let removed = sqlx::query("DELETE FROM library_members WHERE library_id = ? AND user_id = ?")
+        .bind(&library.id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     if removed == 0 {
         return Err(AppError::NotFound);
     }
-    sqlx::query(
-        "DELETE FROM library_responsibilities WHERE library_id = ? AND user_id = ?",
-    )
-    .bind(&library.id)
-    .bind(user_id)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("DELETE FROM library_responsibilities WHERE library_id = ? AND user_id = ?")
+        .bind(&library.id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
     Ok(())
@@ -914,12 +842,11 @@ pub async fn update_section(
     }
     audit_record(&mut tx, &event).await?;
     tx.commit().await?;
-    let content_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM library_content_references WHERE section_id = ?",
-    )
-    .bind(section_id)
-    .fetch_one(db.pool())
-    .await?;
+    let content_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM library_content_references WHERE section_id = ?")
+            .bind(section_id)
+            .fetch_one(db.pool())
+            .await?;
     Ok(LibrarySection {
         id: section_id.to_string(),
         library_id: library.id,
@@ -954,13 +881,12 @@ pub async fn delete_section(
         json!({ "section_id": section_id }),
     );
     let mut tx = db.pool().begin().await?;
-    let deleted =
-        sqlx::query("DELETE FROM library_sections WHERE id = ? AND library_id = ?")
-            .bind(section_id)
-            .bind(&library.id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+    let deleted = sqlx::query("DELETE FROM library_sections WHERE id = ? AND library_id = ?")
+        .bind(section_id)
+        .bind(&library.id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     if deleted == 0 {
         return Err(AppError::NotFound);
     }
@@ -986,14 +912,16 @@ pub async fn list_responsibilities(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, user_id, section_id, created_by, created_at)| Responsibility {
-            id,
-            library_id: library.id.clone(),
-            user_id,
-            section_id,
-            created_by,
-            created_at,
-        })
+        .map(
+            |(id, user_id, section_id, created_by, created_at)| Responsibility {
+                id,
+                library_id: library.id.clone(),
+                user_id,
+                section_id,
+                created_by,
+                created_at,
+            },
+        )
         .collect())
 }
 
@@ -1013,11 +941,10 @@ pub async fn assign_responsible(
     if library.owner_id == req.user_id {
         return Err(AppError::validation_failed("library.owner_is_responsible"));
     }
-    let user_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
-            .bind(&req.user_id)
-            .fetch_one(db.pool())
-            .await?;
+    let user_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
+        .bind(&req.user_id)
+        .fetch_one(db.pool())
+        .await?;
     if !user_exists {
         return Err(AppError::validation_failed("library.unknown_user"));
     }
@@ -1117,14 +1044,13 @@ pub async fn remove_responsible(
         json!({ "responsibility_id": responsibility_id }),
     );
     let mut tx = db.pool().begin().await?;
-    let deleted = sqlx::query(
-        "DELETE FROM library_responsibilities WHERE id = ? AND library_id = ?",
-    )
-    .bind(responsibility_id)
-    .bind(&library.id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let deleted =
+        sqlx::query("DELETE FROM library_responsibilities WHERE id = ? AND library_id = ?")
+            .bind(responsibility_id)
+            .bind(&library.id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
     if deleted == 0 {
         return Err(AppError::NotFound);
     }
@@ -1339,16 +1265,15 @@ pub async fn list_content(
     limit: i64,
 ) -> AppResult<Vec<ContentReference>> {
     let (library, _ctx) = require_viewable(db, actor, library_id).await?;
-    let rows: Vec<(String, Option<String>, String, String, String, i64)> =
-        sqlx::query_as(
-            "SELECT id, section_id, node_kind, node_id, added_by, created_at \
+    let rows: Vec<(String, Option<String>, String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, section_id, node_kind, node_id, added_by, created_at \
              FROM library_content_references WHERE library_id = ? \
              ORDER BY created_at DESC, id DESC LIMIT ?",
-        )
-        .bind(&library.id)
-        .bind(limit.clamp(1, 500))
-        .fetch_all(db.pool())
-        .await?;
+    )
+    .bind(&library.id)
+    .bind(limit.clamp(1, 500))
+    .fetch_all(db.pool())
+    .await?;
     let mut out = Vec::new();
     for (id, ref_section_id, node_kind, node_id, added_by, created_at) in rows {
         match section_id {
@@ -1535,7 +1460,11 @@ mod tests {
         );
 
         // Owner cannot leave; removal by owner revokes too.
-        assert!(leave_library(&db, &owner, &meta, &library.id).await.is_err());
+        assert!(
+            leave_library(&db, &owner, &meta, &library.id)
+                .await
+                .is_err()
+        );
         join_library(&db, &member, &meta, &library.id)
             .await
             .expect("rejoin");
@@ -1767,6 +1696,10 @@ mod tests {
             .expect("list");
         assert!(listed.iter().all(|l| l.id != library.id));
         // Invitation policy rejects self-service joins for now.
-        assert!(join_library(&db, &outsider, &meta, &library.id).await.is_err());
+        assert!(
+            join_library(&db, &outsider, &meta, &library.id)
+                .await
+                .is_err()
+        );
     }
 }
