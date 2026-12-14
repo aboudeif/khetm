@@ -25,6 +25,7 @@ use crate::error::{AppError, AppResult};
 use crate::permissions::{self, Capability, SharingMode};
 use crate::types::Id;
 
+use super::feed::{ActivityType, NewActivity};
 use super::{Actor, RequestMeta};
 
 /// Maximum post/comment body length, in characters.
@@ -391,6 +392,16 @@ pub async fn create_post(
         .await?;
     }
     audit_record(&mut tx, &event).await?;
+    // Stage 3: one social activity for the post, in the same
+    // transaction; walls distribute this single row.
+    let mut activity =
+        NewActivity::new(&actor.user_id, ActivityType::PostCreated).target("post", &post.id);
+    activity = match (post.node_kind.as_deref(), post.node_id.as_deref()) {
+        (Some("library"), Some(library_id)) => activity.library(library_id),
+        (Some(kind), Some(node_id)) => activity.node(kind, node_id),
+        _ => activity,
+    };
+    super::feed::record(&mut tx, &activity).await?;
     tx.commit().await?;
     to_post_view(db, actor, post).await
 }
