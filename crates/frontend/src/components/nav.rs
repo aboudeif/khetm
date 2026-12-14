@@ -305,6 +305,12 @@ pub fn Nav() -> AnyView {
                         </A>
                     </li>
                     <li>
+                        <A href="/libraries">
+                            <Icon kind="library" />
+                            <span>{move || tr("nav.libraries")}</span>
+                        </A>
+                    </li>
+                    <li>
                         <A href="/documents">
                             <Icon kind="file" />
                             <span>{move || tr("nav.documents")}</span>

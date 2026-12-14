@@ -10,6 +10,10 @@ use leptos::prelude::*;
 /// 24×24 grid; `fill` icons use a filled path instead (marked below).
 fn icon_paths(kind: &str) -> (&'static str, bool) {
     match kind {
+        "library" => (
+            "M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14zM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5",
+            false,
+        ),
         "download" => ("M12 3v12m0 0l-4-4m4 4l4-4M4 21h16", false),
         "share" => (
             "M8.6 10.7l6.8-4M8.6 13.3l6.8 4M18 5a3 3 0 1 0 0-.01M6 12a3 3 0 1 0 0-.01M18 19a3 3 0 1 0 0-.01",

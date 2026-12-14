@@ -5,6 +5,7 @@ pub mod auth;
 pub mod dashboard;
 pub mod files;
 pub mod images;
+pub mod libraries;
 pub mod music;
 pub mod settings;
 pub mod share_preview;

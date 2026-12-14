@@ -41,6 +41,7 @@ use pages::files::{
     DocumentsPage, FavoritesPage, FilesPage, FolderPage, RecentPage, SharedPage, TrashPage,
 };
 use pages::images::ImagesPage;
+use pages::libraries::{LibrariesPage, LibraryPage, ProfilePage};
 use pages::music::MusicPage;
 use pages::settings::SettingsPage;
 use pages::share_preview::SharePreviewPage;
@@ -122,6 +123,9 @@ fn App() -> impl IntoView {
                     <Route path=path!("activity") view=ActivityPage />
                     <Route path=path!("dashboard") view=DashboardPage />
                     <Route path=path!("settings") view=SettingsPage />
+                    <Route path=path!("libraries") view=LibrariesPage />
+                    <Route path=path!("libraries/:id") view=LibraryPage />
+                    <Route path=path!("users/:id") view=ProfilePage />
                 </ParentRoute>
                 <Route path=path!("login") view=LoginPage />
                 <Route path=path!("register") view=RegisterPage />

@@ -3060,3 +3060,189 @@ mod tests {
         assert!(comment.is_unread);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Libraries, profiles & follows (Stage 2)
+// ---------------------------------------------------------------------------
+
+/// `{items: [...]}` wrapper used by the Stage 2 list endpoints.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ItemsResponse<T> {
+    #[serde(default)]
+    pub items: Vec<T>,
+}
+
+/// One library (`GET /api/v1/libraries`), with the caller's context.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LibraryItem {
+    pub id: String,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub membership_policy: String,
+    #[serde(default)]
+    pub member_count: i64,
+    #[serde(default)]
+    pub section_count: i64,
+    #[serde(default)]
+    pub content_count: i64,
+    #[serde(default)]
+    pub is_member: bool,
+    #[serde(default)]
+    pub is_owner: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// One library section.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LibrarySectionItem {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub content_count: i64,
+}
+
+/// One content reference inside a library.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LibraryContentItem {
+    pub id: String,
+    #[serde(default)]
+    pub section_id: Option<String>,
+    #[serde(default)]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub node_name: String,
+    #[serde(default)]
+    pub sharing_mode: String,
+}
+
+/// A user's public profile (`GET /api/v1/users/{id}/profile`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PublicProfileItem {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub website: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub follower_count: i64,
+    #[serde(default)]
+    pub following_count: i64,
+    #[serde(default)]
+    pub library_count: i64,
+    #[serde(default)]
+    pub is_following: bool,
+    #[serde(default)]
+    pub is_self: bool,
+}
+
+pub async fn list_libraries() -> Result<Vec<LibraryItem>, ApiError> {
+    let response: ItemsResponse<LibraryItem> =
+        fetch_json("GET", &format!("{API_BASE}/libraries?limit=100"), None).await?;
+    Ok(response.items)
+}
+
+pub async fn create_library(name: &str, description: &str) -> Result<LibraryItem, ApiError> {
+    let body = serde_json::json!({ "name": name, "description": description }).to_string();
+    fetch_json("POST", &format!("{API_BASE}/libraries"), Some(&body)).await
+}
+
+pub async fn get_library(id: &str) -> Result<LibraryItem, ApiError> {
+    fetch_json(
+        "GET",
+        &format!("{API_BASE}/libraries/{}", url_encode(id)),
+        None,
+    )
+    .await
+}
+
+pub async fn join_library(id: &str) -> Result<LibraryItem, ApiError> {
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/libraries/{}/join", url_encode(id)),
+        None,
+    )
+    .await
+}
+
+pub async fn leave_library(id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "POST",
+        &format!("{API_BASE}/libraries/{}/leave", url_encode(id)),
+        None,
+    )
+    .await
+}
+
+pub async fn list_library_sections(id: &str) -> Result<Vec<LibrarySectionItem>, ApiError> {
+    let response: ItemsResponse<LibrarySectionItem> = fetch_json(
+        "GET",
+        &format!("{API_BASE}/libraries/{}/sections", url_encode(id)),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+pub async fn list_library_content(id: &str) -> Result<Vec<LibraryContentItem>, ApiError> {
+    let response: ItemsResponse<LibraryContentItem> = fetch_json(
+        "GET",
+        &format!("{API_BASE}/libraries/{}/content?limit=200", url_encode(id)),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+pub async fn get_public_profile(user_id: &str) -> Result<PublicProfileItem, ApiError> {
+    fetch_json(
+        "GET",
+        &format!("{API_BASE}/users/{}/profile", url_encode(user_id)),
+        None,
+    )
+    .await
+}
+
+/// Follow a `user` / `library` / `file` target. Idempotent.
+pub async fn follow_target(kind: &str, target_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "PUT",
+        &format!(
+            "{API_BASE}/follows/{}/{}",
+            url_encode(kind),
+            url_encode(target_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Unfollow a target. Idempotent.
+pub async fn unfollow_target(kind: &str, target_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/follows/{}/{}",
+            url_encode(kind),
+            url_encode(target_id)
+        ),
+        None,
+    )
+    .await
+}
