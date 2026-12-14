@@ -3004,3 +3004,66 @@ a.feed-attachment:hover { border-color: var(--border-strong); }
   .post-comment-reply { margin-inline-start: 12px; }
   .report-form { min-width: 0; }
 }
+
+/* Phase UI-3: library discovery, Library Home, profiles.
+   Tokens only; logical properties keep RTL/LTR correct. */
+.person-identity { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.person-identity a { font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.person-identity .actor-avatar { width: 32px; height: 32px; font-size: var(--text-xs); }
+.actor-avatar { overflow: hidden; }
+.actor-avatar-img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+.actor-avatar-large { width: 84px; height: 84px; font-size: var(--text-xl); }
+.library-create-form { margin: var(--space-5) 0; }
+.library-create-form h2 { margin: 0; font-size: var(--text-lg); }
+.library-create label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.library-create select, .library-create input[type="email"], .library-search input[type="search"], .library-content-filter input[type="search"], .profile-edit-form input[type="url"], .profile-edit-form textarea { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; font: inherit; background: var(--surface); color: inherit; box-sizing: border-box; min-height: var(--touch-target); }
+.library-discovery-controls { display: flex; gap: var(--space-4); flex-wrap: wrap; align-items: center; margin: var(--space-5) 0; }
+.library-search { display: flex; gap: var(--space-2); flex: 1 1 280px; }
+.library-search label { flex: 1; }
+.library-search input[type="search"] { width: 100%; }
+.library-filter-pills { display: inline-flex; gap: var(--space-2); flex-wrap: wrap; }
+.library-card { display: flex; flex-direction: column; gap: var(--space-2); }
+.library-card .row-actions { margin-top: auto; }
+.library-card-description { margin: 0; overflow-wrap: anywhere; }
+.library-cover-placeholder { display: grid; place-items: center; background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--contribution-text); }
+.library-cover-placeholder svg { width: 40px; height: 40px; }
+.library-home-header { margin-bottom: var(--space-6); }
+.library-home-section { margin-top: var(--space-7); }
+.library-home-section > h2, .profile-wall-section > h2 { font-size: var(--text-lg); margin: 0 0 var(--space-3); }
+.library-sections li { border: 0; padding: 0; }
+.section-pill { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius-pill); padding: 6px 14px; min-height: var(--touch-target); cursor: pointer; font: inherit; color: inherit; }
+.section-pill:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+.section-pill-active { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); font-weight: var(--weight-semibold); }
+.library-content-filter { display: block; max-width: 420px; margin-bottom: var(--space-3); }
+.library-content-filter input[type="search"] { width: 100%; }
+.library-content-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.library-content-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.library-content-row .feed-attachment { flex: 1 1 260px; margin: 0; }
+.library-content-meta { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.library-add-content { margin-top: var(--space-5); }
+.library-member-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.library-member-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3) var(--space-4); }
+.library-manage { margin-top: var(--space-8); border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); padding: var(--space-5); background: var(--surface-subtle); }
+.library-manage > h2 { margin: 0 0 var(--space-2); font-size: var(--text-lg); }
+.library-manage-panel { margin-top: var(--space-6); border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.library-manage-panel > h3 { margin: 0 0 var(--space-3); font-size: var(--text-base); }
+.library-manage-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.library-manage-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3) var(--space-4); }
+.library-manage-row .row-actions { margin-inline-start: auto; }
+.library-danger-zone { border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.profile-card { max-width: 760px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); box-shadow: var(--shadow-sm); }
+.profile-header-main { display: flex; gap: var(--space-5); align-items: flex-start; flex-wrap: wrap; }
+.profile-header-main h1 { margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.profile-bio { margin: 0 0 var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.profile-card .row-actions { margin-top: var(--space-4); }
+.profile-edit { margin-top: var(--space-4); }
+.profile-edit-form { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); max-width: 520px; }
+.profile-edit-form label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.profile-edit-form textarea { resize: vertical; }
+.profile-wall-section { margin-top: var(--space-7); max-width: 760px; }
+@media (max-width: 640px) {
+  .library-grid { grid-template-columns: minmax(0, 1fr); }
+  .library-cover-large { height: 140px; }
+  .profile-card, .library-manage { padding: var(--space-4); }
+  .actor-avatar-large { width: 64px; height: 64px; }
+}

@@ -44,8 +44,9 @@ use pages::files::{
     DocumentsPage, FavoritesPage, FilesPage, FolderPage, RecentPage, SharedPage, TrashPage,
 };
 use pages::images::ImagesPage;
-use pages::libraries::{FollowersPage, FollowingPage, LibrariesPage, LibraryPage, ProfilePage};
+use pages::libraries::{LibrariesPage, LibraryPage};
 use pages::music::MusicPage;
+use pages::profile::{FollowersPage, FollowingPage, ProfilePage};
 use pages::settings::SettingsPage;
 use pages::share_preview::SharePreviewPage;
 use pages::shares_page::SharesPage;

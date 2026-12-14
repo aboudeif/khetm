@@ -549,13 +549,16 @@ phase that needs them.
 
 ### UI-3 — Libraries and profiles
 
-- [ ] Library Home hierarchy; sections as navigation/filter;
+Done (see `docs/implementation/ui-3-libraries.md` for the
+record, decisions, and remaining contract gaps).
+
+- [x] Library Home hierarchy; sections as navigation/filter;
       content browser with navigation/preview; management area
       separated from public content.
-- [ ] Wrappers/UI: add/remove content, section CRUD,
+- [x] Wrappers/UI: add/remove content, section CRUD,
       responsibilities, remove member, library settings/delete,
       invitation list/revoke, cancel join request, cover delete.
-- [ ] Profile header + shared identity component; render
+- [x] Profile header + shared identity component; render
       `avatar_url`; bio/website editing via `PATCH /me/profile`;
       loading/empty states; report control.
 

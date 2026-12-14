@@ -21,7 +21,8 @@
 | Notifications | Inherited, present |
 | Post composer + walls UI | Gap closure: composer on Home (standalone + attachment) and library walls (associated posts); personal wall on profiles, library wall on library pages; followers/following pages; `/` lands on the Home feed for authenticated users (file browser at `/files`, "My Files" nav). Phase UI-2: content-primary feed cards with reactions, inline + `/posts/:id` post comments, report form, searchable multi-attachment composer, localized relative timestamps (see `ui-2-feed.md`) |
 | HTTP route-level authorization tests | Gap closure: `crates/server/tests/authorization_api.rs` drives the production router for private-file invisibility, Read-without-Download, blocked content, suspension hide/restore, membership approval, and the members-only join fix |
-| Arabic/English + RTL/LTR | Frontend locales present; Stage 4 and gap-closure strings added in English and Arabic, RTL preserved |
+| Libraries + profiles UI | Phase UI-3: discovery search/filter, Library Home hierarchy with section navigation and content browser, add-content picker, separated management area (sections, responsibilities, requests/invitations, members, settings/cover/transfer/delete), rich profile header with avatar, bio/website editing, block/unblock (see `ui-3-libraries.md`) |
+| Arabic/English + RTL/LTR | Frontend locales present; Stage 4 and gap-closure strings added in English and Arabic, RTL preserved. UI-2/UI-3 strings exist in all 9 locales; `libraries.*`/`profile.*`/`social.*`/`trust.*` key sets are synchronized across all 9 |
 
 ## Known limitations
 
@@ -29,4 +30,4 @@
 - Anyone who can read the associated content may start a live session or debate around it, including Selected content they can access; visibility follows the content (decision #3 default, open to revisit).
 - Moderation mechanisms exist (including account suspension), but review policy, copyright procedure, and appeals are not defined — policy decision #10.
 - The post composer's attachment picker searches the caller's own files across paginated results (bounded scan); public files of other users are not listed (no attachable-files endpoint).
-- UI-2 strings exist in all 9 locales (feed/post/trust/social keys backfilled into the 7 lagging locales); older surfaces still have keys only in English and Arabic.
+- UI-2/UI-3 strings exist in all 9 locales (feed/post/trust/social and libraries keys backfilled into the 7 lagging locales); some older surfaces still have keys only in English and Arabic.

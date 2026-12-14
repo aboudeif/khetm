@@ -23,13 +23,12 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api::{
     ApiError, ContributionSummaryItem, DebateSummaryItem, DiscoveryResponse, FeedItem, FileItem,
     LibrarySummaryItem, LiveSummaryItem, PostDetailItem, PostSummaryItem, UnifiedHitItem,
-    create_post, fetch_discovery, fetch_feed, fetch_wall, follow_target, get_post, list_files_all,
-    unfollow_target, unified_search,
+    create_post, fetch_discovery, fetch_feed, fetch_wall, get_post, list_files_all, unified_search,
 };
 use crate::components::icons::Icon;
 use crate::components::social::{
-    ActorAvatar, AttachmentPreview, NodePreview, PostComments, ReactionControl, ReportButton,
-    comment_count_label, file_icon_kind, file_type_badge,
+    AttachmentPreview, FollowButton, NodePreview, PersonIdentity, PostComments, ReactionControl,
+    ReportButton, comment_count_label, file_icon_kind, file_type_badge,
 };
 use crate::format::{format_datetime_ms, format_relative_now_ms, format_size};
 use crate::i18n::{tr, tr_params};
@@ -128,7 +127,6 @@ fn report_target_of(item: &FeedItem) -> Option<(&'static str, String)> {
 #[component]
 pub fn FeedCard(item: FeedItem) -> impl IntoView {
     let line = activity_line(&item);
-    let actor_href = format!("/users/{}", item.actor.id);
     let created_at = item.created_at;
     let report = report_target_of(&item);
     let post = item.post.clone();
@@ -143,11 +141,11 @@ pub fn FeedCard(item: FeedItem) -> impl IntoView {
     view! {
         <article class="feed-card" data-testid="feed-card">
             <header class="feed-card-header">
-                <ActorAvatar name=item.actor.name.clone() />
                 <div>
-                    <a href=actor_href dir="auto">
-                        {item.actor.name.clone()}
-                    </a>
+                    <PersonIdentity
+                        user_id=item.actor.id.clone()
+                        name=item.actor.name.clone()
+                    />
                     <p class="feed-meta">
                         {(!line.is_empty()).then(|| view! { <span>{line}</span> {" · "} })}
                         <time title=format_datetime_ms(created_at)>
@@ -170,13 +168,9 @@ pub fn FeedCard(item: FeedItem) -> impl IntoView {
             {contribution.map(|contribution| view! { <ContributionCardSection contribution=contribution /> })}
 
             {target_user.map(|target| {
-                let href = format!("/users/{}", target.id);
                 view! {
                     <p class="feed-card-title">
-                        <ActorAvatar name=target.name.clone() />
-                        <a href=href dir="auto">
-                            {target.name.clone()}
-                        </a>
+                        <PersonIdentity user_id=target.id.clone() name=target.name.clone() />
                     </p>
                 }
             })}
@@ -497,65 +491,6 @@ fn ContributionCardSection(contribution: ContributionSummaryItem) -> impl IntoVi
                 </a>
             </div>
         </div>
-    }
-}
-
-/// Follow/unfollow toggle with pending and localized error state.
-/// The label reflects the server-confirmed state only; a failed
-/// request leaves the previous state and shows why.
-#[component]
-fn FollowButton(
-    target_kind: &'static str,
-    target_id: String,
-    initial_following: bool,
-) -> impl IntoView {
-    let following: RwSignal<bool> = RwSignal::new(initial_following);
-    let pending: RwSignal<bool> = RwSignal::new(false);
-    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
-    let target_id = StoredValue::new(target_id);
-    view! {
-        <span class="follow-button-wrap">
-            <button
-                type="button"
-                class="btn btn-small"
-                data-testid="follow-toggle"
-                aria-pressed=move || following.get().to_string()
-                disabled=move || pending.get()
-                on:click=move |_| {
-                    if pending.get() {
-                        return;
-                    }
-                    pending.set(true);
-                    error.set(None);
-                    let was_following = following.get();
-                    spawn_local(async move {
-                        let result = if was_following {
-                            unfollow_target(target_kind, &target_id.get_value()).await
-                        } else {
-                            follow_target(target_kind, &target_id.get_value()).await
-                        };
-                        match result {
-                            Ok(()) => following.set(!was_following),
-                            Err(err) => error.set(Some(err)),
-                        }
-                        pending.set(false);
-                    });
-                }
-            >
-                {move || {
-                    tr(if following.get() {
-                        "social.unfollow"
-                    } else {
-                        "social.follow"
-                    })
-                }}
-            </button>
-            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                <span class="error" role="alert">
-                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
-                </span>
-            </Show>
-        </span>
     }
 }
 
@@ -915,15 +850,14 @@ fn RailPeople(people: Vec<crate::api::SuggestedPersonItem>) -> impl IntoView {
             <h2>{move || tr("feed.suggested_people")}</h2>
             <For each=move || people.clone() key=|person| person.id.clone() let:person>
                 {
-                    let href = format!("/users/{}", person.id);
                     let followers = person.follower_count.to_string();
                     view! {
                         <div class="feed-rail-row">
-                            <ActorAvatar name=person.name.clone() />
                             <span>
-                                <a href=href dir="auto">
-                                    {person.name.clone()}
-                                </a>
+                                <PersonIdentity
+                                    user_id=person.id.clone()
+                                    name=person.name.clone()
+                                />
                                 <span class="feed-meta">
                                     {move || {
                                         tr_params(
@@ -1009,7 +943,6 @@ pub fn PostPage() -> impl IntoView {
             </Show>
             {move || {
                 post.get().map(|post| {
-                    let author_href = format!("/users/{}", post.author_id);
                     let attachments = post.attachments.clone();
                     let comment_count: RwSignal<i64> = RwSignal::new(post.comment_count);
                     let reaction_count =
@@ -1030,11 +963,11 @@ pub fn PostPage() -> impl IntoView {
                     view! {
                         <article class="feed-card" data-testid="post-detail">
                             <header class="feed-card-header">
-                                <ActorAvatar name=post.author_name.clone() />
                                 <div>
-                                    <a href=author_href dir="auto">
-                                        {post.author_name.clone()}
-                                    </a>
+                                    <PersonIdentity
+                                        user_id=post.author_id.clone()
+                                        name=post.author_name.clone()
+                                    />
                                     <p class="feed-meta">
                                         <time title=format_datetime_ms(post.created_at)>
                                             {format_relative_now_ms(post.created_at)}
