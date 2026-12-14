@@ -11,7 +11,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
     ApiError, DiscoveryResponse, FeedItem, UnifiedHitItem, fetch_discovery, fetch_feed,
-    follow_target, unified_search,
+    follow_target, report_target, unified_search,
 };
 use crate::components::icons::Icon;
 use crate::i18n::{tr, tr_params};
@@ -68,6 +68,9 @@ fn activity_line(item: &FeedItem) -> String {
             )
         }
         "file_shared" => tr_params("feed.activity.file_shared", &[("actor", actor.as_str())]),
+        "live_started" => tr("feed.activity.live_started"),
+        "debate_started" => tr("feed.activity.debate_started"),
+        "contribution_created" => tr("feed.activity.contribution_created"),
         "follow_created" => {
             let target = item
                 .target_user
@@ -91,7 +94,34 @@ fn FeedCard(item: FeedItem) -> impl IntoView {
     let actor_href = format!("/users/{}", item.actor.id);
     let library = item.library.clone();
     let post = item.post.clone();
+    let live = item.live.clone();
+    let debate = item.debate.clone();
+    let contribution = item.contribution.clone();
     let node = item.node.clone();
+    // Reportable target for this card, when it has one.
+    let report: Option<(&'static str, String)> = if let Some(post) = &item.post {
+        Some(("post", post.id.clone()))
+    } else if let Some(live) = &item.live {
+        Some(("live_session", live.id.clone()))
+    } else if let Some(debate) = &item.debate {
+        Some(("debate", debate.id.clone()))
+    } else if let Some(contribution) = &item.contribution {
+        Some(("contribution", contribution.id.clone()))
+    } else if let Some(node) = &item.node {
+        Some((
+            if node.kind == "folder" {
+                "folder"
+            } else {
+                "file"
+            },
+            node.id.clone(),
+        ))
+    } else if let Some(library) = &item.library {
+        Some(("library", library.id.clone()))
+    } else {
+        None
+    };
+    let reported: RwSignal<bool> = RwSignal::new(false);
     view! {
         <article class="feed-card" data-testid="feed-card">
             <p class="feed-card-line">
@@ -153,6 +183,109 @@ fn FeedCard(item: FeedItem) -> impl IntoView {
                             let count = library.member_count.to_string();
                             tr_params("libraries.members_count", &[("count", count.as_str())])
                         }
+                    </p>
+                }
+            })}
+            {live.map(|live| {
+                let viewers = live.viewer_count.to_string();
+                view! {
+                    <div class="feed-live">
+                        <p class="feed-card-line">
+                            <span class="live-badge">{tr("feed.live_badge")}</span>
+                            <strong dir="auto">{live.title.clone()}</strong>
+                        </p>
+                        <p class="feed-meta" dir="auto">{live.description.clone()}</p>
+                        <p class="feed-meta">
+                            {tr_params(
+                                "feed.viewers_count",
+                                &[("count", viewers.as_str())],
+                            )}
+                            {live.join_url.clone().map(|url| {
+                                view! {
+                                    {" · "}
+                                    <a href=url target="_blank" rel="noopener noreferrer">
+                                        {tr("feed.join_live")}
+                                    </a>
+                                }
+                            })}
+                        </p>
+                    </div>
+                }
+            })}
+            {debate.map(|debate| {
+                let participants = debate.participant_count.to_string();
+                let arguments = debate.argument_count.to_string();
+                view! {
+                    <div class="feed-debate">
+                        <p class="feed-card-line">
+                            <span class="debate-chip">{tr("feed.debate_chip")}</span>
+                            <strong dir="auto">{debate.title.clone()}</strong>
+                        </p>
+                        <p class="feed-meta" dir="auto">{debate.description.clone()}</p>
+                        <p class="feed-meta">
+                            {tr_params(
+                                "feed.debate_meta",
+                                &[
+                                    ("participants", participants.as_str()),
+                                    ("arguments", arguments.as_str()),
+                                ],
+                            )}
+                        </p>
+                    </div>
+                }
+            })}
+            {contribution.map(|contribution| {
+                let author = contribution.author_name.clone();
+                view! {
+                    <div class="feed-contribution">
+                        <p class="feed-card-line">
+                            <span class="contribution-chip">
+                                {tr("feed.contribution_chip")}
+                            </span>
+                            <strong dir="auto">{contribution.title.clone()}</strong>
+                        </p>
+                        <p class="feed-meta">
+                            {tr_params(
+                                "feed.contribution_by",
+                                &[("author", author.as_str())],
+                            )}
+                            {(!contribution.original_author.is_empty()).then(|| {
+                                view! {
+                                    {" · "}
+                                    <span dir="auto">
+                                        {contribution.original_author.clone()}
+                                    </span>
+                                }
+                            })}
+                        </p>
+                    </div>
+                }
+            })}
+            {report.map(|(kind, id)| {
+                let id = StoredValue::new(id);
+                view! {
+                    <p class="feed-meta">
+                        <button
+                            type="button"
+                            class="btn btn-small"
+                            disabled=move || reported.get()
+                            on:click=move |_| {
+                                let target_id = id.get_value();
+                                spawn_local(async move {
+                                    if report_target(kind, &target_id).await.is_ok() {
+                                        reported.set(true);
+                                    }
+                                });
+                            }
+                        >
+                            {move || {
+                                if reported.get() {
+                                    tr("trust.reported")
+                                } else {
+                                    tr("trust.report")
+                                }
+                            }}
+                        </button>
                     </p>
                 }
             })}
@@ -309,6 +442,10 @@ pub fn HomePage() -> impl IntoView {
                             let libraries = found.recommended_libraries.clone();
                             let files = found.trending_files.clone();
                             let people = found.suggested_people.clone();
+                            // StoredValue is Copy, so the Show children
+                            // closures below stay Fn.
+                            let live_now = StoredValue::new(found.live_now.clone());
+                            let debates = StoredValue::new(found.active_debates.clone());
                             view! {
                                 <div class="feed-rail-card">
                                     <h2>{tr("feed.recommended_libraries")}</h2>
@@ -354,6 +491,88 @@ pub fn HomePage() -> impl IntoView {
                                         }
                                     </For>
                                 </div>
+                                <Show
+                                    when=move || !live_now.get_value().is_empty()
+                                    fallback=|| view! { <></> }
+                                >
+                                    <div class="feed-rail-card">
+                                        <h2>{tr("feed.live_now")}</h2>
+                                        <For
+                                            each=move || live_now.get_value()
+                                            key=|s| s.id.clone()
+                                            let:session
+                                        >
+                                            {
+                                                let viewers =
+                                                    session.viewer_count.to_string();
+                                                view! {
+                                                    <div class="feed-rail-row">
+                                                        <span class="live-badge">
+                                                            {tr("feed.live_badge")}
+                                                        </span>
+                                                        <span dir="auto">
+                                                            {session.title.clone()}
+                                                        </span>
+                                                        <span class="feed-meta">
+                                                            {tr_params(
+                                                                "feed.viewers_count",
+                                                                &[(
+                                                                    "count",
+                                                                    viewers.as_str(),
+                                                                )],
+                                                            )}
+                                                        </span>
+                                                    </div>
+                                                }
+                                            }
+                                        </For>
+                                    </div>
+                                </Show>
+                                <Show
+                                    when=move || !debates.get_value().is_empty()
+                                    fallback=|| view! { <></> }
+                                >
+                                    <div class="feed-rail-card">
+                                        <h2>{tr("feed.active_debates")}</h2>
+                                        <For
+                                            each=move || debates.get_value()
+                                            key=|d| d.id.clone()
+                                            let:debate
+                                        >
+                                            {
+                                                let participants =
+                                                    debate.participant_count.to_string();
+                                                let arguments =
+                                                    debate.argument_count.to_string();
+                                                view! {
+                                                    <div class="feed-rail-row">
+                                                        <span class="debate-chip">
+                                                            {tr("feed.debate_chip")}
+                                                        </span>
+                                                        <span dir="auto">
+                                                            {debate.title.clone()}
+                                                        </span>
+                                                        <span class="feed-meta">
+                                                            {tr_params(
+                                                                "feed.debate_meta",
+                                                                &[
+                                                                    (
+                                                                        "participants",
+                                                                        participants.as_str(),
+                                                                    ),
+                                                                    (
+                                                                        "arguments",
+                                                                        arguments.as_str(),
+                                                                    ),
+                                                                ],
+                                                            )}
+                                                        </span>
+                                                    </div>
+                                                }
+                                            }
+                                        </For>
+                                    </div>
+                                </Show>
                                 <div class="feed-rail-card">
                                     <h2>{tr("feed.trending_files")}</h2>
                                     <For each=move || files.clone() key=|f| f.id.clone() let:file>
@@ -409,7 +628,17 @@ pub fn HomePage() -> impl IntoView {
     }
 }
 
-const SEARCH_TYPES: [&str; 6] = ["all", "files", "folders", "libraries", "people", "posts"];
+const SEARCH_TYPES: [&str; 9] = [
+    "all",
+    "files",
+    "folders",
+    "libraries",
+    "people",
+    "posts",
+    "live",
+    "debates",
+    "contributions",
+];
 
 #[component]
 pub fn SearchPage() -> impl IntoView {
