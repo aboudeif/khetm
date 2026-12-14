@@ -6,27 +6,37 @@
 //! membership, responsible scope, content rules) lives in the
 //! service and the permission engine, never here.
 
-use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
-use axum::routing::{delete, get, patch, post};
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use open_drive_core::error::AppResult;
+use open_drive_core::config::{MULTIPART_FORM_OVERHEAD_BYTES, SECS_PER_HOUR};
+use open_drive_core::error::{AppError, AppResult};
 use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 use open_drive_core::services::libraries::{
-    AddContentRequest, AssignResponsibleRequest, CreateLibraryRequest, SectionRequest,
-    UpdateLibraryRequest, add_content, assign_responsible, create_library, create_section,
-    delete_library, delete_section, get_library, join_library, leave_library, list_content,
-    list_libraries, list_members, list_responsibilities, list_sections, remove_content,
-    remove_member, remove_responsible, update_library, update_section,
+    AddContentRequest, AssignResponsibleRequest, CreateLibraryRequest, InviteMemberRequest,
+    JoinRequestBody, SectionRequest, TransferOwnershipRequest, UpdateLibraryRequest, add_content,
+    assign_responsible, cancel_join_request, cover_bytes, create_library, create_section,
+    decide_join_request, delete_cover, delete_library, delete_section, get_library, invite_member,
+    join_library, leave_library, list_content, list_invitations, list_join_requests,
+    list_libraries, list_members, list_responsibilities, list_sections, my_invitations,
+    my_join_requests, remove_content, remove_member, remove_responsible, request_join,
+    respond_invitation, revoke_invitation, set_cover, transfer_ownership, update_library,
+    update_section,
 };
 
 use super::auth::{CurrentUser, request_meta};
 use crate::state::AppState;
 
-pub fn routes(_state: AppState) -> Router<AppState> {
+pub fn routes(state: AppState) -> Router<AppState> {
+    let cover_limit = usize::try_from(state.config.avatar_max_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(MULTIPART_FORM_OVERHEAD_BYTES);
     Router::new()
         .route("/libraries", get(list_handler).post(create_handler))
         .route(
@@ -65,6 +75,52 @@ pub fn routes(_state: AppState) -> Router<AppState> {
         .route(
             "/libraries/{id}/content/{reference_id}",
             delete(remove_content_handler),
+        )
+        .route(
+            "/libraries/{id}/join-requests",
+            get(join_requests_handler).post(request_join_handler),
+        )
+        .route(
+            "/libraries/{id}/join-requests/{request_id}/approve",
+            post(approve_join_handler),
+        )
+        .route(
+            "/libraries/{id}/join-requests/{request_id}/reject",
+            post(reject_join_handler),
+        )
+        .route(
+            "/libraries/{id}/join-requests/mine",
+            delete(cancel_join_handler),
+        )
+        .route(
+            "/libraries/{id}/invitations",
+            get(invitations_handler).post(invite_handler),
+        )
+        .route(
+            "/libraries/{id}/invitations/{invitation_id}",
+            delete(revoke_invitation_handler),
+        )
+        .route("/me/library-invitations", get(my_invitations_handler))
+        .route(
+            "/me/library-invitations/{invitation_id}/accept",
+            post(accept_invitation_handler),
+        )
+        .route(
+            "/me/library-invitations/{invitation_id}/decline",
+            post(decline_invitation_handler),
+        )
+        .route("/me/library-join-requests", get(my_join_requests_handler))
+        .route(
+            "/libraries/{id}/transfer-ownership",
+            post(transfer_ownership_handler),
+        )
+        .route(
+            "/libraries/{id}/cover",
+            put(put_cover_handler).layer(DefaultBodyLimit::max(cover_limit)),
+        )
+        .route(
+            "/libraries/{id}/cover",
+            get(get_cover_handler).delete(delete_cover_handler),
         )
 }
 
@@ -344,4 +400,288 @@ async fn remove_content_handler(
     )
     .await?;
     Ok(Json(json!({ "removed": true })))
+}
+
+#[derive(Debug, Deserialize)]
+struct StatusQuery {
+    status: Option<String>,
+}
+
+async fn request_join_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<JoinRequestBody>>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let req = body.map(|Json(req)| req).unwrap_or_default();
+    let request = request_join(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
+    Ok(Json(serde_json::to_value(request)?))
+}
+
+async fn join_requests_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    Query(query): Query<StatusQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let items = list_join_requests(
+        &state.db,
+        &user.as_actor(),
+        &library_id,
+        query.status.as_deref(),
+    )
+    .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn approve_join_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((library_id, request_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let request = decide_join_request(
+        &state.db,
+        &user.as_actor(),
+        &meta,
+        &library_id,
+        &request_id,
+        true,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(request)?))
+}
+
+async fn reject_join_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((library_id, request_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let request = decide_join_request(
+        &state.db,
+        &user.as_actor(),
+        &meta,
+        &library_id,
+        &request_id,
+        false,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(request)?))
+}
+
+async fn cancel_join_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    cancel_join_request(&state.db, &user.as_actor(), &meta, &library_id).await?;
+    Ok(Json(json!({ "cancelled": true })))
+}
+
+async fn invite_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<InviteMemberRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let invitation = invite_member(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
+    Ok(Json(serde_json::to_value(invitation)?))
+}
+
+async fn invitations_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    Query(query): Query<StatusQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let items = list_invitations(
+        &state.db,
+        &user.as_actor(),
+        &library_id,
+        query.status.as_deref(),
+    )
+    .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn revoke_invitation_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((library_id, invitation_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    revoke_invitation(
+        &state.db,
+        &user.as_actor(),
+        &meta,
+        &library_id,
+        &invitation_id,
+    )
+    .await?;
+    Ok(Json(json!({ "revoked": true })))
+}
+
+async fn my_invitations_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let items = my_invitations(&state.db, &user.as_actor()).await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn accept_invitation_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(invitation_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let invitation =
+        respond_invitation(&state.db, &user.as_actor(), &meta, &invitation_id, true).await?;
+    Ok(Json(serde_json::to_value(invitation)?))
+}
+
+async fn decline_invitation_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(invitation_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let invitation =
+        respond_invitation(&state.db, &user.as_actor(), &meta, &invitation_id, false).await?;
+    Ok(Json(serde_json::to_value(invitation)?))
+}
+
+async fn my_join_requests_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let items = my_join_requests(&state.db, &user.as_actor()).await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn transfer_ownership_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<TransferOwnershipRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let library = transfer_ownership(&state.db, &user.as_actor(), &meta, &library_id, &req).await?;
+    Ok(Json(serde_json::to_value(library)?))
+}
+
+/// `PUT /libraries/{id}/cover` — multipart `cover` field, images
+/// only, same cap as avatars (enforced while streaming).
+async fn put_cover_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let mut cover: Option<Vec<u8>> = None;
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| AppError::validation_failed("library.cover_invalid_upload"))?
+    {
+        if field.name() != Some("cover") {
+            while let Some(_chunk) = field
+                .chunk()
+                .await
+                .map_err(|_| AppError::validation_failed("library.cover_invalid_upload"))?
+            {
+            }
+            continue;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|_| AppError::validation_failed("library.cover_invalid_upload"))?
+        {
+            bytes.extend_from_slice(&chunk);
+            if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > state.config.avatar_max_bytes {
+                return Err(AppError::PayloadTooLarge);
+            }
+        }
+        cover = Some(bytes);
+    }
+    let Some(bytes) = cover else {
+        return Err(AppError::validation_failed("library.cover_missing"));
+    };
+    let meta = request_meta(&headers);
+    let library = set_cover(
+        &state.db,
+        &state.blobs,
+        &user.as_actor(),
+        &meta,
+        &library_id,
+        &bytes,
+        state.config.avatar_max_bytes,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(library)?))
+}
+
+async fn get_cover_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+) -> AppResult<Response> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let Some((bytes, mime)) =
+        cover_bytes(&state.db, &state.blobs, &user.as_actor(), &library_id).await?
+    else {
+        return Err(AppError::NotFound);
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    if let Ok(max_age) = HeaderValue::from_str(&format!("private, max-age={SECS_PER_HOUR}")) {
+        headers.insert(header::CACHE_CONTROL, max_age);
+    }
+    Ok((StatusCode::OK, headers, Body::from(bytes)).into_response())
+}
+
+async fn delete_cover_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(library_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    delete_cover(&state.db, &user.as_actor(), &meta, &library_id).await?;
+    Ok(Json(json!({ "cover_url": null })))
 }
