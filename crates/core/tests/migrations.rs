@@ -21,7 +21,7 @@ fn test_config(database_url: String) -> Config {
     Config::from_map(&vars).expect("test config must load")
 }
 
-fn expected_tables() -> [&'static str; 29] {
+fn expected_tables() -> [&'static str; 30] {
     [
         "users",
         "folders",
@@ -49,6 +49,7 @@ fn expected_tables() -> [&'static str; 29] {
         "library_members",
         "library_responsibilities",
         "library_content_references",
+        "follows",
         "playlists",
         "playlist_items",
         "_sqlx_migrations",
