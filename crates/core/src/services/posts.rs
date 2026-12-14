@@ -741,26 +741,74 @@ pub async fn delete_comment(
 
 fn validate_reaction_target(kind: &str) -> AppResult<&str> {
     match kind {
-        "post" | "post_comment" => Ok(kind),
+        "post" | "post_comment" | "debate" | "debate_argument" => Ok(kind),
         _ => Err(AppError::validation_failed("reaction.invalid_target_kind")),
     }
 }
 
-/// Resolve a reaction target to its post, enforcing visibility.
+/// Resolve a reaction target, enforcing visibility, and return
+/// the associated file id for the audit event (when any). Debate
+/// targets (Stage 4) resolve through the debates service, whose
+/// visibility follows the debated content.
 async fn require_reaction_target(
     db: &Db,
     actor: &Actor,
     target_kind: &str,
     target_id: &str,
-) -> AppResult<PostRow> {
+) -> AppResult<Option<String>> {
+    let node_file = |kind: &Option<String>, id: &Option<String>| match (kind.as_deref(), id) {
+        (Some("file"), Some(id)) => Some(id.clone()),
+        _ => None,
+    };
     match target_kind {
-        "post" => require_viewable_post(db, actor, target_id).await,
-        _ => {
+        "post" => {
+            let post = require_viewable_post(db, actor, target_id).await?;
+            Ok(node_file(&post.node_kind, &post.node_id))
+        }
+        "post_comment" => {
             let comment = load_comment(db, target_id)
                 .await?
                 .ok_or(AppError::NotFound)?;
-            require_viewable_post(db, actor, &comment.post_id).await
+            let post = require_viewable_post(db, actor, &comment.post_id).await?;
+            Ok(node_file(&post.node_kind, &post.node_id))
         }
+        "debate" => {
+            let debate = super::debates::require_viewable_debate(db, actor, target_id).await?;
+            Ok(node_file(&Some(debate.node_kind), &Some(debate.node_id)))
+        }
+        _ => {
+            let debate = super::debates::require_argument_debate(db, actor, target_id).await?;
+            Ok(node_file(&Some(debate.node_kind), &Some(debate.node_id)))
+        }
+    }
+}
+
+/// Audit event for a reaction change on any target kind.
+fn reaction_event(
+    actor: &Actor,
+    meta: &RequestMeta,
+    action: &str,
+    target_kind: &str,
+    target_id: &str,
+    file_id: Option<String>,
+    details: serde_json::Value,
+) -> ActivityEvent {
+    ActivityEvent {
+        actor_id: Some(actor.user_id.clone()),
+        actor_kind: ActorKind::User,
+        actor_label: None,
+        actor_ip: meta.actor_ip.clone(),
+        user_agent: meta.user_agent.clone(),
+        action: action.to_string(),
+        target_type: Some(target_kind.to_string()),
+        target_id: Some(target_id.to_string()),
+        file_id,
+        outcome: Outcome::Success,
+        file_name_snapshot: None,
+        file_path_snapshot: None,
+        version_id: None,
+        details,
+        correlation_id: meta.correlation_id.clone(),
     }
 }
 
@@ -777,14 +825,14 @@ pub async fn set_reaction(
     if !REACTION_KINDS.contains(&req.kind.as_str()) {
         return Err(AppError::validation_failed("reaction.invalid_kind"));
     }
-    let post = require_reaction_target(db, actor, target_kind, target_id).await?;
-    let event = post_event(
+    let file_id = require_reaction_target(db, actor, target_kind, target_id).await?;
+    let event = reaction_event(
         actor,
         meta,
         "reaction.added",
         target_kind,
         target_id,
-        Some(&post),
+        file_id,
         json!({ "kind": req.kind }),
     );
     let mut tx = db.pool().begin().await?;
@@ -815,14 +863,14 @@ pub async fn remove_reaction(
     target_id: &str,
 ) -> AppResult<Vec<ReactionCount>> {
     let target_kind = validate_reaction_target(target_kind)?;
-    let post = require_reaction_target(db, actor, target_kind, target_id).await?;
-    let event = post_event(
+    let file_id = require_reaction_target(db, actor, target_kind, target_id).await?;
+    let event = reaction_event(
         actor,
         meta,
         "reaction.removed",
         target_kind,
         target_id,
-        Some(&post),
+        file_id,
         json!({}),
     );
     let mut tx = db.pool().begin().await?;
