@@ -24,12 +24,18 @@
 //! viewers on the next read — including counts, which are computed
 //! only over rows the caller may see.
 
+use std::collections::{HashMap, HashSet};
+
+use base64::Engine;
 use serde::Serialize;
 use sqlx::{Sqlite, Transaction};
 
-use crate::db::now_epoch_ms;
+use crate::db::{Db, now_epoch_ms};
 use crate::error::{AppError, AppResult};
+use crate::permissions::{self, SharingMode};
 use crate::types::Id;
+
+use super::Actor;
 
 /// A social activity type. The stored string is the contract
 /// (`social_activities.activity_type`). Live/debate/contribution
@@ -229,6 +235,797 @@ pub async fn record(tx: &mut Transaction<'_, Sqlite>, activity: &NewActivity) ->
     Ok(id)
 }
 
+// ---- Feed queries (walls) ----
+
+/// Which wall to present (master plan §8.1–8.3). Walls are
+/// presentations over the one activity table, never destinations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wall {
+    /// Global Discover: public-facing stream, no follows.
+    Discover,
+    /// Global Following: followed users / libraries / files.
+    Following,
+    /// A user's wall: their activities + follows targeting them.
+    Personal(String),
+    /// A library's wall: activities in its context.
+    Library(String),
+}
+
+/// Default / maximum feed page size.
+pub const FEED_PAGE_DEFAULT: i64 = 20;
+pub const FEED_PAGE_MAX: i64 = 50;
+/// Candidate rows scanned per visibility batch, and the most a
+/// single page request will scan before returning a cursor.
+const FEED_SCAN_BATCH: i64 = 200;
+const FEED_SCAN_MAX: usize = 2000;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActorSummary {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LibrarySummary {
+    pub id: String,
+    pub name: String,
+    pub visibility: String,
+    pub member_count: i64,
+    pub is_member: bool,
+    pub is_following: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeSummary {
+    /// `file` | `folder`.
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub sharing_mode: SharingMode,
+    /// File category; `None` for folders.
+    pub category: Option<String>,
+    /// Current-version size for files; `None` for folders.
+    pub size_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PostSummary {
+    pub id: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub body: String,
+    pub node_kind: Option<String>,
+    pub node_id: Option<String>,
+    pub attachments: Vec<super::posts::AttachmentView>,
+    pub comment_count: i64,
+    pub reaction_count: i64,
+    pub my_reaction: Option<String>,
+    pub created_at: i64,
+}
+
+/// One feed card: the activity plus hydrated, visibility-checked
+/// summaries. Summaries are only present when the caller may see
+/// the underlying entity.
+#[derive(Debug, Clone, Serialize)]
+pub struct FeedItem {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub activity_type: ActivityType,
+    pub category: FeedCategory,
+    pub actor: ActorSummary,
+    pub library: Option<LibrarySummary>,
+    pub post: Option<PostSummary>,
+    pub node: Option<NodeSummary>,
+    pub target_user: Option<ActorSummary>,
+    pub details: serde_json::Value,
+    pub created_at: i64,
+}
+
+/// One page of a wall. `next_cursor` is opaque; pass it back for
+/// the next page. `None` means the wall is exhausted.
+#[derive(Debug, Clone, Serialize)]
+pub struct FeedPage {
+    pub items: Vec<FeedItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct ActivityRow {
+    id: String,
+    actor_id: String,
+    activity_type: String,
+    target_kind: Option<String>,
+    target_id: Option<String>,
+    library_id: Option<String>,
+    node_kind: Option<String>,
+    node_id: Option<String>,
+    details: String,
+    created_at: i64,
+}
+
+/// Opaque keyset cursor: the last scanned `(created_at, id)`.
+fn encode_cursor(created_at: i64, id: &str) -> String {
+    let raw = serde_json::json!({ "c": created_at, "id": id });
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.to_string())
+}
+
+fn decode_cursor(token: &str) -> AppResult<(i64, String)> {
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token)
+        .map_err(|_| AppError::validation_failed("pagination.invalid_token"))?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| AppError::validation_failed("pagination.invalid_token"))?;
+    let created_at = value
+        .get("c")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| AppError::validation_failed("pagination.invalid_token"))?;
+    let id = value
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| AppError::validation_failed("pagination.invalid_token"))?
+        .to_string();
+    Ok((created_at, id))
+}
+
+/// Fetch one page of a wall, newest first, visibility-filtered.
+///
+/// Candidates are scanned in batches; each batch's visibility is
+/// evaluated with batched lookups (permission engine for nodes,
+/// library visibility, post rules), so a page costs a bounded
+/// number of queries regardless of how many candidates are hidden.
+/// The cursor advances past scanned rows, so filtering never
+/// repeats or skips visible rows and concurrent inserts do not
+/// disturb pagination.
+pub async fn wall_feed(
+    db: &Db,
+    actor: &Actor,
+    wall: &Wall,
+    category: FeedCategory,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<FeedPage> {
+    let limit = limit.clamp(1, FEED_PAGE_MAX) as usize;
+    if let Wall::Library(library_id) = wall {
+        // Invisible library -> NotFound (no existence oracle).
+        super::libraries::get_library(db, actor, library_id).await?;
+    }
+    if let Wall::Personal(user_id) = wall {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
+            .bind(user_id)
+            .fetch_one(db.pool())
+            .await?;
+        if !exists {
+            return Err(AppError::NotFound);
+        }
+    }
+
+    let mut scan_cursor: Option<(i64, String)> = match cursor {
+        Some(token) => Some(decode_cursor(token)?),
+        None => None,
+    };
+    let mut visible: Vec<ActivityRow> = Vec::new();
+    let mut scanned = 0usize;
+    let mut exhausted = false;
+
+    while visible.len() < limit && scanned < FEED_SCAN_MAX {
+        let batch = fetch_candidates(db, actor, wall, category, scan_cursor.as_ref()).await?;
+        if batch.is_empty() {
+            exhausted = true;
+            break;
+        }
+        let batch_len = batch.len();
+        if let Some(last) = batch.last() {
+            scan_cursor = Some((last.created_at, last.id.clone()));
+        }
+        scanned += batch_len;
+        let kept = filter_visible(db, actor, batch).await?;
+        visible.extend(kept);
+        if batch_len < FEED_SCAN_BATCH as usize {
+            exhausted = true;
+            break;
+        }
+    }
+
+    // If we collected more than a page (batch overshoot), the
+    // cursor must resume after the last *returned* row — but rows
+    // between it and the scan cursor were already evaluated and
+    // some were visible. Returning them next page requires the
+    // cursor to point at the last returned row; hidden rows in
+    // between are simply re-scanned and re-hidden.
+    let has_more = visible.len() > limit || !exhausted;
+    visible.truncate(limit);
+    let next_cursor = if has_more {
+        visible
+            .last()
+            .map(|row| encode_cursor(row.created_at, &row.id))
+            .or_else(|| {
+                scan_cursor
+                    .as_ref()
+                    .map(|(created_at, id)| encode_cursor(*created_at, id))
+            })
+    } else {
+        None
+    };
+    let items = hydrate(db, actor, visible).await?;
+    Ok(FeedPage { items, next_cursor })
+}
+
+async fn fetch_candidates(
+    db: &Db,
+    actor: &Actor,
+    wall: &Wall,
+    category: FeedCategory,
+    cursor: Option<&(i64, String)>,
+) -> AppResult<Vec<ActivityRow>> {
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT id, actor_id, activity_type, target_kind, target_id, \
+         library_id, node_kind, node_id, details, created_at \
+         FROM social_activities WHERE activity_type IN (",
+    );
+    let mut separated = query.separated(", ");
+    for ty in category.activity_types() {
+        // Discover never surfaces follows (documented decision).
+        if *wall == Wall::Discover && *ty == "follow_created" {
+            continue;
+        }
+        separated.push_bind(*ty);
+    }
+    separated.push_unseparated(")");
+    match wall {
+        Wall::Discover => {}
+        Wall::Following => {
+            query.push(
+                " AND (actor_id IN (SELECT target_id FROM follows \
+                   WHERE follower_id = ",
+            );
+            query.push_bind(&actor.user_id);
+            query.push(
+                " AND target_kind = 'user') \
+                 OR library_id IN (SELECT target_id FROM follows \
+                   WHERE follower_id = ",
+            );
+            query.push_bind(&actor.user_id);
+            query.push(
+                " AND target_kind = 'library') \
+                 OR (node_kind = 'file' AND node_id IN \
+                   (SELECT target_id FROM follows WHERE follower_id = ",
+            );
+            query.push_bind(&actor.user_id);
+            query.push(" AND target_kind = 'file')))");
+        }
+        Wall::Personal(user_id) => {
+            query.push(" AND (actor_id = ");
+            query.push_bind(user_id);
+            query.push(
+                " OR (activity_type = 'follow_created' \
+                   AND target_kind = 'user' AND target_id = ",
+            );
+            query.push_bind(user_id);
+            query.push("))");
+        }
+        Wall::Library(library_id) => {
+            query.push(" AND library_id = ");
+            query.push_bind(library_id);
+        }
+    }
+    if let Some((created_at, id)) = cursor {
+        query.push(" AND (created_at < ");
+        query.push_bind(*created_at);
+        query.push(" OR (created_at = ");
+        query.push_bind(*created_at);
+        query.push(" AND id < ");
+        query.push_bind(id);
+        query.push("))");
+    }
+    query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+    query.push_bind(FEED_SCAN_BATCH);
+    let rows = query.build_query_as().fetch_all(db.pool()).await?;
+    Ok(rows)
+}
+
+/// Post facts needed for visibility, loaded in bulk.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct PostFacts {
+    id: String,
+    author_id: String,
+    node_kind: Option<String>,
+    node_id: Option<String>,
+    deleted_at: Option<i64>,
+}
+
+/// Which libraries in `ids` may the caller see? Public, member,
+/// owner, or admin (mirrors `libraries::can_view`).
+pub(crate) async fn visible_library_ids(
+    db: &Db,
+    actor: &Actor,
+    ids: &[String],
+) -> AppResult<HashSet<String>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut query = sqlx::QueryBuilder::new("SELECT l.id FROM libraries l WHERE l.id IN (");
+    let mut separated = query.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(") AND (l.visibility = 'public' OR l.owner_id = ");
+    query.push_bind(&actor.user_id);
+    query.push(
+        " OR EXISTS(SELECT 1 FROM library_members m \
+           WHERE m.library_id = l.id AND m.user_id = ",
+    );
+    query.push_bind(&actor.user_id);
+    query.push(") OR ");
+    query.push_bind(i64::from(actor.is_admin));
+    query.push(" = 1)");
+    let rows: Vec<String> = query.build_query_scalar().fetch_all(db.pool()).await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Keep only activities whose target the caller may currently see.
+/// All checks are batched: one engine evaluation for every node,
+/// one library-visibility query, one post-facts query.
+async fn filter_visible(
+    db: &Db,
+    actor: &Actor,
+    batch: Vec<ActivityRow>,
+) -> AppResult<Vec<ActivityRow>> {
+    // Collect anchors.
+    let mut node_keys: Vec<(String, String)> = Vec::new();
+    let mut library_ids: Vec<String> = Vec::new();
+    let mut post_ids: Vec<String> = Vec::new();
+    for row in &batch {
+        if let (Some(kind), Some(id)) = (&row.node_kind, &row.node_id) {
+            node_keys.push((kind.clone(), id.clone()));
+        }
+        if let Some(library_id) = &row.library_id {
+            library_ids.push(library_id.clone());
+        }
+        if row.target_kind.as_deref() == Some("post") {
+            if let Some(post_id) = &row.target_id {
+                post_ids.push(post_id.clone());
+            }
+        }
+        if row.target_kind.as_deref() == Some("library") {
+            if let Some(library_id) = &row.target_id {
+                library_ids.push(library_id.clone());
+            }
+        }
+    }
+
+    // Post facts first: associated posts add their own anchors.
+    let mut posts: HashMap<String, PostFacts> = HashMap::new();
+    if !post_ids.is_empty() {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT id, author_id, node_kind, node_id, deleted_at \
+             FROM posts WHERE id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &post_ids {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<PostFacts> = query.build_query_as().fetch_all(db.pool()).await?;
+        for post in rows {
+            match (post.node_kind.as_deref(), post.node_id.as_deref()) {
+                (Some("library"), Some(library_id)) => {
+                    library_ids.push(library_id.to_string());
+                }
+                (Some(kind), Some(node_id)) => {
+                    node_keys.push((kind.to_string(), node_id.to_string()));
+                }
+                _ => {}
+            }
+            posts.insert(post.id.clone(), post);
+        }
+    }
+
+    let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
+    let visible_libraries = visible_library_ids(db, actor, &library_ids).await?;
+
+    let post_viewable = |post: &PostFacts| -> bool {
+        if post.deleted_at.is_some() {
+            return false;
+        }
+        if actor.is_admin || post.author_id == actor.user_id {
+            return true;
+        }
+        match (post.node_kind.as_deref(), post.node_id.as_deref()) {
+            (None, _) => true,
+            (Some("library"), Some(library_id)) => visible_libraries.contains(library_id),
+            (Some(kind), Some(node_id)) => {
+                readable.contains(&(kind.to_string(), node_id.to_string()))
+            }
+            _ => false,
+        }
+    };
+
+    let mut kept = Vec::new();
+    for row in batch {
+        let activity_type = ActivityType::from_db_value(&row.activity_type)?;
+        let node_readable = match (&row.node_kind, &row.node_id) {
+            (Some(kind), Some(id)) => readable.contains(&(kind.clone(), id.clone())),
+            _ => false,
+        };
+        let library_visible = row
+            .library_id
+            .as_ref()
+            .is_some_and(|id| visible_libraries.contains(id));
+        let visible = match activity_type {
+            ActivityType::PostCreated => row
+                .target_id
+                .as_ref()
+                .and_then(|id| posts.get(id))
+                .is_some_and(&post_viewable),
+            ActivityType::LibraryCreated | ActivityType::LibraryJoined => library_visible,
+            ActivityType::LibraryContentAdded => library_visible && node_readable,
+            ActivityType::FileShared => node_readable,
+            ActivityType::FollowCreated => match row.target_kind.as_deref() {
+                Some("user") => true,
+                Some("library") => library_visible,
+                Some("file") => node_readable,
+                _ => false,
+            },
+            // Stage 4 producers do not exist yet; never surface
+            // rows of these types until their visibility rules land.
+            ActivityType::LiveStarted
+            | ActivityType::DebateStarted
+            | ActivityType::ContributionCreated => false,
+        };
+        if visible {
+            kept.push(row);
+        }
+    }
+    Ok(kept)
+}
+
+/// Hydrate visible activity rows into feed cards with batched
+/// lookups (users, libraries, posts + counts, nodes).
+async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Vec<FeedItem>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Users: actors + follow targets.
+    let mut user_ids: Vec<String> = rows.iter().map(|row| row.actor_id.clone()).collect();
+    for row in &rows {
+        if row.target_kind.as_deref() == Some("user") {
+            if let Some(id) = &row.target_id {
+                user_ids.push(id.clone());
+            }
+        }
+    }
+    let user_names = load_user_names(db, &user_ids).await?;
+
+    // Libraries.
+    let library_ids: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.library_id.clone())
+        .collect();
+    let libraries = load_library_summaries(db, actor, &library_ids).await?;
+
+    // Posts.
+    let post_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.target_kind.as_deref() == Some("post"))
+        .filter_map(|row| row.target_id.clone())
+        .collect();
+    let posts = load_post_summaries(db, actor, &post_ids).await?;
+
+    // Nodes.
+    let node_keys: Vec<(String, String)> = rows
+        .iter()
+        .filter_map(|row| match (&row.node_kind, &row.node_id) {
+            (Some(kind), Some(id)) => Some((kind.clone(), id.clone())),
+            _ => None,
+        })
+        .collect();
+    let nodes = load_node_summaries(db, &node_keys).await?;
+
+    let mut items = Vec::new();
+    for row in rows {
+        let activity_type = ActivityType::from_db_value(&row.activity_type)?;
+        items.push(FeedItem {
+            category: activity_type.category(),
+            activity_type,
+            actor: ActorSummary {
+                name: user_names.get(&row.actor_id).cloned().unwrap_or_default(),
+                id: row.actor_id.clone(),
+            },
+            library: row
+                .library_id
+                .as_ref()
+                .and_then(|id| libraries.get(id).cloned()),
+            post: row
+                .target_id
+                .as_ref()
+                .filter(|_| row.target_kind.as_deref() == Some("post"))
+                .and_then(|id| posts.get(id).cloned()),
+            node: match (&row.node_kind, &row.node_id) {
+                (Some(kind), Some(id)) => nodes.get(&(kind.clone(), id.clone())).cloned(),
+                _ => None,
+            },
+            target_user: if row.target_kind.as_deref() == Some("user") {
+                row.target_id.as_ref().map(|id| ActorSummary {
+                    name: user_names.get(id).cloned().unwrap_or_default(),
+                    id: id.clone(),
+                })
+            } else {
+                None
+            },
+            details: serde_json::from_str(&row.details).unwrap_or(serde_json::Value::Null),
+            id: row.id,
+            created_at: row.created_at,
+        });
+    }
+    Ok(items)
+}
+
+pub(crate) async fn load_user_names(db: &Db, ids: &[String]) -> AppResult<HashMap<String, String>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut query = sqlx::QueryBuilder::new("SELECT id, display_name FROM users WHERE id IN (");
+    let mut separated = query.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+    let rows: Vec<(String, String)> = query.build_query_as().fetch_all(db.pool()).await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub(crate) async fn load_library_summaries(
+    db: &Db,
+    actor: &Actor,
+    ids: &[String],
+) -> AppResult<HashMap<String, LibrarySummary>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT l.id, l.name, l.visibility, \
+         (SELECT COUNT(*) FROM library_members m WHERE m.library_id = l.id), \
+         EXISTS(SELECT 1 FROM library_members m \
+                WHERE m.library_id = l.id AND m.user_id = ",
+    );
+    query.push_bind(&actor.user_id);
+    query.push(
+        "), \
+         EXISTS(SELECT 1 FROM follows f \
+                WHERE f.follower_id = ",
+    );
+    query.push_bind(&actor.user_id);
+    query.push(
+        " AND f.target_kind = 'library' AND f.target_id = l.id) \
+         FROM libraries l WHERE l.id IN (",
+    );
+    let mut separated = query.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+    let rows: Vec<(String, String, String, i64, bool, bool)> =
+        query.build_query_as().fetch_all(db.pool()).await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, visibility, member_count, is_member, is_following)| {
+                (
+                    id.clone(),
+                    LibrarySummary {
+                        id,
+                        name,
+                        visibility,
+                        member_count,
+                        is_member,
+                        is_following,
+                    },
+                )
+            },
+        )
+        .collect())
+}
+
+async fn load_post_summaries(
+    db: &Db,
+    actor: &Actor,
+    ids: &[String],
+) -> AppResult<HashMap<String, PostSummary>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        author_id: String,
+        author_name: String,
+        body: String,
+        node_kind: Option<String>,
+        node_id: Option<String>,
+        created_at: i64,
+    }
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT p.id, p.author_id, u.display_name AS author_name, p.body, \
+         p.node_kind, p.node_id, p.created_at \
+         FROM posts p JOIN users u ON u.id = p.author_id \
+         WHERE p.deleted_at IS NULL AND p.id IN (",
+    );
+    let mut separated = query.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+    let rows: Vec<Row> = query.build_query_as().fetch_all(db.pool()).await?;
+
+    let mut comment_counts: HashMap<String, i64> = HashMap::new();
+    let mut reaction_counts: HashMap<String, i64> = HashMap::new();
+    let mut my_reactions: HashMap<String, String> = HashMap::new();
+    let mut attachments: HashMap<String, Vec<super::posts::AttachmentView>> = HashMap::new();
+    if !rows.is_empty() {
+        let post_ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT post_id, COUNT(*) FROM post_comments \
+             WHERE deleted_at IS NULL AND post_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &post_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(") GROUP BY post_id");
+        let counts: Vec<(String, i64)> = query.build_query_as().fetch_all(db.pool()).await?;
+        comment_counts.extend(counts);
+
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT target_id, COUNT(*) FROM reactions \
+             WHERE target_kind = 'post' AND target_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &post_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(") GROUP BY target_id");
+        let counts: Vec<(String, i64)> = query.build_query_as().fetch_all(db.pool()).await?;
+        reaction_counts.extend(counts);
+
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT target_id, kind FROM reactions \
+             WHERE target_kind = 'post' AND user_id = ",
+        );
+        query.push_bind(&actor.user_id);
+        query.push(" AND target_id IN (");
+        let mut separated = query.separated(", ");
+        for id in &post_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        let mine: Vec<(String, String)> = query.build_query_as().fetch_all(db.pool()).await?;
+        my_reactions.extend(mine);
+
+        // Attachments the caller can read (batched engine check).
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT a.post_id, a.file_id, f.name, f.sharing_mode \
+             FROM post_attachments a JOIN files f ON f.id = a.file_id \
+             WHERE f.is_deleted = 0 AND f.is_blocked = 0 AND a.post_id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &post_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(") ORDER BY a.position ASC, a.file_id ASC");
+        let rows_att: Vec<(String, String, String, String)> =
+            query.build_query_as().fetch_all(db.pool()).await?;
+        let att_keys: Vec<(String, String)> = rows_att
+            .iter()
+            .map(|(_, file_id, _, _)| ("file".to_string(), file_id.clone()))
+            .collect();
+        let readable = permissions::readable_nodes(db, actor, &att_keys).await?;
+        for (post_id, file_id, name, mode) in rows_att {
+            if readable.contains(&("file".to_string(), file_id.clone())) {
+                attachments
+                    .entry(post_id)
+                    .or_default()
+                    .push(super::posts::AttachmentView {
+                        file_id,
+                        name,
+                        sharing_mode: SharingMode::from_db_value(&mode)?,
+                    });
+            }
+        }
+    }
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id.clone(),
+                PostSummary {
+                    comment_count: comment_counts.get(&row.id).copied().unwrap_or(0),
+                    reaction_count: reaction_counts.get(&row.id).copied().unwrap_or(0),
+                    my_reaction: my_reactions.get(&row.id).cloned(),
+                    attachments: attachments.remove(&row.id).unwrap_or_default(),
+                    id: row.id,
+                    author_id: row.author_id,
+                    author_name: row.author_name,
+                    body: row.body,
+                    node_kind: row.node_kind,
+                    node_id: row.node_id,
+                    created_at: row.created_at,
+                },
+            )
+        })
+        .collect())
+}
+
+pub(crate) async fn load_node_summaries(
+    db: &Db,
+    keys: &[(String, String)],
+) -> AppResult<HashMap<(String, String), NodeSummary>> {
+    let mut out = HashMap::new();
+    let file_ids: Vec<&str> = keys
+        .iter()
+        .filter(|(kind, _)| kind == "file")
+        .map(|(_, id)| id.as_str())
+        .collect();
+    let folder_ids: Vec<&str> = keys
+        .iter()
+        .filter(|(kind, _)| kind == "folder")
+        .map(|(_, id)| id.as_str())
+        .collect();
+    if !file_ids.is_empty() {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT f.id, f.name, f.sharing_mode, f.category, v.size_bytes \
+             FROM files f LEFT JOIN versions v ON v.id = f.current_version_id \
+             WHERE f.id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &file_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, String, String, String, Option<i64>)> =
+            query.build_query_as().fetch_all(db.pool()).await?;
+        for (id, name, mode, category, size_bytes) in rows {
+            out.insert(
+                ("file".to_string(), id.clone()),
+                NodeSummary {
+                    kind: "file".to_string(),
+                    id,
+                    name,
+                    sharing_mode: SharingMode::from_db_value(&mode)?,
+                    category: Some(category),
+                    size_bytes,
+                },
+            );
+        }
+    }
+    if !folder_ids.is_empty() {
+        let mut query =
+            sqlx::QueryBuilder::new("SELECT id, name, sharing_mode FROM folders WHERE id IN (");
+        let mut separated = query.separated(", ");
+        for id in &folder_ids {
+            separated.push_bind(*id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<(String, String, String)> =
+            query.build_query_as().fetch_all(db.pool()).await?;
+        for (id, name, mode) in rows {
+            out.insert(
+                ("folder".to_string(), id.clone()),
+                NodeSummary {
+                    kind: "folder".to_string(),
+                    id,
+                    name,
+                    sharing_mode: SharingMode::from_db_value(&mode)?,
+                    category: None,
+                    size_bytes: None,
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,16 +1202,19 @@ mod tests {
         .await
         .expect("publish");
 
-        let types = activity_types(&db).await;
+        // Same-millisecond timestamps make exact order meaningless;
+        // compare as a set.
+        let mut types = activity_types(&db).await;
+        types.sort();
         assert_eq!(
             types,
             vec![
+                "file_shared",
+                "follow_created",
+                "library_content_added",
                 "library_created",
                 "library_joined",
-                "library_content_added",
                 "post_created",
-                "follow_created",
-                "file_shared",
             ]
         );
         // No file names or content in activity details.
@@ -490,5 +1290,302 @@ mod tests {
                 );
             }
         }
+    }
+    async fn make_library(db: &Db, owner: &Actor, name: &str, visibility: Option<&str>) -> String {
+        create_library(
+            db,
+            owner,
+            &RequestMeta::default(),
+            &CreateLibraryRequest {
+                name: name.to_string(),
+                description: String::new(),
+                visibility: visibility.map(str::to_string),
+                membership_policy: None,
+            },
+        )
+        .await
+        .expect("create library")
+        .id
+    }
+
+    async fn make_post(db: &Db, author: &Actor, body: &str) {
+        create_post(
+            db,
+            author,
+            &RequestMeta::default(),
+            &CreatePostRequest {
+                body: body.to_string(),
+                node_kind: None,
+                node_id: None,
+                attachment_file_ids: Vec::new(),
+            },
+        )
+        .await
+        .expect("create post");
+    }
+
+    fn item_types(page: &FeedPage) -> Vec<&'static str> {
+        page.items
+            .iter()
+            .map(|item| item.activity_type.as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn discover_hides_private_selected_and_members_only() {
+        let db = test_db().await;
+        seed_user(&db, "owner-1").await;
+        seed_user(&db, "outsider-1").await;
+        seed_file(&db, "owner-1", "file-selected", "selected").await;
+        seed_file(&db, "owner-1", "file-public", "public").await;
+        let owner = Actor::new("owner-1", false);
+        let outsider = Actor::new("outsider-1", false);
+        let meta = RequestMeta::default();
+
+        let public_lib = make_library(&db, &owner, "Public Lib", None).await;
+        let _members_lib = make_library(&db, &owner, "Secret Lib", Some("members")).await;
+        add_content(
+            &db,
+            &owner,
+            &meta,
+            &public_lib,
+            &AddContentRequest {
+                node_kind: "file".to_string(),
+                node_id: "file-selected".to_string(),
+                section_id: None,
+            },
+        )
+        .await
+        .expect("add selected");
+        add_content(
+            &db,
+            &owner,
+            &meta,
+            &public_lib,
+            &AddContentRequest {
+                node_kind: "file".to_string(),
+                node_id: "file-public".to_string(),
+                section_id: None,
+            },
+        )
+        .await
+        .expect("add public");
+        make_post(&db, &owner, "standalone hello").await;
+        follow(&db, &owner, &meta, "user", "outsider-1")
+            .await
+            .expect("follow");
+
+        let page = wall_feed(&db, &outsider, &Wall::Discover, FeedCategory::All, None, 50)
+            .await
+            .expect("discover");
+        let mut types = item_types(&page);
+        types.sort();
+        // Public library + public file + standalone post only.
+        // No members-only library, no Selected file, no follows.
+        assert_eq!(
+            types,
+            vec!["library_content_added", "library_created", "post_created"]
+        );
+        assert!(
+            page.items
+                .iter()
+                .all(|item| item.node.as_ref().map(|n| n.id.as_str()) != Some("file-selected"))
+        );
+
+        // The owner sees their Selected reference on the library wall.
+        let page = wall_feed(
+            &db,
+            &owner,
+            &Wall::Library(public_lib.clone()),
+            FeedCategory::Files,
+            None,
+            50,
+        )
+        .await
+        .expect("library wall");
+        assert_eq!(page.items.len(), 2);
+
+        // Outsider on the same library wall: public file only.
+        let page = wall_feed(
+            &db,
+            &outsider,
+            &Wall::Library(public_lib),
+            FeedCategory::Files,
+            None,
+            50,
+        )
+        .await
+        .expect("library wall outsider");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.items[0].node.as_ref().map(|n| n.id.as_str()),
+            Some("file-public")
+        );
+
+        // Members-only library wall is a 404 for outsiders.
+        let secret =
+            sqlx::query_scalar::<_, String>("SELECT id FROM libraries WHERE name = 'Secret Lib'")
+                .fetch_one(db.pool())
+                .await
+                .expect("secret id");
+        assert!(
+            wall_feed(
+                &db,
+                &outsider,
+                &Wall::Library(secret),
+                FeedCategory::All,
+                None,
+                50
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn following_wall_only_followed_sources() {
+        let db = test_db().await;
+        seed_user(&db, "alice").await;
+        seed_user(&db, "bob").await;
+        seed_user(&db, "carol").await;
+        let alice = Actor::new("alice", false);
+        let bob = Actor::new("bob", false);
+        let carol = Actor::new("carol", false);
+        let meta = RequestMeta::default();
+
+        make_post(&db, &bob, "bob post").await;
+        make_post(&db, &carol, "carol post").await;
+
+        // Zero follows: empty following wall, discover still works.
+        let page = wall_feed(&db, &alice, &Wall::Following, FeedCategory::All, None, 50)
+            .await
+            .expect("following empty");
+        assert!(page.items.is_empty());
+        let page = wall_feed(&db, &alice, &Wall::Discover, FeedCategory::Posts, None, 50)
+            .await
+            .expect("discover");
+        assert_eq!(page.items.len(), 2);
+
+        follow(&db, &alice, &meta, "user", "bob")
+            .await
+            .expect("follow bob");
+        let page = wall_feed(&db, &alice, &Wall::Following, FeedCategory::All, None, 50)
+            .await
+            .expect("following");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].actor.id, "bob");
+        assert_eq!(
+            page.items[0].post.as_ref().map(|p| p.body.as_str()),
+            Some("bob post")
+        );
+
+        // Personal wall of bob, seen by alice: bob's post only
+        // (alice's follow of bob also appears: it targets bob).
+        let page = wall_feed(
+            &db,
+            &alice,
+            &Wall::Personal("bob".to_string()),
+            FeedCategory::All,
+            None,
+            50,
+        )
+        .await
+        .expect("personal");
+        let mut types = item_types(&page);
+        types.sort();
+        assert_eq!(types, vec!["follow_created", "post_created"]);
+    }
+
+    #[tokio::test]
+    async fn cursor_pagination_is_stable_and_complete() {
+        let db = test_db().await;
+        seed_user(&db, "owner-1").await;
+        seed_user(&db, "reader-1").await;
+        let owner = Actor::new("owner-1", false);
+        let reader = Actor::new("reader-1", false);
+        for i in 0..7 {
+            make_post(&db, &owner, &format!("post {i}")).await;
+        }
+
+        let mut seen: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = wall_feed(
+                &db,
+                &reader,
+                &Wall::Discover,
+                FeedCategory::Posts,
+                cursor.as_deref(),
+                3,
+            )
+            .await
+            .expect("page");
+            seen.extend(page.items.iter().map(|item| item.id.clone()));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 7);
+        let unique: std::collections::HashSet<&String> = seen.iter().collect();
+        assert_eq!(unique.len(), 7, "no repeats across pages");
+
+        // Invalid cursor is a validation error, not a panic/500.
+        assert!(
+            wall_feed(
+                &db,
+                &reader,
+                &Wall::Discover,
+                FeedCategory::All,
+                Some("not-a-cursor"),
+                10,
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn revoking_access_hides_past_activities() {
+        let db = test_db().await;
+        seed_user(&db, "owner-1").await;
+        seed_user(&db, "member-1").await;
+        seed_file(&db, "owner-1", "file-1", "selected").await;
+        let owner = Actor::new("owner-1", false);
+        let member = Actor::new("member-1", false);
+        let meta = RequestMeta::default();
+
+        let library_id = make_library(&db, &owner, "History", None).await;
+        add_content(
+            &db,
+            &owner,
+            &meta,
+            &library_id,
+            &AddContentRequest {
+                node_kind: "file".to_string(),
+                node_id: "file-1".to_string(),
+                section_id: None,
+            },
+        )
+        .await
+        .expect("add content");
+        join_library(&db, &member, &meta, &library_id)
+            .await
+            .expect("join");
+
+        let page = wall_feed(&db, &member, &Wall::Discover, FeedCategory::Files, None, 50)
+            .await
+            .expect("discover member");
+        assert_eq!(page.items.len(), 1);
+
+        // Leaving the library revokes the derived read; the past
+        // activity hides itself on the next read.
+        super::super::libraries::leave_library(&db, &member, &meta, &library_id)
+            .await
+            .expect("leave");
+        let page = wall_feed(&db, &member, &Wall::Discover, FeedCategory::Files, None, 50)
+            .await
+            .expect("discover after leave");
+        assert!(page.items.is_empty());
     }
 }

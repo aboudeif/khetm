@@ -15,6 +15,7 @@ pub mod compression;
 pub mod csrf;
 pub mod envelope;
 pub mod favorites;
+pub mod feed;
 pub mod files;
 pub mod libraries;
 pub mod media;
