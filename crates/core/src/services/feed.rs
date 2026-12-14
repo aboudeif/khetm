@@ -870,9 +870,28 @@ async fn filter_visible(
                                         .contains(&(kind.to_string(), debate.node_id.clone())),
                                 })
                     }),
-                // Contribution producers land later in Stage 4; never
-                // surface rows until their visibility rules exist.
-                ActivityType::ContributionCreated => false,
+                // Stage 4: contribution visibility follows its
+                // content (author/admin always); removed
+                // contributions are admin-only, deleted hidden.
+                ActivityType::ContributionCreated => {
+                    row.target_id
+                        .as_ref()
+                        .and_then(|id| contributions.get(id))
+                        .is_some_and(|contribution| {
+                            contribution.deleted_at.is_none()
+                                && (actor.is_admin
+                                    || (contribution.status == "published"
+                                        && (contribution.author_id == actor.user_id
+                                            || match contribution.node_kind.as_str() {
+                                                "library" => visible_libraries
+                                                    .contains(&contribution.node_id),
+                                                kind => readable.contains(&(
+                                                    kind.to_string(),
+                                                    contribution.node_id.clone(),
+                                                )),
+                                            })))
+                        })
+                }
             };
         if visible {
             kept.push(row);
