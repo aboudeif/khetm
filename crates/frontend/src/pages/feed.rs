@@ -21,8 +21,9 @@ use leptos_router::hooks::use_params_map;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
-    ApiError, DiscoveryResponse, FeedItem, FileItem, PostDetailItem, UnifiedHitItem, create_post,
-    fetch_discovery, fetch_feed, fetch_wall, follow_target, get_post, list_files_all,
+    ApiError, ContributionSummaryItem, DebateSummaryItem, DiscoveryResponse, FeedItem, FileItem,
+    LibrarySummaryItem, LiveSummaryItem, PostDetailItem, PostSummaryItem, UnifiedHitItem,
+    create_post, fetch_discovery, fetch_feed, fetch_wall, follow_target, get_post, list_files_all,
     unfollow_target, unified_search,
 };
 use crate::components::icons::Icon;
@@ -156,283 +157,17 @@ pub fn FeedCard(item: FeedItem) -> impl IntoView {
                 </div>
             </header>
 
-            {post.map(|post| {
-                let attachments = post.attachments.clone();
-                let comment_count: RwSignal<i64> = RwSignal::new(post.comment_count);
-                let comments_open: RwSignal<bool> = RwSignal::new(false);
-                let menu_open: RwSignal<bool> = RwSignal::new(false);
-                let post_href = format!("/posts/{}", post.id);
-                let post_id = StoredValue::new(post.id.clone());
-                view! {
-                    <div class="feed-post">
-                        <p class="feed-post-body" dir="auto">
-                            {post.body.clone()}
-                        </p>
-                        <For
-                            each=move || attachments.clone()
-                            key=|attachment| attachment.file_id.clone()
-                            let:attachment
-                        >
-                            <AttachmentPreview attachment=attachment />
-                        </For>
-                        <div class="feed-card-actions">
-                            <ReactionControl
-                                target_kind="post"
-                                target_id=post.id.clone()
-                                initial_count=post.reaction_count
-                                initial_my_reaction=post.my_reaction.clone()
-                            />
-                            <button
-                                type="button"
-                                class="btn btn-small"
-                                data-testid="post-comments-toggle"
-                                aria-expanded=move || comments_open.get().to_string()
-                                on:click=move |_| {
-                                    comments_open.update(|open| *open = !*open)
-                                }
-                            >
-                                {move || comment_count_label(comment_count.get())}
-                            </button>
-                            <span class="post-more-wrap">
-                                <button
-                                    type="button"
-                                    class="btn btn-small"
-                                    data-testid="post-more-actions"
-                                    aria-haspopup="true"
-                                    aria-expanded=move || menu_open.get().to_string()
-                                    on:click=move |_| {
-                                        menu_open.update(|open| *open = !*open)
-                                    }
-                                >
-                                    {move || tr("post.more_actions")}
-                                </button>
-                                <Show when=move || menu_open.get() fallback=|| view! { <></> }>
-                                    <span class="post-more-menu">
-                                        <a class="btn btn-small" href=post_href.clone()>
-                                            {move || tr("post.open")}
-                                        </a>
-                                        <ReportButton
-                                            target_kind="post".to_string()
-                                            target_id=post_id.get_value()
-                                        />
-                                    </span>
-                                </Show>
-                            </span>
-                        </div>
-                        <Show when=move || comments_open.get() fallback=|| view! { <></> }>
-                            <PostComments
-                                post_id=post_id.get_value()
-                                on_count_changed=Callback::new(move |count: i64| {
-                                    comment_count.set(count)
-                                })
-                            />
-                        </Show>
-                    </div>
-                }
-            })}
+            {post.map(|post| view! { <PostCardSection post=post /> })}
 
             {node.map(|node| view! { <NodePreview node=node /> })}
 
-            {library.map(|library| {
-                let href = format!("/libraries/{}", library.id);
-                let members = library.member_count.to_string();
-                let visibility_key = if library.visibility == "members" {
-                    "feed.library_visibility_members"
-                } else {
-                    "feed.library_visibility_public"
-                };
-                view! {
-                    <div class="feed-library">
-                        <p class="feed-card-title">
-                            <Icon kind="library" />
-                            <a href=href dir="auto">
-                                {library.name.clone()}
-                            </a>
-                        </p>
-                        <p class="feed-meta">
-                            {move || tr(visibility_key)}
-                            {" · "}
-                            {
-                                let members = members.clone();
-                                move || {
-                                    tr_params(
-                                        "libraries.members_count",
-                                        &[("count", members.as_str())],
-                                    )
-                                }
-                            }
-                        </p>
-                    </div>
-                }
-            })}
+            {library.map(|library| view! { <LibraryCardSection library=library /> })}
 
-            {live.map(|live| {
-                let viewers = live.viewer_count.to_string();
-                let host_href = format!("/users/{}", live.host_id);
-                let host_name = live.host_name.clone();
-                let status_key = format!("live.status.{}", live.status);
-                view! {
-                    <div class="feed-live">
-                        <p class="feed-card-title">
-                            <span class="live-badge">
-                                {move || tr(&status_key)}
-                            </span>
-                            <strong dir="auto">{live.title.clone()}</strong>
-                        </p>
-                        {(!live.description.is_empty()).then(|| {
-                            view! {
-                                <p class="feed-post-body" dir="auto">
-                                    {live.description.clone()}
-                                </p>
-                            }
-                        })}
-                        <p class="feed-meta">
-                            <a href=host_href dir="auto">
-                                {
-                                    let host_name = host_name.clone();
-                                    move || {
-                                        tr_params(
-                                            "feed.hosted_by",
-                                            &[("name", host_name.as_str())],
-                                        )
-                                    }
-                                }
-                            </a>
-                            {" · "}
-                            {
-                                let viewers = viewers.clone();
-                                move || {
-                                    tr_params(
-                                        "feed.viewers_count",
-                                        &[("count", viewers.as_str())],
-                                    )
-                                }
-                            }
-                            {live.join_url.clone().map(|url| {
-                                view! {
-                                    {" · "}
-                                    <a href=url target="_blank" rel="noopener noreferrer">
-                                        {move || tr("live.external_join")}
-                                    </a>
-                                }
-                            })}
-                        </p>
-                        <div class="feed-card-actions">
-                            <a class="btn btn-small" href="/live">
-                                {move || tr("feed.open_live")}
-                            </a>
-                        </div>
-                    </div>
-                }
-            })}
+            {live.map(|live| view! { <LiveCardSection live=live /> })}
 
-            {debate.map(|debate| {
-                let participants = debate.participant_count.to_string();
-                let arguments = debate.argument_count.to_string();
-                let creator_href = format!("/users/{}", debate.creator_id);
-                let creator_name = debate.creator_name.clone();
-                let status_key = format!("debates.status.{}", debate.status);
-                view! {
-                    <div class="feed-debate">
-                        <p class="feed-card-title">
-                            <span class="debate-chip">{move || tr("feed.debate_chip")}</span>
-                            <span class="feed-kind-chip">{move || tr(&status_key)}</span>
-                            <strong dir="auto">{debate.title.clone()}</strong>
-                        </p>
-                        {(!debate.description.is_empty()).then(|| {
-                            view! {
-                                <p class="feed-post-body" dir="auto">
-                                    {debate.description.clone()}
-                                </p>
-                            }
-                        })}
-                        <p class="feed-meta">
-                            <a href=creator_href dir="auto">
-                                {
-                                    let creator_name = creator_name.clone();
-                                    move || {
-                                        tr_params(
-                                            "feed.created_by",
-                                            &[("name", creator_name.as_str())],
-                                        )
-                                    }
-                                }
-                            </a>
-                            {" · "}
-                            {
-                                let participants = participants.clone();
-                                let arguments = arguments.clone();
-                                move || {
-                                    tr_params(
-                                        "feed.debate_meta",
-                                        &[
-                                            ("participants", participants.as_str()),
-                                            ("arguments", arguments.as_str()),
-                                        ],
-                                    )
-                                }
-                            }
-                        </p>
-                        <div class="feed-card-actions">
-                            <a class="btn btn-small" href="/debates">
-                                {move || tr("feed.open_debates")}
-                            </a>
-                        </div>
-                    </div>
-                }
-            })}
+            {debate.map(|debate| view! { <DebateCardSection debate=debate /> })}
 
-            {contribution.map(|contribution| {
-                let author_href = format!("/users/{}", contribution.author_id);
-                let author_name = contribution.author_name.clone();
-                let kind_key = format!("contributions.kind.{}", contribution.kind);
-                let original_author = contribution.original_author.clone();
-                view! {
-                    <div class="feed-contribution">
-                        <p class="feed-card-title">
-                            <span class="contribution-chip">
-                                {move || tr("feed.contribution_chip")}
-                            </span>
-                            <span class="feed-kind-chip">{move || tr(&kind_key)}</span>
-                            <strong dir="auto">{contribution.title.clone()}</strong>
-                        </p>
-                        <p class="feed-meta">
-                            <a href=author_href dir="auto">
-                                {
-                                    let author_name = author_name.clone();
-                                    move || {
-                                        tr_params(
-                                            "feed.contribution_by",
-                                            &[("author", author_name.as_str())],
-                                        )
-                                    }
-                                }
-                            </a>
-                            {(!original_author.is_empty()).then(|| {
-                                view! {
-                                    {" · "}
-                                    <span dir="auto">
-                                        {
-                                            let original_author = original_author.clone();
-                                            move || {
-                                                tr_params(
-                                                    "feed.original_author",
-                                                    &[("name", original_author.as_str())],
-                                                )
-                                            }
-                                        }
-                                    </span>
-                                }
-                            })}
-                        </p>
-                        <div class="feed-card-actions">
-                            <a class="btn btn-small" href="/contributions">
-                                {move || tr("feed.open_contributions")}
-                            </a>
-                        </div>
-                    </div>
-                }
-            })}
+            {contribution.map(|contribution| view! { <ContributionCardSection contribution=contribution /> })}
 
             {target_user.map(|target| {
                 let href = format!("/users/{}", target.id);
@@ -456,6 +191,312 @@ pub fn FeedCard(item: FeedItem) -> impl IntoView {
                 })
             })}
         </article>
+    }
+}
+
+/// One feed-card section as its own component: besides reuse,
+/// the component boundary keeps each `view!` type shallow —
+/// inlining every section into `FeedCard` made release builds
+/// (trunk + workspace) compile for tens of minutes through
+/// deeply nested tachys view types.
+#[component]
+fn PostCardSection(post: PostSummaryItem) -> impl IntoView {
+    let attachments = post.attachments.clone();
+    let comment_count: RwSignal<i64> = RwSignal::new(post.comment_count);
+    let comments_open: RwSignal<bool> = RwSignal::new(false);
+    let menu_open: RwSignal<bool> = RwSignal::new(false);
+    let post_href = format!("/posts/{}", post.id);
+    let post_id = StoredValue::new(post.id.clone());
+    view! {
+        <div class="feed-post">
+            <p class="feed-post-body" dir="auto">
+                {post.body.clone()}
+            </p>
+            <For
+                each=move || attachments.clone()
+                key=|attachment| attachment.file_id.clone()
+                let:attachment
+            >
+                <AttachmentPreview attachment=attachment />
+            </For>
+            <div class="feed-card-actions">
+                <ReactionControl
+                    target_kind="post"
+                    target_id=post.id.clone()
+                    initial_count=post.reaction_count
+                    initial_my_reaction=post.my_reaction.clone()
+                />
+                <button
+                    type="button"
+                    class="btn btn-small"
+                    data-testid="post-comments-toggle"
+                    aria-expanded=move || comments_open.get().to_string()
+                    on:click=move |_| {
+                        comments_open.update(|open| *open = !*open)
+                    }
+                >
+                    {move || comment_count_label(comment_count.get())}
+                </button>
+                <span class="post-more-wrap">
+                    <button
+                        type="button"
+                        class="btn btn-small"
+                        data-testid="post-more-actions"
+                        aria-haspopup="true"
+                        aria-expanded=move || menu_open.get().to_string()
+                        on:click=move |_| {
+                            menu_open.update(|open| *open = !*open)
+                        }
+                    >
+                        {move || tr("post.more_actions")}
+                    </button>
+                    <Show when=move || menu_open.get() fallback=|| view! { <></> }>
+                        <span class="post-more-menu">
+                            <a class="btn btn-small" href=post_href.clone()>
+                                {move || tr("post.open")}
+                            </a>
+                            <ReportButton
+                                target_kind="post".to_string()
+                                target_id=post_id.get_value()
+                            />
+                        </span>
+                    </Show>
+                </span>
+            </div>
+            <Show when=move || comments_open.get() fallback=|| view! { <></> }>
+                <PostComments
+                    post_id=post_id.get_value()
+                    on_count_changed=Callback::new(move |count: i64| {
+                        comment_count.set(count)
+                    })
+                />
+            </Show>
+        </div>
+    }
+}
+
+/// One feed-card section as its own component: besides reuse,
+/// the component boundary keeps each `view!` type shallow —
+/// inlining every section into `FeedCard` made release builds
+/// (trunk + workspace) compile for tens of minutes through
+/// deeply nested tachys view types.
+#[component]
+fn LibraryCardSection(library: LibrarySummaryItem) -> impl IntoView {
+    let href = format!("/libraries/{}", library.id);
+    let members = library.member_count.to_string();
+    let visibility_key = if library.visibility == "members" {
+        "feed.library_visibility_members"
+    } else {
+        "feed.library_visibility_public"
+    };
+    view! {
+        <div class="feed-library">
+            <p class="feed-card-title">
+                <Icon kind="library" />
+                <a href=href dir="auto">
+                    {library.name.clone()}
+                </a>
+            </p>
+            <p class="feed-meta">
+                {move || tr(visibility_key)}
+                {" · "}
+                {
+                    let members = members.clone();
+                    move || {
+                        tr_params(
+                            "libraries.members_count",
+                            &[("count", members.as_str())],
+                        )
+                    }
+                }
+            </p>
+        </div>
+    }
+}
+
+/// One feed-card section as its own component: besides reuse,
+/// the component boundary keeps each `view!` type shallow —
+/// inlining every section into `FeedCard` made release builds
+/// (trunk + workspace) compile for tens of minutes through
+/// deeply nested tachys view types.
+#[component]
+fn LiveCardSection(live: LiveSummaryItem) -> impl IntoView {
+    let viewers = live.viewer_count.to_string();
+    let host_href = format!("/users/{}", live.host_id);
+    let host_name = live.host_name.clone();
+    let status_key = format!("live.status.{}", live.status);
+    view! {
+        <div class="feed-live">
+            <p class="feed-card-title">
+                <span class="live-badge">
+                    {move || tr(&status_key)}
+                </span>
+                <strong dir="auto">{live.title.clone()}</strong>
+            </p>
+            {(!live.description.is_empty()).then(|| {
+                view! {
+                    <p class="feed-post-body" dir="auto">
+                        {live.description.clone()}
+                    </p>
+                }
+            })}
+            <p class="feed-meta">
+                <a href=host_href dir="auto">
+                    {
+                        let host_name = host_name.clone();
+                        move || {
+                            tr_params(
+                                "feed.hosted_by",
+                                &[("name", host_name.as_str())],
+                            )
+                        }
+                    }
+                </a>
+                {" · "}
+                {
+                    let viewers = viewers.clone();
+                    move || {
+                        tr_params(
+                            "feed.viewers_count",
+                            &[("count", viewers.as_str())],
+                        )
+                    }
+                }
+                {live.join_url.clone().map(|url| {
+                    view! {
+                        {" · "}
+                        <a href=url target="_blank" rel="noopener noreferrer">
+                            {move || tr("live.external_join")}
+                        </a>
+                    }
+                })}
+            </p>
+            <div class="feed-card-actions">
+                <a class="btn btn-small" href="/live">
+                    {move || tr("feed.open_live")}
+                </a>
+            </div>
+        </div>
+    }
+}
+
+/// One feed-card section as its own component: besides reuse,
+/// the component boundary keeps each `view!` type shallow —
+/// inlining every section into `FeedCard` made release builds
+/// (trunk + workspace) compile for tens of minutes through
+/// deeply nested tachys view types.
+#[component]
+fn DebateCardSection(debate: DebateSummaryItem) -> impl IntoView {
+    let participants = debate.participant_count.to_string();
+    let arguments = debate.argument_count.to_string();
+    let creator_href = format!("/users/{}", debate.creator_id);
+    let creator_name = debate.creator_name.clone();
+    let status_key = format!("debates.status.{}", debate.status);
+    view! {
+        <div class="feed-debate">
+            <p class="feed-card-title">
+                <span class="debate-chip">{move || tr("feed.debate_chip")}</span>
+                <span class="feed-kind-chip">{move || tr(&status_key)}</span>
+                <strong dir="auto">{debate.title.clone()}</strong>
+            </p>
+            {(!debate.description.is_empty()).then(|| {
+                view! {
+                    <p class="feed-post-body" dir="auto">
+                        {debate.description.clone()}
+                    </p>
+                }
+            })}
+            <p class="feed-meta">
+                <a href=creator_href dir="auto">
+                    {
+                        let creator_name = creator_name.clone();
+                        move || {
+                            tr_params(
+                                "feed.created_by",
+                                &[("name", creator_name.as_str())],
+                            )
+                        }
+                    }
+                </a>
+                {" · "}
+                {
+                    let participants = participants.clone();
+                    let arguments = arguments.clone();
+                    move || {
+                        tr_params(
+                            "feed.debate_meta",
+                            &[
+                                ("participants", participants.as_str()),
+                                ("arguments", arguments.as_str()),
+                            ],
+                        )
+                    }
+                }
+            </p>
+            <div class="feed-card-actions">
+                <a class="btn btn-small" href="/debates">
+                    {move || tr("feed.open_debates")}
+                </a>
+            </div>
+        </div>
+    }
+}
+
+/// One feed-card section as its own component: besides reuse,
+/// the component boundary keeps each `view!` type shallow —
+/// inlining every section into `FeedCard` made release builds
+/// (trunk + workspace) compile for tens of minutes through
+/// deeply nested tachys view types.
+#[component]
+fn ContributionCardSection(contribution: ContributionSummaryItem) -> impl IntoView {
+    let author_href = format!("/users/{}", contribution.author_id);
+    let author_name = contribution.author_name.clone();
+    let kind_key = format!("contributions.kind.{}", contribution.kind);
+    let original_author = contribution.original_author.clone();
+    view! {
+        <div class="feed-contribution">
+            <p class="feed-card-title">
+                <span class="contribution-chip">
+                    {move || tr("feed.contribution_chip")}
+                </span>
+                <span class="feed-kind-chip">{move || tr(&kind_key)}</span>
+                <strong dir="auto">{contribution.title.clone()}</strong>
+            </p>
+            <p class="feed-meta">
+                <a href=author_href dir="auto">
+                    {
+                        let author_name = author_name.clone();
+                        move || {
+                            tr_params(
+                                "feed.contribution_by",
+                                &[("author", author_name.as_str())],
+                            )
+                        }
+                    }
+                </a>
+                {(!original_author.is_empty()).then(|| {
+                    view! {
+                        {" · "}
+                        <span dir="auto">
+                            {
+                                let original_author = original_author.clone();
+                                move || {
+                                    tr_params(
+                                        "feed.original_author",
+                                        &[("name", original_author.as_str())],
+                                    )
+                                }
+                            }
+                        </span>
+                    }
+                })}
+            </p>
+            <div class="feed-card-actions">
+                <a class="btn btn-small" href="/contributions">
+                    {move || tr("feed.open_contributions")}
+                </a>
+            </div>
+        </div>
     }
 }
 
@@ -687,233 +728,254 @@ pub fn HomePage() -> impl IntoView {
                     </Show>
                 </div>
 
-                <aside class="feed-rail">
-                    <Show
-                        when=move || discovery_error.get().is_some()
-                        fallback=|| view! { <></> }
-                    >
-                        <div class="feed-rail-card list-error">
-                            <p class="error" role="alert">
-                                {move || {
-                                    discovery_error
-                                        .get()
-                                        .map(|err| err.message())
-                                        .unwrap_or_default()
-                                }}
-                            </p>
-                            <button
-                                type="button"
-                                class="btn btn-small"
-                                on:click=move |_| load_discovery.run(())
-                            >
-                                {move || tr("common.retry")}
-                            </button>
-                        </div>
-                    </Show>
-                    {move || {
-                        discovery.get().map(|found| {
-                            let libraries = found.recommended_libraries.clone();
-                            let files = found.trending_files.clone();
-                            let people = found.suggested_people.clone();
-                            let live_now = StoredValue::new(found.live_now.clone());
-                            let debates = StoredValue::new(found.active_debates.clone());
-                            view! {
-                                <div class="feed-rail-card">
-                                    <h2>{tr("feed.recommended_libraries")}</h2>
-                                    <For
-                                        each=move || libraries.clone()
-                                        key=|library| library.id.clone()
-                                        let:library
-                                    >
-                                        {
-                                            let href = format!("/libraries/{}", library.id);
-                                            let members = library.member_count.to_string();
-                                            view! {
-                                                <div class="feed-rail-row">
-                                                    <Icon kind="library" />
-                                                    <span>
-                                                        <a href=href dir="auto">
-                                                            {library.name.clone()}
-                                                        </a>
-                                                        <span class="feed-meta">
-                                                            {
-                                                                let members = members.clone();
-                                                                move || {
-                                                                    tr_params(
-                                                                        "libraries.members_count",
-                                                                        &[(
-                                                                            "count",
-                                                                            members.as_str(),
-                                                                        )],
-                                                                    )
-                                                                }
-                                                            }
-                                                        </span>
-                                                    </span>
-                                                    <FollowButton
-                                                        target_kind="library"
-                                                        target_id=library.id.clone()
-                                                        initial_following=library.is_following
-                                                    />
-                                                </div>
-                                            }
-                                        }
-                                    </For>
-                                </div>
-                                <Show
-                                    when=move || !live_now.get_value().is_empty()
-                                    fallback=|| view! { <></> }
-                                >
-                                    <div class="feed-rail-card">
-                                        <h2>{tr("feed.live_now")}</h2>
-                                        <For
-                                            each=move || live_now.get_value()
-                                            key=|session| session.id.clone()
-                                            let:session
-                                        >
-                                            {
-                                                let viewers = session.viewer_count.to_string();
-                                                view! {
-                                                    <div class="feed-rail-row">
-                                                        <span class="live-badge">
-                                                            {tr("feed.live_badge")}
-                                                        </span>
-                                                        <a href="/live" dir="auto">
-                                                            {session.title.clone()}
-                                                        </a>
-                                                        <span class="feed-meta">
-                                                            {
-                                                                let viewers = viewers.clone();
-                                                                move || {
-                                                                    tr_params(
-                                                                        "feed.viewers_count",
-                                                                        &[(
-                                                                            "count",
-                                                                            viewers.as_str(),
-                                                                        )],
-                                                                    )
-                                                                }
-                                                            }
-                                                        </span>
-                                                    </div>
-                                                }
-                                            }
-                                        </For>
-                                    </div>
-                                </Show>
-                                <Show
-                                    when=move || !debates.get_value().is_empty()
-                                    fallback=|| view! { <></> }
-                                >
-                                    <div class="feed-rail-card">
-                                        <h2>{tr("feed.active_debates")}</h2>
-                                        <For
-                                            each=move || debates.get_value()
-                                            key=|debate| debate.id.clone()
-                                            let:debate
-                                        >
-                                            {
-                                                let participants =
-                                                    debate.participant_count.to_string();
-                                                let arguments =
-                                                    debate.argument_count.to_string();
-                                                view! {
-                                                    <div class="feed-rail-row">
-                                                        <span class="debate-chip">
-                                                            {tr("feed.debate_chip")}
-                                                        </span>
-                                                        <a href="/debates" dir="auto">
-                                                            {debate.title.clone()}
-                                                        </a>
-                                                        <span class="feed-meta">
-                                                            {
-                                                                let participants =
-                                                                    participants.clone();
-                                                                let arguments =
-                                                                    arguments.clone();
-                                                                move || {
-                                                                    tr_params(
-                                                                        "feed.debate_meta",
-                                                                        &[
-                                                                            (
-                                                                                "participants",
-                                                                                participants
-                                                                                    .as_str(),
-                                                                            ),
-                                                                            (
-                                                                                "arguments",
-                                                                                arguments.as_str(),
-                                                                            ),
-                                                                        ],
-                                                                    )
-                                                                }
-                                                            }
-                                                        </span>
-                                                    </div>
-                                                }
-                                            }
-                                        </For>
-                                    </div>
-                                </Show>
-                                <div class="feed-rail-card">
-                                    <h2>{tr("feed.trending_files")}</h2>
-                                    <For
-                                        each=move || files.clone()
-                                        key=|file| file.id.clone()
-                                        let:file
-                                    >
-                                        <NodePreview node=file />
-                                    </For>
-                                </div>
-                                <div class="feed-rail-card">
-                                    <h2>{tr("feed.suggested_people")}</h2>
-                                    <For
-                                        each=move || people.clone()
-                                        key=|person| person.id.clone()
-                                        let:person
-                                    >
-                                        {
-                                            let href = format!("/users/{}", person.id);
-                                            let followers = person.follower_count.to_string();
-                                            view! {
-                                                <div class="feed-rail-row">
-                                                    <ActorAvatar name=person.name.clone() />
-                                                    <span>
-                                                        <a href=href dir="auto">
-                                                            {person.name.clone()}
-                                                        </a>
-                                                        <span class="feed-meta">
-                                                            {
-                                                                let followers =
-                                                                    followers.clone();
-                                                                move || {
-                                                                    tr_params(
-                                                                        "social.followers_count",
-                                                                        &[(
-                                                                            "count",
-                                                                            followers.as_str(),
-                                                                        )],
-                                                                    )
-                                                                }
-                                                            }
-                                                        </span>
-                                                    </span>
-                                                    <FollowButton
-                                                        target_kind="user"
-                                                        target_id=person.id.clone()
-                                                        initial_following=person.is_following
-                                                    />
-                                                </div>
-                                            }
-                                        }
-                                    </For>
-                                </div>
-                            }
-                        })
-                    }}
-                </aside>
+                <DiscoveryRail
+                    discovery=discovery
+                    discovery_error=discovery_error
+                    on_retry=load_discovery
+                />
             </div>
         </section>
+    }
+}
+
+/// Recommendations rail as its own component (view-type depth,
+/// see `PostCardSection`): recommended libraries, live now,
+/// active debates, trending files, suggested people — each row
+/// links somewhere real and follow toggles confirm with the
+/// server before changing state.
+#[component]
+fn DiscoveryRail(
+    discovery: RwSignal<Option<DiscoveryResponse>>,
+    discovery_error: RwSignal<Option<ApiError>>,
+    #[prop(into)] on_retry: Callback<()>,
+) -> impl IntoView {
+    let load_discovery = on_retry;
+    view! {
+        <aside class="feed-rail">
+            <Show
+                when=move || discovery_error.get().is_some()
+                fallback=|| view! { <></> }
+            >
+                <div class="feed-rail-card list-error">
+                    <p class="error" role="alert">
+                        {move || {
+                            discovery_error
+                                .get()
+                                .map(|err| err.message())
+                                .unwrap_or_default()
+                        }}
+                    </p>
+                    <button
+                        type="button"
+                        class="btn btn-small"
+                        on:click=move |_| load_discovery.run(())
+                    >
+                        {move || tr("common.retry")}
+                    </button>
+                </div>
+            </Show>
+            {move || {
+                discovery.get().map(|found| {
+                    let libraries = found.recommended_libraries.clone();
+                    let files = found.trending_files.clone();
+                    let people = found.suggested_people.clone();
+                    let live_now = StoredValue::new(found.live_now.clone());
+                    let debates = StoredValue::new(found.active_debates.clone());
+                    view! {
+                        <div class="feed-rail-card">
+                            <h2>{tr("feed.recommended_libraries")}</h2>
+                            <For
+                                each=move || libraries.clone()
+                                key=|library| library.id.clone()
+                                let:library
+                            >
+                                {
+                                    let href = format!("/libraries/{}", library.id);
+                                    let members = library.member_count.to_string();
+                                    view! {
+                                        <div class="feed-rail-row">
+                                            <Icon kind="library" />
+                                            <span>
+                                                <a href=href dir="auto">
+                                                    {library.name.clone()}
+                                                </a>
+                                                <span class="feed-meta">
+                                                    {
+                                                        let members = members.clone();
+                                                        move || {
+                                                            tr_params(
+                                                                "libraries.members_count",
+                                                                &[(
+                                                                    "count",
+                                                                    members.as_str(),
+                                                                )],
+                                                            )
+                                                        }
+                                                    }
+                                                </span>
+                                            </span>
+                                            <FollowButton
+                                                target_kind="library"
+                                                target_id=library.id.clone()
+                                                initial_following=library.is_following
+                                            />
+                                        </div>
+                                    }
+                                }
+                            </For>
+                        </div>
+                        <Show
+                            when=move || !live_now.get_value().is_empty()
+                            fallback=|| view! { <></> }
+                        >
+                            <div class="feed-rail-card">
+                                <h2>{tr("feed.live_now")}</h2>
+                                <For
+                                    each=move || live_now.get_value()
+                                    key=|session| session.id.clone()
+                                    let:session
+                                >
+                                    {
+                                        let viewers = session.viewer_count.to_string();
+                                        view! {
+                                            <div class="feed-rail-row">
+                                                <span class="live-badge">
+                                                    {tr("feed.live_badge")}
+                                                </span>
+                                                <a href="/live" dir="auto">
+                                                    {session.title.clone()}
+                                                </a>
+                                                <span class="feed-meta">
+                                                    {
+                                                        let viewers = viewers.clone();
+                                                        move || {
+                                                            tr_params(
+                                                                "feed.viewers_count",
+                                                                &[(
+                                                                    "count",
+                                                                    viewers.as_str(),
+                                                                )],
+                                                            )
+                                                        }
+                                                    }
+                                                </span>
+                                            </div>
+                                        }
+                                    }
+                                </For>
+                            </div>
+                        </Show>
+                        <Show
+                            when=move || !debates.get_value().is_empty()
+                            fallback=|| view! { <></> }
+                        >
+                            <div class="feed-rail-card">
+                                <h2>{tr("feed.active_debates")}</h2>
+                                <For
+                                    each=move || debates.get_value()
+                                    key=|debate| debate.id.clone()
+                                    let:debate
+                                >
+                                    {
+                                        let participants =
+                                            debate.participant_count.to_string();
+                                        let arguments =
+                                            debate.argument_count.to_string();
+                                        view! {
+                                            <div class="feed-rail-row">
+                                                <span class="debate-chip">
+                                                    {tr("feed.debate_chip")}
+                                                </span>
+                                                <a href="/debates" dir="auto">
+                                                    {debate.title.clone()}
+                                                </a>
+                                                <span class="feed-meta">
+                                                    {
+                                                        let participants =
+                                                            participants.clone();
+                                                        let arguments =
+                                                            arguments.clone();
+                                                        move || {
+                                                            tr_params(
+                                                                "feed.debate_meta",
+                                                                &[
+                                                                    (
+                                                                        "participants",
+                                                                        participants
+                                                                            .as_str(),
+                                                                    ),
+                                                                    (
+                                                                        "arguments",
+                                                                        arguments.as_str(),
+                                                                    ),
+                                                                ],
+                                                            )
+                                                        }
+                                                    }
+                                                </span>
+                                            </div>
+                                        }
+                                    }
+                                </For>
+                            </div>
+                        </Show>
+                        <div class="feed-rail-card">
+                            <h2>{tr("feed.trending_files")}</h2>
+                            <For
+                                each=move || files.clone()
+                                key=|file| file.id.clone()
+                                let:file
+                            >
+                                <NodePreview node=file />
+                            </For>
+                        </div>
+                        <div class="feed-rail-card">
+                            <h2>{tr("feed.suggested_people")}</h2>
+                            <For
+                                each=move || people.clone()
+                                key=|person| person.id.clone()
+                                let:person
+                            >
+                                {
+                                    let href = format!("/users/{}", person.id);
+                                    let followers = person.follower_count.to_string();
+                                    view! {
+                                        <div class="feed-rail-row">
+                                            <ActorAvatar name=person.name.clone() />
+                                            <span>
+                                                <a href=href dir="auto">
+                                                    {person.name.clone()}
+                                                </a>
+                                                <span class="feed-meta">
+                                                    {
+                                                        let followers =
+                                                            followers.clone();
+                                                        move || {
+                                                            tr_params(
+                                                                "social.followers_count",
+                                                                &[(
+                                                                    "count",
+                                                                    followers.as_str(),
+                                                                )],
+                                                            )
+                                                        }
+                                                    }
+                                                </span>
+                                            </span>
+                                            <FollowButton
+                                                target_kind="user"
+                                                target_id=person.id.clone()
+                                                initial_following=person.is_following
+                                            />
+                                        </div>
+                                    }
+                                }
+                            </For>
+                        </div>
+                    }
+                })
+            }}
+        </aside>
     }
 }
 
