@@ -319,7 +319,9 @@ pub fn HomePage() -> impl IntoView {
                                     >
                                         {
                                             let href = format!("/libraries/{}", library.id);
-                                            let id = library.id.clone();
+                                            // StoredValue is Copy, so the Show
+                                            // children closure stays Fn.
+                                            let id = StoredValue::new(library.id.clone());
                                             let members = library.member_count.to_string();
                                             view! {
                                                 <div class="feed-rail-row">
@@ -341,7 +343,7 @@ pub fn HomePage() -> impl IntoView {
                                                             type="button"
                                                             class="btn btn-small"
                                                             on:click=move |_| {
-                                                                follow_library.run(id.clone())
+                                                                follow_library.run(id.get_value())
                                                             }
                                                         >
                                                             {tr("social.follow")}
