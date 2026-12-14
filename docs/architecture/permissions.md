@@ -26,7 +26,7 @@ point. No access path may invent its own authorization logic.
 - **Private** — only the owner (and admins) can access. No external
   sharing, no library references (Stage 2).
 - **Selected** — shared with specific users (grants / direct rules)
-  and, from Stage 2, libraries as dynamic membership groups.
+  and libraries as dynamic membership groups.
 - **Public** — readable by everyone, including anonymous callers.
 
 Migration 0035 backfills: nodes with an existing grant or a live
@@ -57,7 +57,12 @@ Allow sources, by capability:
   implied (unresolved decision #5) — it needs an explicit
   public-subject allow rule, a grant, or ownership.
 - Explicit allow rules for the user, for a library the user belongs
-  to (Stage 2), or for the public subject (Public mode only).
+  to (live membership), or for the public subject (Public mode
+  only).
+- Library membership (Stage 2): a Selected/Public node referenced
+  by a library the caller belongs to — directly or via an ancestor
+  folder — is readable by that member. Read only; download needs
+  an explicit allow. See `docs/architecture/libraries.md`.
 
 ### Evaluation order (`can`)
 1. Node missing or trashed → no access.

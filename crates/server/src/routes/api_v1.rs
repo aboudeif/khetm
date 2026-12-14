@@ -168,9 +168,15 @@ async fn move_node_handler(
             enrich_file_favorites(&state.db, &user.id, std::slice::from_mut(file)).await?;
         }
         ListItem::Folder(folder) => {
-            enrich_folder_aggregates(&state.db, &user.id, std::slice::from_mut(folder), false)
+            enrich_folder_aggregates(
+                &state.db,
+                &user.id,
+                std::slice::from_mut(&mut **folder),
+                false,
+            )
+            .await?;
+            enrich_folder_favorites(&state.db, &user.id, std::slice::from_mut(&mut **folder))
                 .await?;
-            enrich_folder_favorites(&state.db, &user.id, std::slice::from_mut(folder)).await?;
         }
     }
     Ok(Json(serde_json::to_value(item)?))

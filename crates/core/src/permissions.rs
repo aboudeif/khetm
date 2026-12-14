@@ -9,8 +9,8 @@
 //!
 //! Model summary:
 //! - Each file/folder has a [`SharingMode`]: Private (owner only),
-//!   Selected (specific users, and from Stage 2 libraries as dynamic
-//!   membership groups), or Public (readable by everyone).
+//!   Selected (specific users, and libraries as dynamic membership
+//!   groups), or Public (readable by everyone).
 //! - Capabilities ([`Capability`]) are independent: read does not
 //!   imply download. Read and Download are enforced now; the rest of
 //!   the catalog is defined with an explicit default (deny unless an
@@ -129,9 +129,8 @@ impl Capability {
     }
 }
 
-/// Who a permission rule applies to. Library subjects are defined
-/// now and enforced from Stage 2 (libraries do not exist yet, so no
-/// library rule can match a caller today).
+/// Who a permission rule applies to. Library subjects match every
+/// current member of that library, evaluated live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubjectKind {
@@ -216,10 +215,15 @@ pub struct AccessFacts {
     /// Recipient-grant role on the node, if any (direct or inherited).
     pub grant_role: Option<GrantRole>,
     /// Explicit rules applicable to this caller: their user rules,
-    /// rules for libraries they belong to (Stage 2), and — in Public
-    /// mode — public-subject rules. Each entry is
-    /// (capability, effect); subject filtering happens at load time.
+    /// rules for libraries they belong to, and — in Public mode —
+    /// public-subject rules. Each entry is (capability, effect);
+    /// subject filtering happens at load time.
     pub rules: Vec<(Capability, Effect)>,
+    /// The caller is a member of a library that references this node
+    /// (or an ancestor folder). Grants Read only, and only outside
+    /// Private mode; Download through a library needs an explicit
+    /// library-subject allow rule.
+    pub library_read: bool,
 }
 
 /// Pure permission decision (master plan §5.3 + §5.5).
@@ -252,6 +256,13 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
     }
     if facts.mode == SharingMode::Private {
         return false;
+    }
+    // Library membership is a dynamic access group (plan §5.2): a
+    // Selected (or Public) node referenced by a library the caller
+    // belongs to is readable by that member. Read only — download
+    // needs an explicit allow source.
+    if facts.library_read && capability == Capability::Read {
+        return true;
     }
     // Public mode: read for everyone, anonymous included. Download
     // and every other capability need another allow source
@@ -334,9 +345,9 @@ pub async fn can(
         }
         None => (false, false, None),
     };
-    // Applicable explicit rules: the caller's user rules always;
-    // public-subject rules only in Public mode. Library-subject rules
-    // join here in Stage 2, evaluated against live membership.
+    // Applicable explicit rules: the caller's user rules, rules for
+    // libraries the caller currently belongs to (live membership,
+    // plan §5.2), and — in Public mode — public-subject rules.
     let mut rules: Vec<(Capability, Effect)> = Vec::new();
     if node.mode != SharingMode::Private && !is_owner && !is_admin {
         let rows: Vec<(String, String)> = match actor {
@@ -345,10 +356,13 @@ pub async fn can(
                     "SELECT capability, effect FROM permission_rules \
                      WHERE node_kind = ? AND node_id = ? AND ( \
                        (subject_kind = 'user' AND subject_id = ?) \
+                       OR (subject_kind = 'library' AND subject_id IN \
+                           (SELECT library_id FROM library_members WHERE user_id = ?)) \
                        OR (subject_kind = 'public' AND ? = 'public'))",
                 )
                 .bind(node_kind)
                 .bind(node_id)
+                .bind(&actor.user_id)
                 .bind(&actor.user_id)
                 .bind(node.mode.as_str())
                 .fetch_all(db.pool())
@@ -374,6 +388,12 @@ pub async fn can(
             ));
         }
     }
+    let library_read = match actor {
+        Some(actor) if !is_owner && !is_admin && node.mode != SharingMode::Private => {
+            library_reference_read(db, &actor.user_id, node_kind, node_id).await?
+        }
+        _ => false,
+    };
     Ok(evaluate(
         &AccessFacts {
             mode: node.mode,
@@ -384,9 +404,66 @@ pub async fn can(
             is_authenticated: actor.is_some(),
             grant_role,
             rules,
+            library_read,
         },
         capability,
     ))
+}
+
+/// Whether `user_id` belongs to a library referencing this node or
+/// an ancestor folder of it (plan §5.2). Evaluated live on every
+/// check: joining grants, leaving/removal/unreferencing revokes, on
+/// the next access. Folder references cover their subtree, mirroring
+/// grant inheritance.
+async fn library_reference_read(
+    db: &Db,
+    user_id: &str,
+    node_kind: &str,
+    node_id: &str,
+) -> AppResult<bool> {
+    let readable: bool = match node_kind {
+        "file" => {
+            sqlx::query_scalar(
+                "WITH RECURSIVE anc(id) AS ( \
+                   SELECT folder_id FROM files WHERE id = ? \
+                   UNION ALL \
+                   SELECT f.parent_id FROM folders f JOIN anc ON f.id = anc.id \
+                   WHERE f.parent_id IS NOT NULL) \
+                 SELECT EXISTS( \
+                   SELECT 1 FROM library_content_references r \
+                   JOIN library_members m ON m.library_id = r.library_id \
+                   WHERE m.user_id = ? AND ( \
+                     (r.node_kind = 'file' AND r.node_id = ?) \
+                     OR (r.node_kind = 'folder' AND r.node_id IN (SELECT id FROM anc))))",
+            )
+            .bind(node_id)
+            .bind(user_id)
+            .bind(node_id)
+            .fetch_one(db.pool())
+            .await?
+        }
+        "folder" => {
+            sqlx::query_scalar(
+                "WITH RECURSIVE anc(id) AS ( \
+                   SELECT ? \
+                   UNION ALL \
+                   SELECT f.parent_id FROM folders f JOIN anc ON f.id = anc.id \
+                   WHERE f.parent_id IS NOT NULL) \
+                 SELECT EXISTS( \
+                   SELECT 1 FROM library_content_references r \
+                   JOIN library_members m ON m.library_id = r.library_id \
+                   WHERE m.user_id = ? \
+                     AND r.node_kind = 'folder' \
+                     AND r.node_id IN (SELECT id FROM anc))",
+            )
+            .bind(node_id)
+            .bind(user_id)
+            .fetch_one(db.pool())
+            .await?
+        }
+        _ => return Err(AppError::validation_failed("share.invalid_node_kind")),
+    };
+    Ok(readable)
 }
 
 /// Whether a share link on this node may serve content: the node
@@ -458,8 +535,9 @@ async fn sharing_event(
 }
 
 /// Set a node's sharing mode. Owner or admin only. Setting
-/// `private` makes existing grants/links inert (nothing is deleted);
-/// Stage 2 adds the library-reference guard on top of this.
+/// `private` makes existing grants/links inert (nothing is
+/// deleted), but is refused while a library references the node
+/// (plan §6: remove it from all libraries first).
 pub async fn set_sharing_mode(
     db: &Db,
     actor: &Actor,
@@ -469,6 +547,11 @@ pub async fn set_sharing_mode(
 ) -> AppResult<SharingMode> {
     let (node_kind, node) = resolve_node(db, node_id).await?.ok_or(AppError::NotFound)?;
     require_owner_or_admin(actor, &node)?;
+    if mode == SharingMode::Private
+        && crate::services::libraries::node_is_referenced(db, node_kind, node_id).await?
+    {
+        return Err(AppError::validation_failed("sharing.referenced_by_library"));
+    }
     // Build the audit event before opening the write transaction:
     // its snapshot reads must not run against the pool while the
     // transaction holds the write lock.
@@ -715,6 +798,7 @@ mod tests {
             is_authenticated: true,
             grant_role: None,
             rules: Vec::new(),
+            library_read: false,
         }
     }
 
@@ -799,6 +883,20 @@ mod tests {
         f.grant_role = Some(GrantRole::Viewer);
         f.rules = vec![(Capability::Download, Effect::Deny)];
         assert!(evaluate(&f, Capability::Download));
+    }
+
+    #[test]
+    fn library_membership_grants_read_not_download() {
+        let mut f = facts(SharingMode::Selected);
+        f.library_read = true;
+        assert!(evaluate(&f, Capability::Read));
+        assert!(!evaluate(&f, Capability::Download));
+        // An explicit library-subject allow rule adds download.
+        f.rules = vec![(Capability::Download, Effect::Allow)];
+        assert!(evaluate(&f, Capability::Download));
+        // Private is never pierced by library membership.
+        f.mode = SharingMode::Private;
+        assert!(!evaluate(&f, Capability::Read));
     }
 
     #[test]

@@ -294,6 +294,12 @@ fn default_thumbnail_status() -> String {
     THUMBNAIL_STATUS_NONE.to_string()
 }
 
+/// Serde default for `sharing_mode` on node DTOs: `private` (the
+/// Stage 1 default) for payloads that predate the field.
+fn default_sharing_mode() -> String {
+    "private".to_string()
+}
+
 /// One file row, as returned by the API (current version number and size
 /// joined from the `versions` table; `None` while a file has no version,
 /// which only happens for a row created outside this service).
@@ -392,6 +398,9 @@ pub struct FileDto {
     /// The actions the caller may take on this file.
     #[serde(default)]
     pub capabilities: Capabilities,
+    /// Sharing mode (Stage 1): `private` | `selected` | `public`.
+    #[serde(default = "default_sharing_mode")]
+    pub sharing_mode: String,
     pub is_deleted: bool,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
@@ -426,6 +435,9 @@ pub struct FolderDto {
     /// enriched on listings, `false` for a plain single-row fetch).
     #[serde(default)]
     pub is_favorite: bool,
+    /// Sharing mode (Stage 1): `private` | `selected` | `public`.
+    #[serde(default = "default_sharing_mode")]
+    pub sharing_mode: String,
     pub is_deleted: bool,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
@@ -443,7 +455,7 @@ pub struct FolderDto {
 #[derive(Debug, Clone)]
 pub enum ListItem {
     File(Box<FileDto>),
-    Folder(FolderDto),
+    Folder(Box<FolderDto>),
 }
 
 impl Serialize for ListItem {
@@ -516,6 +528,7 @@ pub(crate) struct FileRow {
     size_bytes: Option<i64>,
     /// BLAKE3 hash of the current version's blob.
     checksum: Option<String>,
+    sharing_mode: String,
     is_deleted: i64,
     deleted_at: Option<i64>,
     created_at: i64,
@@ -584,6 +597,7 @@ impl From<FileRow> for FileDto {
             is_favorite: false,
             unread_comment_count: 0,
             capabilities: Capabilities::for_file(is_deleted),
+            sharing_mode: row.sharing_mode,
             is_deleted,
             deleted_at: row.deleted_at,
             created_at: row.created_at,
@@ -599,6 +613,7 @@ struct FolderRow {
     owner_id: String,
     name: String,
     version: i64,
+    sharing_mode: String,
     is_deleted: i64,
     deleted_at: Option<i64>,
     created_at: i64,
@@ -620,6 +635,7 @@ impl From<FolderRow> for FolderDto {
             size_bytes: 0,
             capabilities: Capabilities::for_folder(is_deleted, is_root),
             is_favorite: false,
+            sharing_mode: row.sharing_mode,
             is_deleted,
             deleted_at: row.deleted_at,
             created_at: row.created_at,
@@ -639,7 +655,7 @@ pub(crate) const FILE_COLUMNS: &str = "f.id, f.folder_id, f.owner_id, f.name, \
     (SELECT fc.classification FROM file_classifications fc WHERE fc.file_id = f.id) AS classification, \
     f.current_version_id, \
     v.version AS current_version, f.metadata_version AS version, v.size_bytes AS size_bytes, \
-    v.blob_hash AS checksum, \
+    v.blob_hash AS checksum, f.sharing_mode, \
     f.is_deleted, f.deleted_at, f.created_at, f.updated_at";
 /// Join fragment for the current version of a file row.
 const FILE_VERSION_JOIN: &str = "FROM files f LEFT JOIN versions v ON v.id = f.current_version_id";
@@ -853,7 +869,7 @@ pub async fn get_item(db: &Db, actor: &Actor, id: &str) -> AppResult<ListItem> {
             folder.capabilities = Capabilities::for_granted_folder(role);
         }
     }
-    Ok(ListItem::Folder(folder))
+    Ok(ListItem::Folder(Box::new(folder)))
 }
 
 /// The caller's root folder (the single `parent_id IS NULL` folder), or
@@ -900,6 +916,7 @@ pub async fn ensure_root_folder(db: &Db, owner_id: &str) -> AppResult<FolderDto>
         size_bytes: 0,
         capabilities: Capabilities::for_folder(false, true),
         is_favorite: false,
+        sharing_mode: default_sharing_mode(),
         is_deleted: false,
         deleted_at: None,
         created_at: now_ms,
@@ -996,6 +1013,7 @@ pub async fn create_folder(
         size_bytes: 0,
         capabilities: Capabilities::for_folder(false, false),
         is_favorite: false,
+        sharing_mode: default_sharing_mode(),
         is_deleted: false,
         deleted_at: None,
         created_at: now_ms,
@@ -1344,7 +1362,7 @@ pub async fn list_favorite_folders(
 ) -> AppResult<Vec<(FolderDto, i64)>> {
     let rows = sqlx::query(
         "SELECT fo.id, fo.parent_id, fo.owner_id, fo.name, fo.version, \
-         fo.is_deleted, fo.deleted_at, fo.created_at, fo.updated_at, \
+         fo.sharing_mode, fo.is_deleted, fo.deleted_at, fo.created_at, fo.updated_at, \
          fav.created_at AS favorited_at \
          FROM favorites fav JOIN folders fo ON fo.id = fav.folder_id \
          WHERE fav.user_id = ? AND fav.folder_id IS NOT NULL \
@@ -1560,6 +1578,7 @@ struct FolderSizeRow {
     deleted_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
+    sharing_mode: String,
     agg_size: i64,
 }
 
@@ -1582,6 +1601,7 @@ impl FolderSizeRow {
                 size_bytes: agg_size,
                 capabilities: Capabilities::for_folder(is_deleted, is_root),
                 is_favorite: false,
+                sharing_mode: self.sharing_mode,
                 is_deleted,
                 deleted_at: self.deleted_at,
                 created_at: self.created_at,
@@ -2116,7 +2136,7 @@ pub async fn list_children(
             NodeSortKey::Name => SortKeyValue::Text(folder.name.clone()),
             NodeSortKey::Size => SortKeyValue::Num(agg_size),
         };
-        merged.push((ListItem::Folder(folder), key));
+        merged.push((ListItem::Folder(Box::new(folder)), key));
     }
     for file in files {
         let key = match sort {
@@ -2478,7 +2498,7 @@ pub async fn move_node(
         return Err(AppError::NotFound);
     }
     if folder.parent_id.as_deref() == Some(target_parent.as_str()) {
-        return Ok(ListItem::Folder(folder));
+        return Ok(ListItem::Folder(Box::new(folder)));
     }
     let moved = rename_or_move_folder(
         db,
@@ -2490,7 +2510,7 @@ pub async fn move_node(
         base_version,
     )
     .await?;
-    Ok(ListItem::Folder(moved))
+    Ok(ListItem::Folder(Box::new(moved)))
 }
 
 /// The breadcrumb path of a file or a folder (Phase 1 item 1.6,
