@@ -247,6 +247,57 @@ pub fn format_datetime_ms(ms: i64) -> String {
     )
 }
 
+/// Localized relative timestamp for feed cards and comments
+/// (Phase UI-2): "just now", then minutes/hours/days ago from the
+/// `time.*` locale keys (singular/plural), falling back to the
+/// localized short date at a week or older. Pure: `now_ms` is a
+/// parameter so host unit tests cover every band; components call
+/// [`format_relative_now_ms`]. A future timestamp (clock skew)
+/// reads as "just now", never a negative age.
+pub fn format_relative_ms(now_ms: i64, then_ms: i64) -> String {
+    let elapsed = now_ms.saturating_sub(then_ms);
+    if elapsed < MILLIS_PER_MINUTE {
+        tr_now("time.just_now")
+    } else if elapsed < MILLIS_PER_HOUR {
+        let minutes = elapsed / MILLIS_PER_MINUTE;
+        if minutes == 1 {
+            tr_now("time.minutes_ago_one")
+        } else {
+            tr_params_now("time.minutes_ago_other", &[("count", &minutes.to_string())])
+        }
+    } else if elapsed < MILLIS_PER_DAY {
+        let hours = elapsed / MILLIS_PER_HOUR;
+        if hours == 1 {
+            tr_now("time.hours_ago_one")
+        } else {
+            tr_params_now("time.hours_ago_other", &[("count", &hours.to_string())])
+        }
+    } else if elapsed < 7 * MILLIS_PER_DAY {
+        let days = elapsed / MILLIS_PER_DAY;
+        if days == 1 {
+            tr_now("time.days_ago_one")
+        } else {
+            tr_params_now("time.days_ago_other", &[("count", &days.to_string())])
+        }
+    } else {
+        format_short_date_ms(then_ms)
+    }
+}
+
+/// [`format_relative_ms`] against the browser clock. On host
+/// builds (unit tests) there is no browser clock, so the timestamp
+/// itself is "now"; tests use the pure function directly.
+pub fn format_relative_now_ms(then_ms: i64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        format_relative_ms(js_sys::Date::now() as i64, then_ms)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        format_relative_ms(then_ms, then_ms)
+    }
+}
+
 /// Folder item count with proper singular/plural, e.g. `1 file` /
 /// `5 files` (locale keys `folder.items_one` / `folder.items_other`).
 pub fn format_item_count(count: u64) -> String {
@@ -394,6 +445,27 @@ mod tests {
             "Feb 29, 2024 at 12:00 PM"
         );
         assert_eq!(format_datetime_ms(0), "Jan 01, 1970 at 12:00 AM");
+    }
+
+    #[test]
+    fn relative_times_cover_every_band() {
+        // Host tests run with the default (English) locale.
+        let now = 1_796_750_100_000_i64;
+        assert_eq!(format_relative_ms(now, now), "just now");
+        assert_eq!(format_relative_ms(now, now - 59_000), "just now");
+        // Clock skew: a future timestamp is never a negative age.
+        assert_eq!(format_relative_ms(now, now + 60_000), "just now");
+        assert_eq!(format_relative_ms(now, now - 60_000), "1 minute ago");
+        assert_eq!(format_relative_ms(now, now - 5 * 60_000), "5 minutes ago");
+        assert_eq!(format_relative_ms(now, now - 3_600_000), "1 hour ago");
+        assert_eq!(format_relative_ms(now, now - 3 * 3_600_000), "3 hours ago");
+        assert_eq!(format_relative_ms(now, now - 86_400_000), "1 day ago");
+        assert_eq!(format_relative_ms(now, now - 6 * 86_400_000), "6 days ago");
+        // A week or older falls back to the localized short date.
+        assert_eq!(
+            format_relative_ms(now, now - 7 * 86_400_000),
+            format_short_date_ms(now - 7 * 86_400_000)
+        );
     }
 
     #[test]

@@ -16,13 +16,24 @@ use crate::api::{
     block_user, create_library, decide_join_request, fetch_contributions, follow_target,
     get_library, get_public_profile, invite_member, join_library, leave_library, list_followers,
     list_join_requests, list_libraries, list_library_content, list_library_members,
-    list_library_sections, list_my_following, lookup_user_by_email, my_invitations, report_target,
+    list_library_sections, list_my_following, lookup_user_by_email, my_invitations,
     request_join_library, respond_invitation, transfer_ownership, unfollow_target,
     upload_library_cover,
 };
 use crate::components::icons::Icon;
+use crate::components::social::{ReportButton, sharing_mode_label};
 use crate::i18n::{tr, tr_params};
 use crate::pages::feed::{PostComposer, WallList};
+
+/// One library-list mutation, run through the shared
+/// pending/error/refresh path.
+#[derive(Clone)]
+enum LibraryAction {
+    Join,
+    Leave,
+    Request,
+    Respond(bool),
+}
 
 #[component]
 pub fn LibrariesPage() -> impl IntoView {
@@ -32,6 +43,13 @@ pub fn LibrariesPage() -> impl IntoView {
     let new_name: RwSignal<String> = RwSignal::new(String::new());
     let new_description: RwSignal<String> = RwSignal::new(String::new());
     let invitations: RwSignal<Vec<InvitationItem>> = RwSignal::new(Vec::new());
+    // UI-2 interaction quality: every mutation is single-flight
+    // (pending), failures surface in `error`, and follow state is
+    // tracked locally after a confirmed action because the
+    // library list DTO carries no `is_following` (documented gap).
+    let pending: RwSignal<Option<String>> = RwSignal::new(None);
+    let notice: RwSignal<Option<String>> = RwSignal::new(None);
+    let followed: RwSignal<Vec<String>> = RwSignal::new(Vec::new());
 
     let load: Callback<()> = Callback::new(move |()| {
         loading.set(true);
@@ -49,8 +67,9 @@ pub fn LibrariesPage() -> impl IntoView {
     load.run(());
     let load_invitations: Callback<()> = Callback::new(move |()| {
         spawn_local(async move {
-            if let Ok(items) = my_invitations().await {
-                invitations.set(items);
+            match my_invitations().await {
+                Ok(items) => invitations.set(items),
+                Err(err) => error.set(Some(err)),
             }
         });
     });
@@ -59,9 +78,11 @@ pub fn LibrariesPage() -> impl IntoView {
     let create_click = move |_| {
         let name = new_name.get();
         let description = new_description.get();
-        if name.trim().is_empty() {
+        if name.trim().is_empty() || pending.get().is_some() {
             return;
         }
+        pending.set(Some("create".to_string()));
+        error.set(None);
         spawn_local(async move {
             match create_library(name.trim(), description.trim()).await {
                 Ok(_) => {
@@ -71,41 +92,72 @@ pub fn LibrariesPage() -> impl IntoView {
                 }
                 Err(err) => error.set(Some(err)),
             }
+            pending.set(None);
         });
     };
 
-    let join_click = Callback::new(move |id: String| {
-        spawn_local(async move {
-            if join_library(&id).await.is_ok() {
-                load.run(());
+    // Shared runner for join/leave/request/respond: pending guard,
+    // localized error on failure, list refresh on success.
+    let act: Callback<(String, LibraryAction)> =
+        Callback::new(move |(id, action): (String, LibraryAction)| {
+            if pending.get().is_some() {
+                return;
             }
+            pending.set(Some(id.clone()));
+            error.set(None);
+            notice.set(None);
+            spawn_local(async move {
+                let result = match &action {
+                    LibraryAction::Join => join_library(&id).await.map(|_| ()),
+                    LibraryAction::Leave => leave_library(&id).await,
+                    LibraryAction::Request => request_join_library(&id, "").await.map(|_| ()),
+                    LibraryAction::Respond(accept) => respond_invitation(&id, *accept).await,
+                };
+                match result {
+                    Ok(()) => {
+                        if matches!(action, LibraryAction::Request) {
+                            notice.set(Some(tr("libraries.request_sent")));
+                        }
+                        if matches!(action, LibraryAction::Respond(_)) {
+                            load_invitations.run(());
+                        }
+                        load.run(());
+                    }
+                    Err(err) => error.set(Some(err)),
+                }
+                pending.set(None);
+            });
         });
-    });
-    let leave_click = Callback::new(move |id: String| {
-        spawn_local(async move {
-            if leave_library(&id).await.is_ok() {
-                load.run(());
-            }
-        });
+    let join_click = Callback::new(move |id: String| act.run((id, LibraryAction::Join)));
+    let leave_click = Callback::new(move |id: String| act.run((id, LibraryAction::Leave)));
+    let request_click = Callback::new(move |id: String| act.run((id, LibraryAction::Request)));
+    let respond_click = Callback::new(move |(id, accept): (String, bool)| {
+        act.run((id, LibraryAction::Respond(accept)))
     });
     let follow_click = Callback::new(move |id: String| {
+        if pending.get().is_some() {
+            return;
+        }
+        pending.set(Some(id.clone()));
+        error.set(None);
+        let was_following = followed.get().contains(&id);
         spawn_local(async move {
-            let _ = follow_target("library", &id).await;
-        });
-    });
-    let request_click = Callback::new(move |id: String| {
-        spawn_local(async move {
-            if request_join_library(&id, "").await.is_ok() {
-                load.run(());
+            let result = if was_following {
+                unfollow_target("library", &id).await
+            } else {
+                follow_target("library", &id).await
+            };
+            match result {
+                Ok(()) => followed.update(|ids| {
+                    if was_following {
+                        ids.retain(|candidate| candidate != &id);
+                    } else {
+                        ids.push(id.clone());
+                    }
+                }),
+                Err(err) => error.set(Some(err)),
             }
-        });
-    });
-    let respond_click = Callback::new(move |(id, accept): (String, bool)| {
-        spawn_local(async move {
-            if respond_invitation(&id, accept).await.is_ok() {
-                load_invitations.run(());
-                load.run(());
-            }
+            pending.set(None);
         });
     });
 
@@ -142,6 +194,7 @@ pub fn LibrariesPage() -> impl IntoView {
                                     <button
                                         type="button"
                                         class="btn btn-primary btn-small"
+                                        disabled=move || pending.get().is_some()
                                         on:click=move |_| {
                                             respond_click.run((accept_id.get_value(), true))
                                         }
@@ -151,6 +204,7 @@ pub fn LibrariesPage() -> impl IntoView {
                                     <button
                                         type="button"
                                         class="btn btn-small"
+                                        disabled=move || pending.get().is_some()
                                         on:click=move |_| {
                                             respond_click.run((decline_id.get_value(), false))
                                         }
@@ -183,12 +237,18 @@ pub fn LibrariesPage() -> impl IntoView {
                     type="button"
                     class="btn btn-primary"
                     data-testid="library-create"
+                    disabled=move || pending.get().is_some()
                     on:click=create_click
                 >
                     {move || tr("libraries.create")}
                 </button>
             </div>
 
+            <Show when=move || notice.get().is_some() fallback=|| view! { <></> }>
+                <p class="success" role="status">
+                    {move || notice.get().unwrap_or_default()}
+                </p>
+            </Show>
             <Show when=move || loading.get() && libraries.get().is_empty() fallback=|| view! { <></> }>
                 <p class="hint">{move || tr("common.loading")}</p>
             </Show>
@@ -246,6 +306,7 @@ pub fn LibrariesPage() -> impl IntoView {
                                                     <button
                                                         type="button"
                                                         class="btn"
+                                                        disabled=move || pending.get().is_some()
                                                         on:click=move |_| leave_click.run(leave_id.get_value())
                                                     >
                                                         {move || tr("libraries.leave")}
@@ -259,7 +320,9 @@ pub fn LibrariesPage() -> impl IntoView {
                                                 <button
                                                     type="button"
                                                     class="btn btn-primary"
-                                                    disabled=request_pending
+                                                    disabled=move || {
+                                                        request_pending || pending.get().is_some()
+                                                    }
                                                     on:click=move |_| {
                                                         request_click.run(join_id.get_value())
                                                     }
@@ -284,6 +347,7 @@ pub fn LibrariesPage() -> impl IntoView {
                                                 <button
                                                     type="button"
                                                     class="btn btn-primary"
+                                                    disabled=move || pending.get().is_some()
                                                     on:click=move |_| {
                                                         join_click.run(join_id.get_value())
                                                     }
@@ -297,9 +361,23 @@ pub fn LibrariesPage() -> impl IntoView {
                                     <button
                                         type="button"
                                         class="btn"
+                                        data-testid="library-follow-toggle"
+                                        aria-pressed=move || {
+                                            followed
+                                                .get()
+                                                .contains(&follow_id.get_value())
+                                                .to_string()
+                                        }
+                                        disabled=move || pending.get().is_some()
                                         on:click=move |_| follow_click.run(follow_id.get_value())
                                     >
-                                        {move || tr("social.follow")}
+                                        {move || {
+                                            tr(if followed.get().contains(&follow_id.get_value()) {
+                                                "social.unfollow"
+                                            } else {
+                                                "social.follow"
+                                            })
+                                        }}
                                     </button>
                                 </div>
                             </article>
@@ -319,7 +397,6 @@ pub fn LibraryPage() -> impl IntoView {
     let sections: RwSignal<Vec<LibrarySectionItem>> = RwSignal::new(Vec::new());
     let content: RwSignal<Vec<LibraryContentItem>> = RwSignal::new(Vec::new());
     let contributions: RwSignal<Vec<ContributionItem>> = RwSignal::new(Vec::new());
-    let reported: RwSignal<bool> = RwSignal::new(false);
     let wall_reload: RwSignal<u64> = RwSignal::new(0);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
 
@@ -333,14 +410,17 @@ pub fn LibraryPage() -> impl IntoView {
                     }
                     Err(err) => error.set(Some(err)),
                 }
-                if let Ok(items) = list_library_sections(&id).await {
-                    sections.set(items);
+                match list_library_sections(&id).await {
+                    Ok(items) => sections.set(items),
+                    Err(err) => error.set(Some(err)),
                 }
-                if let Ok(items) = list_library_content(&id).await {
-                    content.set(items);
+                match list_library_content(&id).await {
+                    Ok(items) => content.set(items),
+                    Err(err) => error.set(Some(err)),
                 }
-                if let Ok(items) = fetch_contributions("library", &id).await {
-                    contributions.set(items);
+                match fetch_contributions("library", &id).await {
+                    Ok(items) => contributions.set(items),
+                    Err(err) => error.set(Some(err)),
                 }
             });
         }
@@ -375,33 +455,10 @@ pub fn LibraryPage() -> impl IntoView {
                                         {library.description.clone()}
                                     </p>
                                     <p class="library-meta">{members}</p>
-                                    <button
-                                        type="button"
-                                        class="btn btn-small"
-                                        disabled=move || reported.get()
-                                        on:click={
-                                            let id = StoredValue::new(library.id.clone());
-                                            move |_| {
-                                                let target_id = id.get_value();
-                                                spawn_local(async move {
-                                                    if report_target("library", &target_id)
-                                                        .await
-                                                        .is_ok()
-                                                    {
-                                                        reported.set(true);
-                                                    }
-                                                });
-                                            }
-                                        }
-                                    >
-                                        {move || {
-                                            if reported.get() {
-                                                tr("trust.reported")
-                                            } else {
-                                                tr("trust.report")
-                                            }
-                                        }}
-                                    </button>
+                                    <ReportButton
+                                        target_kind="library".to_string()
+                                        target_id=library.id.clone()
+                                    />
                                 </div>
                             </div>
                         </div>
@@ -445,7 +502,12 @@ pub fn LibraryPage() -> impl IntoView {
                                         <span dir="auto">{item.node_name.clone()}</span>
                                     </div>
                                 </td>
-                                <td>{item.sharing_mode.clone()}</td>
+                                <td>
+                                    {
+                                        let mode = item.sharing_mode.clone();
+                                        move || sharing_mode_label(&mode)
+                                    }
+                                </td>
                             </tr>
                         </For>
                     </tbody>
@@ -544,24 +606,39 @@ pub fn ProfilePage() -> impl IntoView {
     });
 
     let blocked: RwSignal<bool> = RwSignal::new(false);
+    let profile_pending: RwSignal<bool> = RwSignal::new(false);
     let block_profile = Callback::new(move |id: String| {
+        if profile_pending.get() {
+            return;
+        }
+        profile_pending.set(true);
+        error.set(None);
         spawn_local(async move {
-            if block_user(&id).await.is_ok() {
-                blocked.set(true);
+            match block_user(&id).await {
+                Ok(()) => blocked.set(true),
+                Err(err) => error.set(Some(err)),
             }
+            profile_pending.set(false);
         });
     });
 
     let toggle_follow = Callback::new(move |profile_item: PublicProfileItem| {
+        if profile_pending.get() {
+            return;
+        }
+        profile_pending.set(true);
+        error.set(None);
         spawn_local(async move {
             let result = if profile_item.is_following {
                 unfollow_target("user", &profile_item.id).await
             } else {
                 follow_target("user", &profile_item.id).await
             };
-            if result.is_ok() {
-                load.run(profile_item.id.clone());
+            match result {
+                Ok(()) => load.run(profile_item.id.clone()),
+                Err(err) => error.set(Some(err)),
             }
+            profile_pending.set(false);
         });
     });
 
@@ -615,6 +692,7 @@ pub fn ProfilePage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class="btn btn-primary"
+                                    disabled=move || profile_pending.get()
                                     on:click=move |_| toggle_follow.run(toggle_item.get_value())
                                 >
                                     {move || {
@@ -629,7 +707,7 @@ pub fn ProfilePage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class="btn"
-                                    disabled=move || blocked.get()
+                                    disabled=move || blocked.get() || profile_pending.get()
                                     on:click={
                                         let id = StoredValue::new(profile_id.clone());
                                         move |_| block_profile.run(id.get_value())
@@ -689,11 +767,15 @@ fn LibraryManage(library: LibraryItem) -> impl IntoView {
     let load: Callback<()> = Callback::new(move |()| {
         let id = library_id.get_value();
         spawn_local(async move {
-            if let Ok(items) = list_library_members(&id).await {
-                members.set(items);
+            match list_library_members(&id).await {
+                Ok(items) => members.set(items),
+                Err(err) => error.set(Some(err)),
             }
-            if manages && let Ok(items) = list_join_requests(&id).await {
-                requests.set(items);
+            if manages {
+                match list_join_requests(&id).await {
+                    Ok(items) => requests.set(items),
+                    Err(err) => error.set(Some(err)),
+                }
             }
         });
     });

@@ -527,17 +527,25 @@ the corresponding UI phase; the frontend must not invent the data.
 
 ### UI-2 — Feed and social interactions
 
-- [ ] Wrappers: post get/list/update/delete, post comments
+Done (see `docs/implementation/ui-2-feed.md` for the record,
+decisions, and remaining contract gaps). Post list/update/delete
+wrappers were not needed by any UI-2 surface and remain for the
+phase that needs them.
+
+- [x] Wrappers: post get, post comments
       list/create/update/delete, reaction set/remove.
-- [ ] FeedCard: avatar (pending contract gap 1), formatted
-      timestamp, attachment preview (pending gap 2), reaction and
-      comment controls with pending/error states, more-actions.
-- [ ] Post detail route + dedicated post-comments component
-      (separate from file `CommentsPanel`).
-- [ ] Composer: searchable attachment picker, preview, publish
-      feedback; file/library association.
-- [ ] Report form (category + details) replacing hardcoded
-      `other`; surface follow/join/report errors everywhere.
+- [x] FeedCard: initials avatar (contract gap 1 stands),
+      localized relative timestamp, attachment preview within
+      gap 2, reaction and comment controls with pending/error
+      states, more-actions.
+- [x] Post detail route (`/posts/:id`) + dedicated
+      post-comments component (separate from file
+      `CommentsPanel`); comments also expand inline on cards.
+- [x] Composer: searchable attachment picker, preview, publish
+      feedback; file/folder/library association.
+- [x] Report form (category + details) replacing hardcoded
+      `other`; follow/join/report errors surfaced everywhere on
+      the touched surfaces.
 
 ### UI-3 — Libraries and profiles
 

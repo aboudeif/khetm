@@ -1,0 +1,922 @@
+//! Shared social components (Phase UI-2): actor identity,
+//! attachment/node previews, reaction controls, the report form,
+//! and the dedicated post-comments component.
+//!
+//! Backend contract notes (documented gaps, audit §5): social
+//! summary DTOs carry no `avatar_url`, so actors render an
+//! initials avatar — never a guessed avatar URL. Post attachments
+//! carry only `{file_id, name, sharing_mode}`, so previews show
+//! the type (from the name's extension), the name, and the
+//! localized sharing mode — no invented size or thumbnail.
+//!
+//! Authorization is the server's: controls render from returned
+//! state (own comment, my reaction), every mutation surfaces a
+//! localized error, and the visible state is refreshed from the
+//! server response after success.
+
+use leptos::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::api::{
+    ApiError, AttachmentItem, NodeSummaryItem, PostCommentItem, create_post_comment,
+    delete_post_comment, list_post_comments, remove_reaction, report_target, set_reaction,
+    update_post_comment, use_session,
+};
+use crate::components::icons::Icon;
+use crate::components::search::item_destination;
+use crate::format::{format_datetime_ms, format_relative_now_ms, format_size, split_file_name};
+use crate::i18n::{tr, tr_params};
+
+/// Initials for the actor avatar fallback: first alphanumeric
+/// character of the first two words, uppercased. `?` when the
+/// name carries none (never an empty avatar).
+pub fn initials_for_name(name: &str) -> String {
+    let mut initials = String::new();
+    for word in name.split_whitespace() {
+        if let Some(ch) = word.chars().find(|ch| ch.is_alphanumeric()) {
+            initials.extend(ch.to_uppercase());
+            if initials.chars().count() >= 2 {
+                break;
+            }
+        }
+    }
+    if initials.is_empty() {
+        "?".to_string()
+    } else {
+        initials
+    }
+}
+
+/// Actor avatar: initials only, because social summary DTOs have
+/// no `avatar_url` (documented contract gap). Decorative — the
+/// adjacent name link carries the identity.
+#[component]
+pub fn ActorAvatar(name: String) -> impl IntoView {
+    view! {
+        <span class="actor-avatar" aria-hidden="true">
+            {initials_for_name(&name)}
+        </span>
+    }
+}
+
+/// Localized sharing-mode label (`private` | `selected` |
+/// `public`); unknown values get a localized unknown label, never
+/// the raw enum text.
+pub fn sharing_mode_label(mode: &str) -> String {
+    match mode {
+        "private" => tr("sharing.private"),
+        "selected" => tr("sharing.selected"),
+        "public" => tr("sharing.public"),
+        _ => tr("sharing.unknown"),
+    }
+}
+
+/// Icon kind for a file name, from its extension. The attachment
+/// DTO has no category/mime, so the extension is all the preview
+/// may honestly use.
+pub fn file_icon_kind(name: &str) -> &'static str {
+    let (_, ext) = split_file_name(name);
+    match ext.map(|ext| ext.to_ascii_lowercase()).as_deref() {
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif") => "image",
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac") => "audio",
+        Some("mp4" | "webm" | "mov" | "mkv" | "avi") => "video",
+        _ => "file",
+    }
+}
+
+/// Uppercase extension badge (`PDF`, `MP3`, …), or the localized
+/// generic file label when the name has no extension.
+pub fn file_type_badge(name: &str) -> String {
+    match split_file_name(name).1 {
+        Some(ext) => ext.to_uppercase(),
+        None => tr("feed.file_type_generic"),
+    }
+}
+
+/// Category guess for safe navigation only (which existing file
+/// view opens the attachment); never rendered as metadata.
+fn navigation_category(name: &str) -> Option<&'static str> {
+    match file_icon_kind(name) {
+        "image" => Some("image"),
+        "audio" => Some("audio"),
+        "video" => Some("video"),
+        _ => None,
+    }
+}
+
+/// One post attachment as a content preview card: type badge,
+/// name, localized sharing mode, safe navigation to the file's
+/// existing view. Only DTO fields are shown.
+#[component]
+pub fn AttachmentPreview(attachment: AttachmentItem) -> impl IntoView {
+    let href = item_destination(
+        "file",
+        navigation_category(&attachment.name),
+        &attachment.file_id,
+        "",
+    );
+    let badge = file_type_badge(&attachment.name);
+    let icon = file_icon_kind(&attachment.name);
+    let sharing = sharing_mode_label(&attachment.sharing_mode);
+    view! {
+        <a class="feed-attachment" data-testid="post-attachment" href=href>
+            <span class="attachment-badge" aria-hidden="true">
+                <Icon kind=icon />
+                <span>{badge}</span>
+            </span>
+            <span class="attachment-main">
+                <span class="attachment-name" dir="auto">
+                    {attachment.name.clone()}
+                </span>
+                <span class="feed-meta">{sharing}</span>
+            </span>
+        </a>
+    }
+}
+
+/// One file/folder activity target as a preview card: icon, name,
+/// localized sharing mode and (for files, when returned) the
+/// formatted size. Navigation uses the existing file views.
+#[component]
+pub fn NodePreview(node: NodeSummaryItem) -> impl IntoView {
+    let href = item_destination(&node.kind, node.category.as_deref(), &node.id, "");
+    let icon = if node.kind == "folder" {
+        "folder"
+    } else {
+        match node.category.as_deref() {
+            Some("image") => "image",
+            Some("audio") => "audio",
+            Some("video") => "video",
+            _ => file_icon_kind(&node.name),
+        }
+    };
+    let badge = if node.kind == "folder" {
+        None
+    } else {
+        Some(file_type_badge(&node.name))
+    };
+    let sharing = sharing_mode_label(&node.sharing_mode);
+    let size = node
+        .size_bytes
+        .filter(|size| *size >= 0)
+        .map(|size| format_size(size as u64));
+    view! {
+        <a class="feed-attachment" data-testid="node-preview" href=href>
+            <span class="attachment-badge" aria-hidden="true">
+                <Icon kind=icon />
+                {badge.map(|badge| view! { <span>{badge}</span> })}
+            </span>
+            <span class="attachment-main">
+                <span class="attachment-name" dir="auto">
+                    {node.name.clone()}
+                </span>
+                <span class="feed-meta">
+                    {sharing}
+                    {size.map(|size| view! { {" · "} {size} })}
+                </span>
+            </span>
+        </a>
+    }
+}
+
+/// The reaction catalog, mirroring the backend `REACTION_KINDS`.
+pub const REACTION_KINDS: [&str; 3] = ["like", "love", "insightful"];
+
+/// Reaction control for one target (`post`, `post_comment`, …):
+/// one toggle per kind plus the total count. Clicking the active
+/// kind removes the reaction; clicking another replaces it.
+/// Pending disables the control; failures show a localized error
+/// and leave the previous state untouched; success adopts the
+/// server's breakdown verbatim.
+#[component]
+pub fn ReactionControl(
+    target_kind: &'static str,
+    target_id: String,
+    initial_count: i64,
+    initial_my_reaction: Option<String>,
+) -> impl IntoView {
+    let count: RwSignal<i64> = RwSignal::new(initial_count);
+    let my_reaction: RwSignal<Option<String>> = RwSignal::new(initial_my_reaction);
+    let pending: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let target_id = StoredValue::new(target_id);
+
+    let toggle = Callback::new(move |kind: &'static str| {
+        if pending.get() {
+            return;
+        }
+        pending.set(true);
+        error.set(None);
+        let removing = my_reaction.get().as_deref() == Some(kind);
+        spawn_local(async move {
+            let result = if removing {
+                remove_reaction(target_kind, &target_id.get_value()).await
+            } else {
+                set_reaction(target_kind, &target_id.get_value(), kind).await
+            };
+            match result {
+                Ok(state) => {
+                    count.set(crate::api::ReactionCountItem::total(&state.reactions));
+                    my_reaction.set(state.my_reaction);
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            pending.set(false);
+        });
+    });
+
+    view! {
+        <span class="reaction-control" data-testid="reaction-control">
+            <span class="reaction-count" data-testid="reaction-count">
+                {move || count.get().to_string()}
+            </span>
+            <For each=move || REACTION_KINDS.to_vec() key=|kind| *kind let:kind>
+                <button
+                    type="button"
+                    class="btn btn-small reaction-btn"
+                    class:active=move || my_reaction.get().as_deref() == Some(kind)
+                    data-testid=format!("reaction-{kind}")
+                    aria-pressed=move || {
+                        (my_reaction.get().as_deref() == Some(kind)).to_string()
+                    }
+                    disabled=move || pending.get()
+                    on:click=move |_| toggle.run(kind)
+                >
+                    {move || tr(&format!("reaction.{kind}"))}
+                </button>
+            </For>
+            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                <span class="error reaction-error" role="alert">
+                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                </span>
+            </Show>
+        </span>
+    }
+}
+
+/// Report categories, mirroring the backend `REPORT_CATEGORIES`.
+pub const REPORT_CATEGORIES: [&str; 5] = ["copyright", "abuse", "spam", "privacy", "other"];
+
+/// Report form for one target: category select + optional
+/// details, with pending/error/success states. Replaces the old
+/// hardcoded-`other` one-click report everywhere it is used.
+#[component]
+pub fn ReportForm(
+    target_kind: String,
+    target_id: String,
+    #[prop(into)] on_close: Callback<()>,
+) -> impl IntoView {
+    let category: RwSignal<String> = RwSignal::new("other".to_string());
+    let details: RwSignal<String> = RwSignal::new(String::new());
+    let pending: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let sent: RwSignal<bool> = RwSignal::new(false);
+    let target_kind = StoredValue::new(target_kind);
+    let target_id = StoredValue::new(target_id);
+
+    let submit = move |_| {
+        if pending.get() || sent.get() {
+            return;
+        }
+        pending.set(true);
+        error.set(None);
+        let category_value = category.get();
+        let details_value = details.get();
+        spawn_local(async move {
+            match report_target(
+                &target_kind.get_value(),
+                &target_id.get_value(),
+                &category_value,
+                details_value.trim(),
+            )
+            .await
+            {
+                Ok(()) => sent.set(true),
+                Err(err) => error.set(Some(err)),
+            }
+            pending.set(false);
+        });
+    };
+
+    view! {
+        <form
+            class="report-form"
+            data-testid="report-form"
+            aria-label=move || tr("trust.report_title")
+            on:submit=move |ev| ev.prevent_default()
+        >
+            <h3>{move || tr("trust.report_title")}</h3>
+            <Show when=move || sent.get() fallback=|| view! { <></> }>
+                <p class="success" role="status" data-testid="report-success">
+                    {move || tr("trust.report_success")}
+                </p>
+            </Show>
+            <Show when=move || !sent.get() fallback=|| view! { <></> }>
+                <label>
+                    {move || tr("trust.report_category")}
+                    <select
+                        data-testid="report-category"
+                        prop:value=move || category.get()
+                        on:change=move |ev| category.set(event_target_value(&ev))
+                    >
+                        <For
+                            each=move || REPORT_CATEGORIES.to_vec()
+                            key=|kind| *kind
+                            let:kind
+                        >
+                            <option value=kind>
+                                {move || tr(&format!("trust.category.{kind}"))}
+                            </option>
+                        </For>
+                    </select>
+                </label>
+                <label>
+                    {move || tr("trust.report_details")}
+                    <textarea
+                        rows="3"
+                        dir="auto"
+                        data-testid="report-details"
+                        placeholder=move || tr("trust.report_details_placeholder")
+                        prop:value=move || details.get()
+                        on:input=move |ev| details.set(event_target_value(&ev))
+                    ></textarea>
+                </label>
+            </Show>
+            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                <p class="error" role="alert">
+                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                </p>
+            </Show>
+            <div class="row-actions">
+                <Show when=move || !sent.get() fallback=|| view! { <></> }>
+                    <button
+                        type="submit"
+                        class="btn btn-primary btn-small"
+                        data-testid="report-submit"
+                        disabled=move || pending.get()
+                        on:click=submit
+                    >
+                        {move || tr("trust.report_submit")}
+                    </button>
+                </Show>
+                <button
+                    type="button"
+                    class="btn btn-small"
+                    data-testid="report-close"
+                    disabled=move || pending.get()
+                    on:click=move |_| on_close.run(())
+                >
+                    {move || tr("common.close")}
+                </button>
+            </div>
+        </form>
+    }
+}
+
+/// A Report button that opens the [`ReportForm`] inline (and
+/// closes it again). Used directly on non-post cards and inside
+/// the post more-actions menu.
+#[component]
+pub fn ReportButton(target_kind: String, target_id: String) -> impl IntoView {
+    let open: RwSignal<bool> = RwSignal::new(false);
+    let target_kind = StoredValue::new(target_kind);
+    let target_id = StoredValue::new(target_id);
+    view! {
+        <span class="report-button-wrap">
+            <button
+                type="button"
+                class="btn btn-small"
+                data-testid="report-open"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|value| *value = !*value)
+            >
+                {move || tr("trust.report")}
+            </button>
+            <Show when=move || open.get() fallback=|| view! { <></> }>
+                <ReportForm
+                    target_kind=target_kind.get_value()
+                    target_id=target_id.get_value()
+                    on_close=Callback::new(move |()| open.set(false))
+                />
+            </Show>
+        </span>
+    }
+}
+
+/// Dedicated post-comments component (plan §5.3): list, create,
+/// one-level replies, edit/delete for the author (or an admin,
+/// matching the server rule), per-comment reactions, and
+/// loading/error/empty states. The list is refetched after every
+/// successful mutation; `on_count_changed` reports the new total
+/// so the owning card's comment count stays honest. Post
+/// comments are a separate resource from file comments — this
+/// never touches the file `CommentsPanel`.
+#[component]
+pub fn PostComments(
+    post_id: String,
+    #[prop(optional)] on_count_changed: Option<Callback<i64>>,
+) -> impl IntoView {
+    let session = use_session();
+    let comments: RwSignal<Vec<PostCommentItem>> = RwSignal::new(Vec::new());
+    let loading: RwSignal<bool> = RwSignal::new(false);
+    let load_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let action_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let draft: RwSignal<String> = RwSignal::new(String::new());
+    let submitting: RwSignal<bool> = RwSignal::new(false);
+    // Inline per-comment UI state, keyed by comment id.
+    let reply_to: RwSignal<Option<String>> = RwSignal::new(None);
+    let reply_draft: RwSignal<String> = RwSignal::new(String::new());
+    let editing: RwSignal<Option<String>> = RwSignal::new(None);
+    let edit_draft: RwSignal<String> = RwSignal::new(String::new());
+    let confirming_delete: RwSignal<Option<String>> = RwSignal::new(None);
+    let busy: RwSignal<Option<String>> = RwSignal::new(None);
+    let post_id = StoredValue::new(post_id);
+    let on_count_changed = StoredValue::new(on_count_changed);
+
+    let load: Callback<()> = Callback::new(move |()| {
+        loading.set(true);
+        spawn_local(async move {
+            match list_post_comments(&post_id.get_value()).await {
+                Ok(items) => {
+                    load_error.set(None);
+                    if let Some(callback) = on_count_changed.get_value() {
+                        callback.run(items.len() as i64);
+                    }
+                    comments.set(items);
+                }
+                Err(err) => load_error.set(Some(err)),
+            }
+            loading.set(false);
+        });
+    });
+    load.run(());
+
+    let submit_new = move |_| {
+        let body = draft.get();
+        if body.trim().is_empty() || submitting.get() {
+            return;
+        }
+        submitting.set(true);
+        action_error.set(None);
+        spawn_local(async move {
+            match create_post_comment(&post_id.get_value(), body.trim(), None).await {
+                Ok(_) => {
+                    draft.set(String::new());
+                    load.run(());
+                }
+                Err(err) => action_error.set(Some(err)),
+            }
+            submitting.set(false);
+        });
+    };
+
+    // Shared mutation runner for reply/edit/delete: marks the
+    // comment busy, surfaces failures, refetches on success.
+    let mutate: Callback<(String, Mutation)> =
+        Callback::new(move |(comment_id, mutation): (String, Mutation)| {
+            if busy.get().is_some() {
+                return;
+            }
+            busy.set(Some(comment_id.clone()));
+            action_error.set(None);
+            spawn_local(async move {
+                let result = match &mutation {
+                    Mutation::Reply(body) => {
+                        create_post_comment(&post_id.get_value(), body, Some(&comment_id))
+                            .await
+                            .map(|_| ())
+                    }
+                    Mutation::Edit(body) => {
+                        update_post_comment(&comment_id, body).await.map(|_| ())
+                    }
+                    Mutation::Delete => delete_post_comment(&comment_id).await,
+                };
+                match result {
+                    Ok(()) => {
+                        reply_to.set(None);
+                        reply_draft.set(String::new());
+                        editing.set(None);
+                        confirming_delete.set(None);
+                        load.run(());
+                    }
+                    Err(err) => action_error.set(Some(err)),
+                }
+                busy.set(None);
+            });
+        });
+
+    view! {
+        <div class="post-comments" data-testid="post-comments">
+            <h3>{move || tr("post.comments")}</h3>
+            <Show
+                when=move || loading.get() && comments.get().is_empty()
+                fallback=|| view! { <></> }
+            >
+                <p class="hint" role="status">
+                    {move || tr("common.loading")}
+                </p>
+            </Show>
+            <Show when=move || load_error.get().is_some() fallback=|| view! { <></> }>
+                <div class="list-error">
+                    <p class="error" role="alert">
+                        {move || {
+                            load_error.get().map(|err| err.message()).unwrap_or_default()
+                        }}
+                    </p>
+                    <button type="button" class="btn btn-small" on:click=move |_| load.run(())>
+                        {move || tr("common.retry")}
+                    </button>
+                </div>
+            </Show>
+            <Show
+                when=move || {
+                    !loading.get() && load_error.get().is_none() && comments.get().is_empty()
+                }
+                fallback=|| view! { <></> }
+            >
+                <p class="hint">{move || tr("post.comments_empty")}</p>
+            </Show>
+            <Show when=move || action_error.get().is_some() fallback=|| view! { <></> }>
+                <p class="error" role="alert">
+                    {move || action_error.get().map(|err| err.message()).unwrap_or_default()}
+                </p>
+            </Show>
+
+            <div class="comment-list">
+                <For
+                    each=move || grouped(&comments.get())
+                    key=|(comment, replies)| {
+                        // Include update markers so an edited comment
+                        // or a new/changed reply re-renders its row
+                        // instead of reusing the keyed view.
+                        let mut key = format!("{}:{}", comment.id, comment.updated_at);
+                        for reply in replies {
+                            key.push_str(&format!(":{}:{}", reply.id, reply.updated_at));
+                        }
+                        key
+                    }
+                    let:group
+                >
+                    {
+                        let (comment, replies) = group;
+                        view! {
+                            <CommentRow
+                                comment=comment
+                                session_user=session
+                                reply_to=reply_to
+                                reply_draft=reply_draft
+                                editing=editing
+                                edit_draft=edit_draft
+                                confirming_delete=confirming_delete
+                                busy=busy
+                                mutate=mutate
+                                is_reply=false
+                            />
+                            <For each=move || replies.clone() key=|c| c.id.clone() let:reply>
+                                <CommentRow
+                                    comment=reply
+                                    session_user=session
+                                    reply_to=reply_to
+                                    reply_draft=reply_draft
+                                    editing=editing
+                                    edit_draft=edit_draft
+                                    confirming_delete=confirming_delete
+                                    busy=busy
+                                    mutate=mutate
+                                    is_reply=true
+                                />
+                            </For>
+                        }
+                    }
+                </For>
+            </div>
+
+            <div class="comment-composer">
+                <textarea
+                    rows="2"
+                    dir="auto"
+                    data-testid="comment-composer-input"
+                    aria-label=move || tr("post.comment_placeholder")
+                    placeholder=move || tr("post.comment_placeholder")
+                    prop:value=move || draft.get()
+                    on:input=move |ev| draft.set(event_target_value(&ev))
+                ></textarea>
+                <button
+                    type="button"
+                    class="btn btn-primary btn-small"
+                    data-testid="comment-submit"
+                    disabled=move || submitting.get() || draft.get().trim().is_empty()
+                    on:click=submit_new
+                >
+                    {move || tr("post.comment_submit")}
+                </button>
+            </div>
+        </div>
+    }
+}
+
+/// One comment mutation, run through the shared busy/error path.
+#[derive(Clone)]
+enum Mutation {
+    Reply(String),
+    Edit(String),
+    Delete,
+}
+
+/// Top-level comments with their replies, in server order.
+fn grouped(comments: &[PostCommentItem]) -> Vec<(PostCommentItem, Vec<PostCommentItem>)> {
+    top_level(comments)
+        .into_iter()
+        .map(|comment| {
+            let replies = replies_of(comments, &comment.id);
+            (comment, replies)
+        })
+        .collect()
+}
+
+/// Top-level comments in server order. Replies whose parent is
+/// missing (deleted parent) render top-level rather than vanish.
+fn top_level(comments: &[PostCommentItem]) -> Vec<PostCommentItem> {
+    let ids: Vec<&str> = comments.iter().map(|comment| comment.id.as_str()).collect();
+    comments
+        .iter()
+        .filter(|comment| match &comment.parent_comment_id {
+            None => true,
+            Some(parent) => !ids.contains(&parent.as_str()),
+        })
+        .cloned()
+        .collect()
+}
+
+fn replies_of(comments: &[PostCommentItem], parent_id: &str) -> Vec<PostCommentItem> {
+    comments
+        .iter()
+        .filter(|comment| comment.parent_comment_id.as_deref() == Some(parent_id))
+        .cloned()
+        .collect()
+}
+
+/// One comment row: identity, relative time, body, reactions, and
+/// reply/edit/delete affordances per authorization (author or
+/// admin, matching the server).
+#[component]
+fn CommentRow(
+    comment: PostCommentItem,
+    session_user: RwSignal<Option<crate::api::UserProfile>>,
+    reply_to: RwSignal<Option<String>>,
+    reply_draft: RwSignal<String>,
+    editing: RwSignal<Option<String>>,
+    edit_draft: RwSignal<String>,
+    confirming_delete: RwSignal<Option<String>>,
+    busy: RwSignal<Option<String>>,
+    mutate: Callback<(String, Mutation)>,
+    is_reply: bool,
+) -> impl IntoView {
+    let comment_id = StoredValue::new(comment.id.clone());
+    let author_href = format!("/users/{}", comment.author_id);
+    let reaction_count = crate::api::ReactionCountItem::total(&comment.reactions);
+    let author_id = comment.author_id.clone();
+    let is_mine = move || {
+        session_user
+            .get()
+            .is_some_and(|user| user.id == author_id || user.role.eq_ignore_ascii_case("admin"))
+    };
+    let is_busy = move || busy.get().as_deref() == Some(comment_id.get_value().as_str());
+    let body_for_edit = comment.body.clone();
+
+    view! {
+        <article
+            class="post-comment"
+            class:post-comment-reply=is_reply
+            data-testid="post-comment"
+        >
+            <header class="feed-card-header">
+                <ActorAvatar name=comment.author_name.clone() />
+                <div>
+                    <a href=author_href dir="auto">
+                        {comment.author_name.clone()}
+                    </a>
+                    <p class="feed-meta">
+                        <time title=format_datetime_ms(comment.created_at)>
+                            {format_relative_now_ms(comment.created_at)}
+                        </time>
+                        {comment
+                            .edited_at
+                            .map(|_| {
+                                view! {
+                                    {" · "}
+                                    {move || tr("post.comment_edited")}
+                                }
+                            })}
+                    </p>
+                </div>
+            </header>
+            <Show
+                when=move || editing.get().as_deref() != Some(comment_id.get_value().as_str())
+                fallback=move || {
+                    view! {
+                        <div class="comment-edit">
+                            <textarea
+                                rows="2"
+                                dir="auto"
+                                data-testid="comment-edit-input"
+                                aria-label=move || tr("common.edit")
+                                prop:value=move || edit_draft.get()
+                                on:input=move |ev| edit_draft.set(event_target_value(&ev))
+                            ></textarea>
+                            <div class="row-actions">
+                                <button
+                                    type="button"
+                                    class="btn btn-primary btn-small"
+                                    data-testid="comment-edit-save"
+                                    disabled=move || {
+                                        is_busy() || edit_draft.get().trim().is_empty()
+                                    }
+                                    on:click=move |_| {
+                                        mutate
+                                            .run((
+                                                comment_id.get_value(),
+                                                Mutation::Edit(edit_draft.get().trim().to_string()),
+                                            ))
+                                    }
+                                >
+                                    {move || tr("common.save")}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn btn-small"
+                                    disabled=is_busy
+                                    on:click=move |_| editing.set(None)
+                                >
+                                    {move || tr("common.cancel")}
+                                </button>
+                            </div>
+                        </div>
+                    }
+                }
+            >
+                <p class="feed-post-body" dir="auto">
+                    {comment.body.clone()}
+                </p>
+            </Show>
+            <div class="feed-card-actions">
+                <ReactionControl
+                    target_kind="post_comment"
+                    target_id=comment.id.clone()
+                    initial_count=reaction_count
+                    initial_my_reaction=comment.my_reaction.clone()
+                />
+                <Show when=move || !is_reply fallback=|| view! { <></> }>
+                    <button
+                        type="button"
+                        class="btn btn-small"
+                        data-testid="comment-reply-open"
+                        disabled=is_busy
+                        on:click=move |_| {
+                            reply_draft.set(String::new());
+                            reply_to.set(Some(comment_id.get_value()));
+                        }
+                    >
+                        {move || tr("post.comment_reply")}
+                    </button>
+                </Show>
+                <Show when=is_mine fallback=|| view! { <></> }>
+                    <button
+                        type="button"
+                        class="btn btn-small"
+                        data-testid="comment-edit"
+                        disabled=is_busy
+                        on:click={
+                            let body = body_for_edit.clone();
+                            move |_| {
+                                edit_draft.set(body.clone());
+                                editing.set(Some(comment_id.get_value()));
+                            }
+                        }
+                    >
+                        {move || tr("common.edit")}
+                    </button>
+                    <Show
+                        when=move || {
+                            confirming_delete.get().as_deref()
+                                != Some(comment_id.get_value().as_str())
+                        }
+                        fallback=move || {
+                            view! {
+                                <span class="comment-delete-confirm">
+                                    {move || tr("post.comment_delete_confirm")}
+                                    <button
+                                        type="button"
+                                        class="btn btn-small"
+                                        data-testid="comment-delete-confirm"
+                                        disabled=is_busy
+                                        on:click=move |_| {
+                                            mutate.run((comment_id.get_value(), Mutation::Delete))
+                                        }
+                                    >
+                                        {move || tr("common.delete")}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-small"
+                                        disabled=is_busy
+                                        on:click=move |_| confirming_delete.set(None)
+                                    >
+                                        {move || tr("common.cancel")}
+                                    </button>
+                                </span>
+                            }
+                        }
+                    >
+                        <button
+                            type="button"
+                            class="btn btn-small"
+                            data-testid="comment-delete"
+                            disabled=is_busy
+                            on:click=move |_| {
+                                confirming_delete.set(Some(comment_id.get_value()))
+                            }
+                        >
+                            {move || tr("common.delete")}
+                        </button>
+                    </Show>
+                </Show>
+            </div>
+            <Show
+                when=move || reply_to.get().as_deref() == Some(comment_id.get_value().as_str())
+                fallback=|| view! { <></> }
+            >
+                <div class="comment-composer">
+                    <textarea
+                        rows="2"
+                        dir="auto"
+                        data-testid="comment-reply-input"
+                        aria-label=move || tr("post.comment_reply_placeholder")
+                        placeholder=move || tr("post.comment_reply_placeholder")
+                        prop:value=move || reply_draft.get()
+                        on:input=move |ev| reply_draft.set(event_target_value(&ev))
+                    ></textarea>
+                    <div class="row-actions">
+                        <button
+                            type="button"
+                            class="btn btn-primary btn-small"
+                            data-testid="comment-reply-submit"
+                            disabled=move || is_busy() || reply_draft.get().trim().is_empty()
+                            on:click=move |_| {
+                                mutate
+                                    .run((
+                                        comment_id.get_value(),
+                                        Mutation::Reply(reply_draft.get().trim().to_string()),
+                                    ))
+                            }
+                        >
+                            {move || tr("post.comment_reply")}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-small"
+                            disabled=is_busy
+                            on:click=move |_| reply_to.set(None)
+                        >
+                            {move || tr("common.cancel")}
+                        </button>
+                    </div>
+                </div>
+            </Show>
+        </article>
+    }
+}
+
+/// Comment-count label for card actions.
+pub fn comment_count_label(count: i64) -> String {
+    tr_params("post.comment_count", &[("count", &count.to_string())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_cover_names_and_fallbacks() {
+        assert_eq!(initials_for_name("Abdallah Aboudeif"), "AA");
+        assert_eq!(initials_for_name("  sara  "), "S");
+        assert_eq!(initials_for_name("عبد الله"), "عا");
+        assert_eq!(initials_for_name(""), "?");
+        assert_eq!(initials_for_name("---"), "?");
+    }
+
+    #[test]
+    fn file_icons_and_badges_follow_the_extension() {
+        assert_eq!(file_icon_kind("report.PDF"), "file");
+        assert_eq!(file_icon_kind("photo.jpg"), "image");
+        assert_eq!(file_icon_kind("track.flac"), "audio");
+        assert_eq!(file_icon_kind("clip.webm"), "video");
+        assert_eq!(file_icon_kind("README"), "file");
+        assert_eq!(file_type_badge("report.pdf"), "PDF");
+        assert_eq!(file_type_badge("archive.tar.gz"), "GZ");
+        // The no-extension badge and the sharing labels go through
+        // `tr`, which needs the locale context a component
+        // provides; they are covered by the locale-key audit and
+        // the Playwright feed spec instead of host unit tests.
+    }
+}
