@@ -137,9 +137,11 @@ pub fn LibrariesPage() -> impl IntoView {
                 <For each=move || libraries.get() key=|library| library.id.clone() let:library>
                     {move || {
                         let href = format!("/libraries/{}", library.id);
-                        let join_id = library.id.clone();
-                        let leave_id = library.id.clone();
-                        let follow_id = library.id.clone();
+                        // StoredValue is Copy, so the For/Show
+                        // closures stay Fn while handlers own ids.
+                        let join_id = StoredValue::new(library.id.clone());
+                        let leave_id = StoredValue::new(library.id.clone());
+                        let follow_id = StoredValue::new(library.id.clone());
                         let is_member = library.is_member;
                         let is_owner = library.is_owner;
                         let members = tr_params(
@@ -161,13 +163,12 @@ pub fn LibrariesPage() -> impl IntoView {
                                     <Show
                                         when=move || !is_member
                                         fallback=move || {
-                                            let leave_id = leave_id.clone();
                                             view! {
                                                 <Show when=move || !is_owner fallback=|| view! { <></> }>
                                                     <button
                                                         type="button"
                                                         class="btn"
-                                                        on:click=move |_| leave_click.run(leave_id.clone())
+                                                        on:click=move |_| leave_click.run(leave_id.get_value())
                                                     >
                                                         {move || tr("libraries.leave")}
                                                     </button>
@@ -178,7 +179,7 @@ pub fn LibrariesPage() -> impl IntoView {
                                         <button
                                             type="button"
                                             class="btn btn-primary"
-                                            on:click=move |_| join_click.run(join_id.clone())
+                                            on:click=move |_| join_click.run(join_id.get_value())
                                         >
                                             {move || tr("libraries.join")}
                                         </button>
@@ -186,7 +187,7 @@ pub fn LibrariesPage() -> impl IntoView {
                                     <button
                                         type="button"
                                         class="btn"
-                                        on:click=move |_| follow_click.run(follow_id.clone())
+                                        on:click=move |_| follow_click.run(follow_id.get_value())
                                     >
                                         {move || tr("social.follow")}
                                     </button>
@@ -366,7 +367,7 @@ pub fn ProfilePage() -> impl IntoView {
                         "social.libraries_count",
                         &[("count", &profile_item.library_count.to_string())],
                     );
-                    let toggle_item = profile_item.clone();
+                    let toggle_item = StoredValue::new(profile_item.clone());
                     let is_self = profile_item.is_self;
                     let is_following = profile_item.is_following;
                     view! {
@@ -394,7 +395,7 @@ pub fn ProfilePage() -> impl IntoView {
                                 <button
                                     type="button"
                                     class="btn btn-primary"
-                                    on:click=move |_| toggle_follow.run(toggle_item.clone())
+                                    on:click=move |_| toggle_follow.run(toggle_item.get_value())
                                 >
                                     {move || {
                                         tr(if is_following {

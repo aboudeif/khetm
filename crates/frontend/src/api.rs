@@ -3073,7 +3073,7 @@ pub struct ItemsResponse<T> {
 }
 
 /// One library (`GET /api/v1/libraries`), with the caller's context.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct LibraryItem {
     pub id: String,
     #[serde(default)]
@@ -3101,7 +3101,7 @@ pub struct LibraryItem {
 }
 
 /// One library section.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct LibrarySectionItem {
     pub id: String,
     #[serde(default)]
@@ -3113,7 +3113,7 @@ pub struct LibrarySectionItem {
 }
 
 /// One content reference inside a library.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct LibraryContentItem {
     pub id: String,
     #[serde(default)]
@@ -3129,7 +3129,7 @@ pub struct LibraryContentItem {
 }
 
 /// A user's public profile (`GET /api/v1/users/{id}/profile`).
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct PublicProfileItem {
     pub id: String,
     #[serde(default)]
