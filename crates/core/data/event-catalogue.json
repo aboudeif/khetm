@@ -96,6 +96,18 @@
       "post_comment.deleted",
       "reaction.added",
       "reaction.removed"
+    ],
+    "live": [
+      "live.created",
+      "live.updated",
+      "live.started",
+      "live.ended",
+      "live.cancelled",
+      "live.deleted",
+      "live.joined",
+      "live.left",
+      "live.message_posted",
+      "live.message_deleted"
     ]
   },
   "description": "Event catalogue for the comprehensive activity log (doc 02 FR-L2). The single source of truth for valid action names (resource.verb). audit::record rejects any action not listed here. Categories follow FR-L2; denied and failed attempts are events too."

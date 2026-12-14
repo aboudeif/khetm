@@ -35,6 +35,7 @@ pub mod files;
 pub mod grants;
 pub mod job_handlers;
 pub mod libraries;
+pub mod live;
 pub mod media;
 pub mod notifications;
 pub mod playlists;

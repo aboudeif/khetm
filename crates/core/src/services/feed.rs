@@ -303,6 +303,28 @@ pub struct PostSummary {
     pub created_at: i64,
 }
 
+/// Live session card summary (Stage 4). Present only when the
+/// caller may see the session (visibility follows its content).
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveSummary {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    /// `scheduled` | `live` | `ended` | `cancelled`.
+    pub status: String,
+    pub host_id: String,
+    pub host_name: String,
+    pub node_kind: String,
+    pub node_id: String,
+    pub viewer_count: i64,
+    pub scheduled_at: Option<i64>,
+    pub started_at: Option<i64>,
+    /// External transport join URL, when the host set one
+    /// (decision #9 seam). Only ever hydrated for viewers who may
+    /// see the session.
+    pub join_url: Option<String>,
+}
+
 /// One feed card: the activity plus hydrated, visibility-checked
 /// summaries. Summaries are only present when the caller may see
 /// the underlying entity.
@@ -315,6 +337,7 @@ pub struct FeedItem {
     pub actor: ActorSummary,
     pub library: Option<LibrarySummary>,
     pub post: Option<PostSummary>,
+    pub live: Option<LiveSummary>,
     pub node: Option<NodeSummary>,
     pub target_user: Option<ActorSummary>,
     pub details: serde_json::Value,
@@ -533,6 +556,16 @@ struct PostFacts {
     deleted_at: Option<i64>,
 }
 
+/// Live session facts needed for visibility, loaded in bulk.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct LiveFacts {
+    id: String,
+    host_id: String,
+    node_kind: String,
+    node_id: String,
+    deleted_at: Option<i64>,
+}
+
 /// Which libraries in `ids` may the caller see? Public, member,
 /// owner, or admin (mirrors `libraries::can_view`).
 pub(crate) async fn visible_library_ids(
@@ -574,6 +607,7 @@ async fn filter_visible(
     let mut node_keys: Vec<(String, String)> = Vec::new();
     let mut library_ids: Vec<String> = Vec::new();
     let mut post_ids: Vec<String> = Vec::new();
+    let mut live_ids: Vec<String> = Vec::new();
     for row in &batch {
         if let (Some(kind), Some(id)) = (&row.node_kind, &row.node_id) {
             node_keys.push((kind.clone(), id.clone()));
@@ -590,6 +624,11 @@ async fn filter_visible(
             && let Some(library_id) = &row.target_id
         {
             library_ids.push(library_id.clone());
+        }
+        if row.target_kind.as_deref() == Some("live_session")
+            && let Some(session_id) = &row.target_id
+        {
+            live_ids.push(session_id.clone());
         }
     }
 
@@ -617,6 +656,28 @@ async fn filter_visible(
                 _ => {}
             }
             posts.insert(post.id.clone(), post);
+        }
+    }
+
+    // Live session facts: associated content adds its own anchors.
+    let mut live_sessions: HashMap<String, LiveFacts> = HashMap::new();
+    if !live_ids.is_empty() {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT id, host_id, node_kind, node_id, deleted_at \
+             FROM live_sessions WHERE id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &live_ids {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<LiveFacts> = query.build_query_as().fetch_all(db.pool()).await?;
+        for session in rows {
+            match session.node_kind.as_str() {
+                "library" => library_ids.push(session.node_id.clone()),
+                kind => node_keys.push((kind.to_string(), session.node_id.clone())),
+            }
+            live_sessions.insert(session.id.clone(), session);
         }
     }
 
@@ -666,11 +727,26 @@ async fn filter_visible(
                 Some("file") => node_readable,
                 _ => false,
             },
-            // Stage 4 producers do not exist yet; never surface
-            // rows of these types until their visibility rules land.
-            ActivityType::LiveStarted
-            | ActivityType::DebateStarted
-            | ActivityType::ContributionCreated => false,
+            // Stage 4: session visibility follows its content
+            // (host/admin always), evaluated live like posts.
+            ActivityType::LiveStarted => {
+                row.target_id
+                    .as_ref()
+                    .and_then(|id| live_sessions.get(id))
+                    .is_some_and(|session| {
+                        session.deleted_at.is_none()
+                            && (actor.is_admin
+                                || session.host_id == actor.user_id
+                                || match session.node_kind.as_str() {
+                                    "library" => visible_libraries.contains(&session.node_id),
+                                    kind => readable
+                                        .contains(&(kind.to_string(), session.node_id.clone())),
+                                })
+                    })
+            }
+            // Debate/contribution producers land later in Stage 4;
+            // never surface rows until their visibility rules exist.
+            ActivityType::DebateStarted | ActivityType::ContributionCreated => false,
         };
         if visible {
             kept.push(row);
@@ -711,6 +787,14 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
         .collect();
     let posts = load_post_summaries(db, actor, &post_ids).await?;
 
+    // Live sessions.
+    let live_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.target_kind.as_deref() == Some("live_session"))
+        .filter_map(|row| row.target_id.clone())
+        .collect();
+    let live = load_live_summaries(db, &live_ids).await?;
+
     // Nodes.
     let node_keys: Vec<(String, String)> = rows
         .iter()
@@ -740,6 +824,11 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
                 .as_ref()
                 .filter(|_| row.target_kind.as_deref() == Some("post"))
                 .and_then(|id| posts.get(id).cloned()),
+            live: row
+                .target_id
+                .as_ref()
+                .filter(|_| row.target_kind.as_deref() == Some("live_session"))
+                .and_then(|id| live.get(id).cloned()),
             node: match (&row.node_kind, &row.node_id) {
                 (Some(kind), Some(id)) => nodes.get(&(kind.clone(), id.clone())).cloned(),
                 _ => None,
@@ -823,6 +912,67 @@ pub(crate) async fn load_library_summaries(
                 )
             },
         )
+        .collect())
+}
+
+pub(crate) async fn load_live_summaries(
+    db: &Db,
+    ids: &[String],
+) -> AppResult<HashMap<String, LiveSummary>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        title: String,
+        description: String,
+        status: String,
+        host_id: String,
+        host_name: String,
+        node_kind: String,
+        node_id: String,
+        scheduled_at: Option<i64>,
+        started_at: Option<i64>,
+        join_url: Option<String>,
+        viewer_count: i64,
+    }
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT s.id, s.title, s.description, s.status, s.host_id, \
+         u.display_name AS host_name, s.node_kind, s.node_id, \
+         s.scheduled_at, s.started_at, s.join_url, \
+         (SELECT COUNT(*) FROM live_participants p \
+          WHERE p.session_id = s.id AND p.left_at IS NULL) AS viewer_count \
+         FROM live_sessions s JOIN users u ON u.id = s.host_id \
+         WHERE s.deleted_at IS NULL AND s.id IN (",
+    );
+    let mut separated = query.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+    let rows: Vec<Row> = query.build_query_as().fetch_all(db.pool()).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id.clone(),
+                LiveSummary {
+                    id: row.id,
+                    title: row.title,
+                    description: row.description,
+                    status: row.status,
+                    host_id: row.host_id,
+                    host_name: row.host_name,
+                    node_kind: row.node_kind,
+                    node_id: row.node_id,
+                    viewer_count: row.viewer_count,
+                    scheduled_at: row.scheduled_at,
+                    started_at: row.started_at,
+                    join_url: row.join_url,
+                },
+            )
+        })
         .collect())
 }
 
