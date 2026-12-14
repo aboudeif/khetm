@@ -3246,3 +3246,195 @@ pub async fn unfollow_target(kind: &str, target_id: &str) -> Result<(), ApiError
     )
     .await
 }
+
+// ---------------------------------------------------------------------------
+// Feed, unified search & discovery (Stage 3)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ActorSummaryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LibrarySummaryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub member_count: i64,
+    #[serde(default)]
+    pub is_member: bool,
+    #[serde(default)]
+    pub is_following: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct NodeSummaryItem {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sharing_mode: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct AttachmentItem {
+    #[serde(default)]
+    pub file_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sharing_mode: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PostSummaryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentItem>,
+    #[serde(default)]
+    pub comment_count: i64,
+    #[serde(default)]
+    pub reaction_count: i64,
+    #[serde(default)]
+    pub my_reaction: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// One feed card (`GET /api/v1/feed/*`, walls).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct FeedItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default, rename = "type")]
+    pub activity_type: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub actor: ActorSummaryItem,
+    #[serde(default)]
+    pub library: Option<LibrarySummaryItem>,
+    #[serde(default)]
+    pub post: Option<PostSummaryItem>,
+    #[serde(default)]
+    pub node: Option<NodeSummaryItem>,
+    #[serde(default)]
+    pub target_user: Option<ActorSummaryItem>,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FeedPageResponse {
+    #[serde(default)]
+    pub items: Vec<FeedItem>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+/// Fetch one feed page. `wall` is `discover` or `following`.
+pub async fn fetch_feed(
+    wall: &str,
+    category: &str,
+    cursor: Option<&str>,
+) -> Result<FeedPageResponse, ApiError> {
+    let mut url = format!(
+        "{API_BASE}/feed/{}?category={}&limit=20",
+        url_encode(wall),
+        url_encode(category)
+    );
+    if let Some(cursor) = cursor {
+        url.push_str(&format!("&cursor={}", url_encode(cursor)));
+    }
+    fetch_json("GET", &url, None).await
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct SuggestedPersonItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub follower_count: i64,
+    #[serde(default)]
+    pub is_following: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DiscoveryResponse {
+    #[serde(default)]
+    pub recommended_libraries: Vec<LibrarySummaryItem>,
+    #[serde(default)]
+    pub trending_files: Vec<NodeSummaryItem>,
+    #[serde(default)]
+    pub suggested_people: Vec<SuggestedPersonItem>,
+}
+
+pub async fn fetch_discovery() -> Result<DiscoveryResponse, ApiError> {
+    fetch_json("GET", &format!("{API_BASE}/discovery?limit=5"), None).await
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct UnifiedHitItem {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub library: Option<LibrarySummaryItem>,
+    #[serde(default)]
+    pub node: Option<NodeSummaryItem>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UnifiedSearchResponse {
+    #[serde(default)]
+    pub items: Vec<UnifiedHitItem>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+pub async fn unified_search(
+    query: &str,
+    ty: &str,
+    cursor: Option<&str>,
+) -> Result<UnifiedSearchResponse, ApiError> {
+    let mut url = format!(
+        "{API_BASE}/search/unified?q={}&type={}&limit=20",
+        url_encode(query),
+        url_encode(ty)
+    );
+    if let Some(cursor) = cursor {
+        url.push_str(&format!("&cursor={}", url_encode(cursor)));
+    }
+    fetch_json("GET", &url, None).await
+}

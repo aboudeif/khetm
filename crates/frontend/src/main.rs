@@ -37,6 +37,7 @@ use crate::theme::{provide_theme, use_theme};
 use pages::activity_page::ActivityPage;
 use pages::auth::{LoginPage, RegisterPage};
 use pages::dashboard::DashboardPage;
+use pages::feed::{HomePage, SearchPage};
 use pages::files::{
     DocumentsPage, FavoritesPage, FilesPage, FolderPage, RecentPage, SharedPage, TrashPage,
 };
@@ -123,6 +124,8 @@ fn App() -> impl IntoView {
                     <Route path=path!("activity") view=ActivityPage />
                     <Route path=path!("dashboard") view=DashboardPage />
                     <Route path=path!("settings") view=SettingsPage />
+                    <Route path=path!("home") view=HomePage />
+                    <Route path=path!("search") view=SearchPage />
                     <Route path=path!("libraries") view=LibrariesPage />
                     <Route path=path!("libraries/:id") view=LibraryPage />
                     <Route path=path!("users/:id") view=ProfilePage />
