@@ -31,4 +31,5 @@ pub mod search;
 pub mod shares;
 pub mod social;
 pub mod system;
+pub mod trust;
 pub mod tus;

@@ -65,6 +65,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(crate::routes::live::routes(state.clone()))
         .merge(crate::routes::debates::routes(state.clone()))
         .merge(crate::routes::contributions::routes(state.clone()))
+        .merge(crate::routes::trust::routes(state.clone()))
         .merge(crate::routes::system::routes(state.clone()))
         // CSRF protection (Phase 1, item 1.9) layers on the `/api/v1`
         // mount. It runs after the outer auth middleware (which

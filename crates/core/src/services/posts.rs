@@ -568,6 +568,10 @@ pub async fn create_comment(
     req: &CreateCommentRequest,
 ) -> AppResult<PostCommentView> {
     let post = require_viewable_post(db, actor, post_id).await?;
+    // User blocking (Stage 4): no commenting across a block.
+    if super::trust::is_blocked_pair(db, &actor.user_id, &post.author_id).await? {
+        return Err(AppError::Forbidden);
+    }
     let body = validate_body(&req.body)?;
     if let Some(parent_id) = &req.parent_comment_id {
         let parent: Option<(String, Option<String>)> = sqlx::query_as(
@@ -755,32 +759,43 @@ async fn require_reaction_target(
     actor: &Actor,
     target_kind: &str,
     target_id: &str,
+    enforce_block: bool,
 ) -> AppResult<Option<String>> {
     let node_file = |kind: &Option<String>, id: &Option<String>| match (kind.as_deref(), id) {
         (Some("file"), Some(id)) => Some(id.clone()),
         _ => None,
     };
-    match target_kind {
+    // User blocking (Stage 4): no reacting across a block with the
+    // target's author/creator, matching comment/follow guards.
+    let (author_id, file_id) = match target_kind {
         "post" => {
             let post = require_viewable_post(db, actor, target_id).await?;
-            Ok(node_file(&post.node_kind, &post.node_id))
+            let file_id = node_file(&post.node_kind, &post.node_id);
+            (post.author_id, file_id)
         }
         "post_comment" => {
             let comment = load_comment(db, target_id)
                 .await?
                 .ok_or(AppError::NotFound)?;
             let post = require_viewable_post(db, actor, &comment.post_id).await?;
-            Ok(node_file(&post.node_kind, &post.node_id))
+            let file_id = node_file(&post.node_kind, &post.node_id);
+            (comment.author_id, file_id)
         }
         "debate" => {
             let debate = super::debates::require_viewable_debate(db, actor, target_id).await?;
-            Ok(node_file(&Some(debate.node_kind), &Some(debate.node_id)))
+            let file_id = node_file(&Some(debate.node_kind), &Some(debate.node_id));
+            (debate.creator_id, file_id)
         }
         _ => {
             let debate = super::debates::require_argument_debate(db, actor, target_id).await?;
-            Ok(node_file(&Some(debate.node_kind), &Some(debate.node_id)))
+            let file_id = node_file(&Some(debate.node_kind), &Some(debate.node_id));
+            (debate.creator_id, file_id)
         }
+    };
+    if enforce_block && super::trust::is_blocked_pair(db, &actor.user_id, &author_id).await? {
+        return Err(AppError::Forbidden);
     }
+    Ok(file_id)
 }
 
 /// Audit event for a reaction change on any target kind.
@@ -825,7 +840,7 @@ pub async fn set_reaction(
     if !REACTION_KINDS.contains(&req.kind.as_str()) {
         return Err(AppError::validation_failed("reaction.invalid_kind"));
     }
-    let file_id = require_reaction_target(db, actor, target_kind, target_id).await?;
+    let file_id = require_reaction_target(db, actor, target_kind, target_id, true).await?;
     let event = reaction_event(
         actor,
         meta,
@@ -863,7 +878,8 @@ pub async fn remove_reaction(
     target_id: &str,
 ) -> AppResult<Vec<ReactionCount>> {
     let target_kind = validate_reaction_target(target_kind)?;
-    let file_id = require_reaction_target(db, actor, target_kind, target_id).await?;
+    // Removing one's own reaction stays allowed across a block.
+    let file_id = require_reaction_target(db, actor, target_kind, target_id, false).await?;
     let event = reaction_event(
         actor,
         meta,

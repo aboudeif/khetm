@@ -637,7 +637,9 @@ pub(crate) async fn visible_library_ids(
     for id in ids {
         separated.push_bind(id);
     }
-    separated.push_unseparated(") AND (l.visibility = 'public' OR l.owner_id = ");
+    separated.push_unseparated(") AND (l.is_blocked = 0 OR ");
+    query.push_bind(i64::from(actor.is_admin));
+    query.push(" = 1) AND (l.visibility = 'public' OR l.owner_id = ");
     query.push_bind(&actor.user_id);
     query.push(
         " OR EXISTS(SELECT 1 FROM library_members m \
@@ -795,6 +797,13 @@ async fn filter_visible(
 
     let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
     let visible_libraries = visible_library_ids(db, actor, &library_ids).await?;
+    // User blocking (Stage 4): activities by blocked actors (either
+    // direction) never surface. Admins see everything.
+    let blocked_actors = if actor.is_admin {
+        HashSet::new()
+    } else {
+        super::trust::blocked_user_ids(db, actor).await?
+    };
 
     let post_viewable = |post: &PostFacts| -> bool {
         if post.deleted_at.is_some() {
@@ -815,6 +824,9 @@ async fn filter_visible(
 
     let mut kept = Vec::new();
     for row in batch {
+        if blocked_actors.contains(&row.actor_id) {
+            continue;
+        }
         let activity_type = ActivityType::from_db_value(&row.activity_type)?;
         let node_readable = match (&row.node_kind, &row.node_id) {
             (Some(kind), Some(id)) => readable.contains(&(kind.clone(), id.clone())),
