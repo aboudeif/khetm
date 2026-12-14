@@ -343,6 +343,21 @@ pub struct DebateSummary {
     pub created_at: i64,
 }
 
+/// Contribution card summary (Stage 4). Present only when the
+/// caller may see the contribution (visibility follows content).
+#[derive(Debug, Clone, Serialize)]
+pub struct ContributionSummary {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub author_id: String,
+    pub author_name: String,
+    pub node_kind: String,
+    pub node_id: String,
+    pub original_author: String,
+    pub created_at: i64,
+}
+
 /// One feed card: the activity plus hydrated, visibility-checked
 /// summaries. Summaries are only present when the caller may see
 /// the underlying entity.
@@ -357,6 +372,7 @@ pub struct FeedItem {
     pub post: Option<PostSummary>,
     pub live: Option<LiveSummary>,
     pub debate: Option<DebateSummary>,
+    pub contribution: Option<ContributionSummary>,
     pub node: Option<NodeSummary>,
     pub target_user: Option<ActorSummary>,
     pub details: serde_json::Value,
@@ -595,6 +611,17 @@ struct DebateFacts {
     deleted_at: Option<i64>,
 }
 
+/// Contribution facts needed for visibility, loaded in bulk.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct ContributionFacts {
+    id: String,
+    author_id: String,
+    node_kind: String,
+    node_id: String,
+    status: String,
+    deleted_at: Option<i64>,
+}
+
 /// Which libraries in `ids` may the caller see? Public, member,
 /// owner, or admin (mirrors `libraries::can_view`).
 pub(crate) async fn visible_library_ids(
@@ -638,6 +665,7 @@ async fn filter_visible(
     let mut post_ids: Vec<String> = Vec::new();
     let mut live_ids: Vec<String> = Vec::new();
     let mut debate_ids: Vec<String> = Vec::new();
+    let mut contribution_ids: Vec<String> = Vec::new();
     for row in &batch {
         if let (Some(kind), Some(id)) = (&row.node_kind, &row.node_id) {
             node_keys.push((kind.clone(), id.clone()));
@@ -664,6 +692,11 @@ async fn filter_visible(
             && let Some(debate_id) = &row.target_id
         {
             debate_ids.push(debate_id.clone());
+        }
+        if row.target_kind.as_deref() == Some("contribution")
+            && let Some(contribution_id) = &row.target_id
+        {
+            contribution_ids.push(contribution_id.clone());
         }
     }
 
@@ -735,6 +768,28 @@ async fn filter_visible(
                 kind => node_keys.push((kind.to_string(), debate.node_id.clone())),
             }
             debates.insert(debate.id.clone(), debate);
+        }
+    }
+
+    // Contribution facts: associated content adds its own anchors.
+    let mut contributions: HashMap<String, ContributionFacts> = HashMap::new();
+    if !contribution_ids.is_empty() {
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT id, author_id, node_kind, node_id, status, deleted_at \
+             FROM contributions WHERE id IN (",
+        );
+        let mut separated = query.separated(", ");
+        for id in &contribution_ids {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(")");
+        let rows: Vec<ContributionFacts> = query.build_query_as().fetch_all(db.pool()).await?;
+        for contribution in rows {
+            match contribution.node_kind.as_str() {
+                "library" => library_ids.push(contribution.node_id.clone()),
+                kind => node_keys.push((kind.to_string(), contribution.node_id.clone())),
+            }
+            contributions.insert(contribution.id.clone(), contribution);
         }
     }
 
@@ -874,6 +929,14 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
         .collect();
     let debates = load_debate_summaries(db, &debate_ids).await?;
 
+    // Contributions.
+    let contribution_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.target_kind.as_deref() == Some("contribution"))
+        .filter_map(|row| row.target_id.clone())
+        .collect();
+    let contributions = load_contribution_summaries(db, &contribution_ids).await?;
+
     // Nodes.
     let node_keys: Vec<(String, String)> = rows
         .iter()
@@ -913,6 +976,11 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
                 .as_ref()
                 .filter(|_| row.target_kind.as_deref() == Some("debate"))
                 .and_then(|id| debates.get(id).cloned()),
+            contribution: row
+                .target_id
+                .as_ref()
+                .filter(|_| row.target_kind.as_deref() == Some("contribution"))
+                .and_then(|id| contributions.get(id).cloned()),
             node: match (&row.node_kind, &row.node_id) {
                 (Some(kind), Some(id)) => nodes.get(&(kind.clone(), id.clone())).cloned(),
                 _ => None,
@@ -1113,6 +1181,59 @@ pub(crate) async fn load_debate_summaries(
                     node_id: row.node_id,
                     participant_count: row.participant_count,
                     argument_count: row.argument_count,
+                    created_at: row.created_at,
+                },
+            )
+        })
+        .collect())
+}
+
+pub(crate) async fn load_contribution_summaries(
+    db: &Db,
+    ids: &[String],
+) -> AppResult<HashMap<String, ContributionSummary>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        kind: String,
+        title: String,
+        author_id: String,
+        author_name: String,
+        node_kind: String,
+        node_id: String,
+        original_author: String,
+        created_at: i64,
+    }
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT c.id, c.kind, c.title, c.author_id, \
+         u.display_name AS author_name, c.node_kind, c.node_id, \
+         c.original_author, c.created_at \
+         FROM contributions c JOIN users u ON u.id = c.author_id \
+         WHERE c.deleted_at IS NULL AND c.status = 'published' AND c.id IN (",
+    );
+    let mut separated = query.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+    let rows: Vec<Row> = query.build_query_as().fetch_all(db.pool()).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id.clone(),
+                ContributionSummary {
+                    id: row.id,
+                    kind: row.kind,
+                    title: row.title,
+                    author_id: row.author_id,
+                    author_name: row.author_name,
+                    node_kind: row.node_kind,
+                    node_id: row.node_id,
+                    original_author: row.original_author,
                     created_at: row.created_at,
                 },
             )

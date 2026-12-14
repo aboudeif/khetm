@@ -26,6 +26,7 @@ pub mod auth_service;
 pub mod classifications;
 pub mod comments;
 pub mod compression;
+pub mod contributions;
 pub mod dashboard;
 pub mod debates;
 pub mod discovery;

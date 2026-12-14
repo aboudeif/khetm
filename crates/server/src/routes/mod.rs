@@ -12,6 +12,7 @@ pub mod auth_api;
 pub mod classifications;
 pub mod comments;
 pub mod compression;
+pub mod contributions;
 pub mod csrf;
 pub mod debates;
 pub mod discovery;
