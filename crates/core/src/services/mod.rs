@@ -36,6 +36,7 @@ pub mod libraries;
 pub mod media;
 pub mod notifications;
 pub mod playlists;
+pub mod posts;
 pub mod search;
 pub mod shares;
 pub mod social;

@@ -1,0 +1,213 @@
+//! REST endpoints for posts, post comments & reactions
+//! (Khetm Stage 2). Thin layer over
+//! `open_drive_core::services::posts`.
+
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::routing::{get, patch, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+
+use open_drive_core::error::AppResult;
+use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
+use open_drive_core::services::posts::{
+    CreateCommentRequest, CreatePostRequest, SetReactionRequest, UpdateBodyRequest, create_comment,
+    create_post, delete_comment, delete_post, get_post, list_comments, list_posts, remove_reaction,
+    set_reaction, update_comment, update_post,
+};
+
+use super::auth::{CurrentUser, request_meta};
+use crate::state::AppState;
+
+pub fn routes(_state: AppState) -> Router<AppState> {
+    Router::new()
+        .route("/posts", get(list_handler).post(create_handler))
+        .route(
+            "/posts/{id}",
+            get(get_handler)
+                .patch(update_handler)
+                .delete(delete_handler),
+        )
+        .route(
+            "/posts/{id}/comments",
+            get(comments_handler).post(create_comment_handler),
+        )
+        .route(
+            "/post-comments/{id}",
+            patch(update_comment_handler).delete(delete_comment_handler),
+        )
+        .route(
+            "/reactions/{target_kind}/{target_id}",
+            put(set_reaction_handler).delete(remove_reaction_handler),
+        )
+}
+
+#[derive(Debug, Deserialize)]
+struct ListQuery {
+    author_id: Option<String>,
+    node_kind: Option<String>,
+    node_id: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn list_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<ListQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let items = list_posts(
+        &state.db,
+        &user.as_actor(),
+        query.author_id.as_deref(),
+        query.node_kind.as_deref(),
+        query.node_id.as_deref(),
+        query.limit.unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn create_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    headers: HeaderMap,
+    Json(req): Json<CreatePostRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let post = create_post(&state.db, &user.as_actor(), &meta, &req).await?;
+    Ok(Json(serde_json::to_value(post)?))
+}
+
+async fn get_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(post_id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let post = get_post(&state.db, &user.as_actor(), &post_id).await?;
+    Ok(Json(serde_json::to_value(post)?))
+}
+
+async fn update_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(post_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateBodyRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let post = update_post(&state.db, &user.as_actor(), &meta, &post_id, &req).await?;
+    Ok(Json(serde_json::to_value(post)?))
+}
+
+async fn delete_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(post_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    delete_post(&state.db, &user.as_actor(), &meta, &post_id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentsQuery {
+    limit: Option<i64>,
+}
+
+async fn comments_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(post_id): Path<String>,
+    Query(query): Query<CommentsQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let items = list_comments(
+        &state.db,
+        &user.as_actor(),
+        &post_id,
+        query.limit.unwrap_or(200),
+    )
+    .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn create_comment_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(post_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCommentRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let comment = create_comment(&state.db, &user.as_actor(), &meta, &post_id, &req).await?;
+    Ok(Json(serde_json::to_value(comment)?))
+}
+
+async fn update_comment_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(comment_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateBodyRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let comment = update_comment(&state.db, &user.as_actor(), &meta, &comment_id, &req).await?;
+    Ok(Json(serde_json::to_value(comment)?))
+}
+
+async fn delete_comment_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(comment_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    delete_comment(&state.db, &user.as_actor(), &meta, &comment_id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn set_reaction_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((target_kind, target_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<SetReactionRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let reactions = set_reaction(
+        &state.db,
+        &user.as_actor(),
+        &meta,
+        &target_kind,
+        &target_id,
+        &req,
+    )
+    .await?;
+    Ok(Json(
+        json!({ "reactions": reactions, "my_reaction": req.kind }),
+    ))
+}
+
+async fn remove_reaction_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((target_kind, target_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let reactions =
+        remove_reaction(&state.db, &user.as_actor(), &meta, &target_kind, &target_id).await?;
+    Ok(Json(json!({ "reactions": reactions, "my_reaction": null })))
+}
