@@ -3321,6 +3321,11 @@ pub struct PostSummaryItem {
     pub body: String,
     #[serde(default)]
     pub attachments: Vec<AttachmentItem>,
+    /// `file` | `folder` | `library` | null (standalone post).
+    #[serde(default)]
+    pub node_kind: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
     #[serde(default)]
     pub comment_count: i64,
     #[serde(default)]
@@ -3346,7 +3351,15 @@ pub struct LiveSummaryItem {
     #[serde(default)]
     pub host_name: String,
     #[serde(default)]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
     pub viewer_count: i64,
+    #[serde(default)]
+    pub scheduled_at: Option<i64>,
+    #[serde(default)]
+    pub started_at: Option<i64>,
     #[serde(default)]
     pub join_url: Option<String>,
 }
@@ -3366,9 +3379,15 @@ pub struct DebateSummaryItem {
     #[serde(default)]
     pub creator_name: String,
     #[serde(default)]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
     pub participant_count: i64,
     #[serde(default)]
     pub argument_count: i64,
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -3384,7 +3403,13 @@ pub struct ContributionSummaryItem {
     #[serde(default)]
     pub author_name: String,
     #[serde(default)]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
     pub original_author: String,
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 /// One feed card (`GET /api/v1/feed/*`, walls).
@@ -3517,15 +3542,21 @@ pub async fn unified_search(
 // Trust & contributions (Stage 4)
 // ---------------------------------------------------------------------------
 
-/// File a report against any reportable target. Category defaults
-/// to `other` from card-level report buttons; the full form is
-/// future UI.
-pub async fn report_target(target_kind: &str, target_id: &str) -> Result<(), ApiError> {
+/// File a report against any reportable target. `category` is one
+/// of the backend catalog (`copyright` | `abuse` | `spam` |
+/// `privacy` | `other`, `REPORT_CATEGORIES` in the trust service);
+/// the server validates it and the target's visibility.
+pub async fn report_target(
+    target_kind: &str,
+    target_id: &str,
+    category: &str,
+    details: &str,
+) -> Result<(), ApiError> {
     let body = serde_json::json!({
         "target_kind": target_kind,
         "target_id": target_id,
-        "category": "other",
-        "details": "",
+        "category": category,
+        "details": details,
     });
     fetch_empty(
         "POST",
@@ -3617,7 +3648,7 @@ pub async fn create_post(
     node_kind: Option<&str>,
     node_id: Option<&str>,
     attachment_file_ids: &[String],
-) -> Result<PostSummaryItem, ApiError> {
+) -> Result<PostDetailItem, ApiError> {
     let payload = serde_json::json!({
         "body": body,
         "node_kind": node_kind,
@@ -3628,6 +3659,213 @@ pub async fn create_post(
         "POST",
         &format!("{API_BASE}/posts"),
         Some(&payload.to_string()),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Post details, post comments & reactions (Phase UI-2)
+//
+// Typed wrappers for the existing `routes/posts.rs` endpoints.
+// Post comments are their own resource (`/posts/{id}/comments`,
+// `/post-comments/{id}`) and are never mixed with file comments
+// (`/files/{id}/comments`, `list_comments` above). Errors surface
+// through `ApiError` (stable code -> locale text); raw server
+// messages are never rendered.
+// ---------------------------------------------------------------------------
+
+/// Reaction totals for one kind (`like` | `love` | `insightful`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ReactionCountItem {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub count: i64,
+}
+
+impl ReactionCountItem {
+    /// Total reactions across kinds.
+    pub fn total(reactions: &[ReactionCountItem]) -> i64 {
+        reactions.iter().map(|reaction| reaction.count).sum()
+    }
+}
+
+/// One post in full (`GET /posts/{id}`, also the create/update
+/// response): the feed summary plus the per-kind reaction
+/// breakdown and the association (`node_kind`/`node_id`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PostDetailItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub body: String,
+    /// `file` | `folder` | `library` | null (standalone).
+    #[serde(default)]
+    pub node_kind: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentItem>,
+    #[serde(default)]
+    pub comment_count: i64,
+    #[serde(default)]
+    pub reactions: Vec<ReactionCountItem>,
+    #[serde(default)]
+    pub my_reaction: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// One comment on a post (one reply level via
+/// `parent_comment_id`, mirroring the backend).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PostCommentItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub post_id: String,
+    #[serde(default)]
+    pub parent_comment_id: Option<String>,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub edited_at: Option<i64>,
+    #[serde(default)]
+    pub reactions: Vec<ReactionCountItem>,
+    #[serde(default)]
+    pub my_reaction: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Reaction state after a set/remove: the full per-kind breakdown
+/// plus the caller's own reaction (`None` after removal).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ReactionStateItem {
+    #[serde(default)]
+    pub reactions: Vec<ReactionCountItem>,
+    #[serde(default)]
+    pub my_reaction: Option<String>,
+}
+
+/// Fetch one post the caller may see (`GET /posts/{id}`).
+/// Invisible posts answer `not_found`, like every post endpoint.
+pub async fn get_post(post_id: &str) -> Result<PostDetailItem, ApiError> {
+    fetch_json(
+        "GET",
+        &format!("{API_BASE}/posts/{}", url_encode(post_id)),
+        None,
+    )
+    .await
+}
+
+/// List a post's comments (`GET /posts/{id}/comments`). The
+/// backend takes only `limit` (no cursor — documented contract
+/// gap), so this requests the server maximum page the endpoint
+/// defaults to; longer threads truncate at that bound.
+pub async fn list_post_comments(post_id: &str) -> Result<Vec<PostCommentItem>, ApiError> {
+    let response: ItemsResponse<PostCommentItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/posts/{}/comments?limit=200",
+            url_encode(post_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+/// Add a comment (or a one-level reply) to a post.
+pub async fn create_post_comment(
+    post_id: &str,
+    body: &str,
+    parent_comment_id: Option<&str>,
+) -> Result<PostCommentItem, ApiError> {
+    let payload = serde_json::json!({
+        "body": body,
+        "parent_comment_id": parent_comment_id,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/posts/{}/comments", url_encode(post_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Edit one of the caller's post comments (server enforces
+/// authorship).
+pub async fn update_post_comment(
+    comment_id: &str,
+    body: &str,
+) -> Result<PostCommentItem, ApiError> {
+    let payload = serde_json::json!({ "body": body });
+    fetch_json(
+        "PATCH",
+        &format!("{API_BASE}/post-comments/{}", url_encode(comment_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Delete a post comment (author or admin; server enforces).
+pub async fn delete_post_comment(comment_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/post-comments/{}", url_encode(comment_id)),
+        None,
+    )
+    .await
+}
+
+/// Set (or replace) the caller's reaction on a target
+/// (`post` | `post_comment` | `debate` | `debate_argument`;
+/// kind `like` | `love` | `insightful`). One reaction per user
+/// per target; the server validates both.
+pub async fn set_reaction(
+    target_kind: &str,
+    target_id: &str,
+    kind: &str,
+) -> Result<ReactionStateItem, ApiError> {
+    let payload = serde_json::json!({ "kind": kind });
+    fetch_json(
+        "PUT",
+        &format!(
+            "{API_BASE}/reactions/{}/{}",
+            url_encode(target_kind),
+            url_encode(target_id)
+        ),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Remove the caller's reaction from a target.
+pub async fn remove_reaction(
+    target_kind: &str,
+    target_id: &str,
+) -> Result<ReactionStateItem, ApiError> {
+    fetch_json(
+        "DELETE",
+        &format!(
+            "{API_BASE}/reactions/{}/{}",
+            url_encode(target_kind),
+            url_encode(target_id)
+        ),
+        None,
     )
     .await
 }
