@@ -1,7 +1,8 @@
 //! Khetm web UI — Leptos 0.8 CSR single-page app (Stream 7).
 //!
 //! Routes (doc 03 §5, D4 = Leptos):
-//! `/` and `/files` file browser, `/trash`, `/images`, `/music`,
+//! `/` and `/home` home feed (landing page for authenticated
+//! users; easily reversible), `/files` file browser (My Files), `/trash`, `/images`, `/music`,
 //! `/videos`, `/activity`, `/settings`, `/login`, `/register`,
 //! `/s/{token}` share preview. Search is a box embedded on every
 //! files page, not a route. The authenticated shell fetches the
@@ -42,7 +43,7 @@ use pages::files::{
     DocumentsPage, FavoritesPage, FilesPage, FolderPage, RecentPage, SharedPage, TrashPage,
 };
 use pages::images::ImagesPage;
-use pages::libraries::{LibrariesPage, LibraryPage, ProfilePage};
+use pages::libraries::{FollowersPage, FollowingPage, LibrariesPage, LibraryPage, ProfilePage};
 use pages::music::MusicPage;
 use pages::settings::SettingsPage;
 use pages::share_preview::SharePreviewPage;
@@ -109,7 +110,7 @@ fn App() -> impl IntoView {
         <Router>
             <Routes fallback=|| view! { <NotFoundPage /> }>
                 <ParentRoute path=path!("/") view=Shell>
-                    <Route path=path!("") view=FilesPage />
+                    <Route path=path!("") view=HomePage />
                     <Route path=path!("files") view=FilesPage />
                     <Route path=path!("folders/:id") view=FolderPage />
                     <Route path=path!("recent") view=RecentPage />
@@ -129,6 +130,8 @@ fn App() -> impl IntoView {
                     <Route path=path!("libraries") view=LibrariesPage />
                     <Route path=path!("libraries/:id") view=LibraryPage />
                     <Route path=path!("users/:id") view=ProfilePage />
+                    <Route path=path!("users/:id/followers") view=FollowersPage />
+                    <Route path=path!("me/following") view=FollowingPage />
                 </ParentRoute>
                 <Route path=path!("login") view=LoginPage />
                 <Route path=path!("register") view=RegisterPage />
