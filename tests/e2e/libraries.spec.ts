@@ -235,9 +235,10 @@ test('sections, content browser navigation, and responsible management visibilit
   await page.getByTestId('responsible-assign').click();
   await expect(page.getByTestId('responsibility-row')).toBeVisible();
 
-  // Content navigation opens the node's existing file view.
+  // Content navigation opens the node's content page (UI-4).
   await row.getByTestId('node-preview').click();
-  await expect(page).toHaveURL(new RegExp(`/files\\?select=${file.id}`));
+  await expect(page).toHaveURL(new RegExp(`/content/${file.id}$`));
+  await expect(page.getByTestId('content-header')).toContainText(fileName);
 
   // The section responsible sees section management for their
   // scope, but not owner-only responsibilities/settings controls.

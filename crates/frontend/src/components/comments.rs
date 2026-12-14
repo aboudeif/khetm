@@ -26,6 +26,9 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
     let comments: RwSignal<Vec<Comment>> = RwSignal::new(Vec::new());
     let new_body: RwSignal<String> = RwSignal::new(String::new());
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let loading: RwSignal<bool> = RwSignal::new(false);
+    let loaded: RwSignal<bool> = RwSignal::new(false);
+    let pending: RwSignal<bool> = RwSignal::new(false);
     let file_id_for_load = file_id.clone();
 
     // `Callback` (Copy, `Send + Sync`) so the initial call, the submit
@@ -34,6 +37,7 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
     // `on_changed` prop with no `Rc` in the view's children closure.
     let load: Callback<()> = Callback::new(move |_| {
         let file_id = file_id_for_load.clone();
+        loading.set(true);
         spawn_local(async move {
             match list_comments(&file_id).await {
                 Ok(response) => {
@@ -44,9 +48,12 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
                     // comment's server `is_unread` flag (see
                     // CommentRow), not from the pre-read marker.
                     comments.set(response.comments);
+                    error.set(None);
                 }
                 Err(err) => error.set(Some(err)),
             }
+            loading.set(false);
+            loaded.set(true);
         });
     });
     load.run(());
@@ -58,6 +65,9 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
     // `file_id` stays available for the view below.
     let file_id_for_submit = file_id.clone();
     let submit = Callback::new(move |_| {
+        if pending.get() {
+            return;
+        }
         let body = new_body.get();
         if body.trim().is_empty() || body.chars().count() > COMMENT_MAX_CHARS {
             error.set(Some(ApiError {
@@ -68,6 +78,7 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
             return;
         }
         let file_id = file_id_for_submit.clone();
+        pending.set(true);
         spawn_local(async move {
             match post_comment(&file_id, &body).await {
                 Ok(_) => {
@@ -77,6 +88,7 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
                 }
                 Err(err) => error.set(Some(err)),
             }
+            pending.set(false);
         });
     });
 
@@ -92,9 +104,19 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
     view! {
         <section class="comments" aria-label=move || tr("comments.title") data-testid="comments-panel">
             <h2>{move || tr("comments.title")}</h2>
+            <Show when=move || loading.get() && !loaded.get() fallback=|| view! { <></> }>
+                <p class="hint" role="status">{move || tr("common.loading")}</p>
+            </Show>
             <Show
                 when=move || !comments.get().is_empty()
-                fallback=|| view! { <p>{move || tr("comments.empty")}</p> }
+                fallback=move || view! {
+                    <Show
+                        when=move || loaded.get() && error.get().is_none()
+                        fallback=|| view! { <></> }
+                    >
+                        <p>{move || tr("comments.empty")}</p>
+                    </Show>
+                }
             >
                 <ul class="comment-threads">
                     <For
@@ -125,14 +147,30 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
                 <p class="hint">
                     {move || tr("comments.mention_hint")} " · " {remaining()} " / " {COMMENT_MAX_CHARS}
                 </p>
-                <button type="button" class="btn btn-primary" data-testid="comment-submit" on:click=move |_| submit.run(())>
+                <button
+                    type="button"
+                    class="btn btn-primary"
+                    data-testid="comment-submit"
+                    disabled=move || pending.get() || new_body.get().trim().is_empty()
+                    on:click=move |_| submit.run(())
+                >
                     {move || tr("comments.send")}
                 </button>
             </div>
             <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                <p class="error" role="alert">
-                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
-                </p>
+                <div class="list-error">
+                    <p class="error" role="alert">
+                        {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                    </p>
+                    <button
+                        type="button"
+                        class="btn btn-small"
+                        data-testid="comments-retry"
+                        on:click=move |_| load.run(())
+                    >
+                        {move || tr("common.retry")}
+                    </button>
+                </div>
             </Show>
         </section>
     }
@@ -149,6 +187,8 @@ fn CommentThread(
 ) -> impl IntoView {
     let reply_body: RwSignal<String> = RwSignal::new(String::new());
     let replying: RwSignal<bool> = RwSignal::new(false);
+    let thread_pending: RwSignal<bool> = RwSignal::new(false);
+    let thread_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     // Each handler gets its own clone of the ids, so no handler moves
     // the value another handler (or the view) still needs.
     let thread_id_for_reply = thread.id.clone();
@@ -180,21 +220,27 @@ fn CommentThread(
     // whose children closure must stay `Fn`.
     let submit_reply = Callback::new(move |_| {
         let body = reply_body.get();
-        if body.trim().is_empty() || body.chars().count() > COMMENT_MAX_CHARS {
+        if thread_pending.get()
+            || body.trim().is_empty()
+            || body.chars().count() > COMMENT_MAX_CHARS
+        {
             return;
         }
         let file_id = file_id_for_reply.clone();
         let thread_id = thread_id_for_reply.clone();
         let on_changed = on_changed;
+        thread_pending.set(true);
+        thread_error.set(None);
         spawn_local(async move {
-            if post_reply(&file_id, &thread_id, Some(&body), None)
-                .await
-                .is_ok()
-            {
-                reply_body.set(String::new());
-                replying.set(false);
-                on_changed.run(());
+            match post_reply(&file_id, &thread_id, Some(&body), None).await {
+                Ok(_) => {
+                    reply_body.set(String::new());
+                    replying.set(false);
+                    on_changed.run(());
+                }
+                Err(err) => thread_error.set(Some(err)),
             }
+            thread_pending.set(false);
         });
     });
 
@@ -204,16 +250,20 @@ fn CommentThread(
     // handler moved the `Rc` out of it) nor `Send`/`Sync` (`Rc` is
     // neither), which Leptos 0.8 requires of component children.
     let resolve_action: Callback<&'static str> = Callback::new(move |action: &'static str| {
+        if thread_pending.get() {
+            return;
+        }
         let file_id = file_id_for_resolve.clone();
         let thread_id = thread_id_for_resolve.clone();
         let on_changed = on_changed;
+        thread_pending.set(true);
+        thread_error.set(None);
         spawn_local(async move {
-            if post_reply(&file_id, &thread_id, None, Some(action))
-                .await
-                .is_ok()
-            {
-                on_changed.run(());
+            match post_reply(&file_id, &thread_id, None, Some(action)).await {
+                Ok(_) => on_changed.run(()),
+                Err(err) => thread_error.set(Some(err)),
             }
+            thread_pending.set(false);
         });
     });
     let reopen_action = resolve_action;
@@ -261,6 +311,7 @@ fn CommentThread(
                         type="button"
                         class="btn"
                         data-testid="comment-resolve"
+                        disabled=move || thread_pending.get()
                         on:click=move |_| resolve_action.run("resolve")
                     >{move || tr("comments.resolve")}</button>
                 </div>
@@ -271,6 +322,7 @@ fn CommentThread(
                         type="button"
                         class="btn"
                         data-testid="comment-reopen"
+                        disabled=move || thread_pending.get()
                         on:click=move |_| reopen_action.run("reopen")
                     >{move || tr("comments.reopen")}</button>
                 </div>
@@ -286,13 +338,24 @@ fn CommentThread(
                             on:input=move |ev| reply_body.set(event_target_value(&ev))
                         />
                     </label>
-                    <button type="button" class="btn btn-primary" data-testid="comment-reply-submit" on:click=move |_| submit_reply.run(())>
+                    <button
+                        type="button"
+                        class="btn btn-primary"
+                        data-testid="comment-reply-submit"
+                        disabled=move || thread_pending.get() || reply_body.get().trim().is_empty()
+                        on:click=move |_| submit_reply.run(())
+                    >
                         {move || tr("comments.send")}
                     </button>
                     <button type="button" class="btn" on:click=move |_| replying.set(false)>
                         {move || tr("common.cancel")}
                     </button>
                 </div>
+            </Show>
+            <Show when=move || thread_error.get().is_some() fallback=|| view! { <></> }>
+                <p class="error" role="alert">
+                    {move || thread_error.get().map(|err| err.message()).unwrap_or_default()}
+                </p>
             </Show>
         </li>
     }
@@ -314,6 +377,7 @@ fn CommentRow(
     let editing: RwSignal<bool> = RwSignal::new(false);
     let edit_body: RwSignal<String> = RwSignal::new(comment.body.clone().unwrap_or_default());
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let row_pending: RwSignal<bool> = RwSignal::new(false);
     let is_author = my_id.as_deref() == Some(comment.author_id.as_str());
     // The row's display state (body, deleted flag, edited flag) must
     // be read from the shared `comments` signal on every render, not
@@ -398,12 +462,14 @@ fn CommentRow(
     // handle, not the closure itself.
     let save_edit = Callback::new(move |_| {
         let body = edit_body.get();
-        if body.trim().is_empty() || body.chars().count() > COMMENT_MAX_CHARS {
+        if row_pending.get() || body.trim().is_empty() || body.chars().count() > COMMENT_MAX_CHARS {
             return;
         }
         let file_id = file_id_for_edit.clone();
         let comment_id = comment_id_for_edit.clone();
         let on_changed = on_changed;
+        row_pending.set(true);
+        error.set(None);
         spawn_local(async move {
             match edit_comment(&file_id, &comment_id, &body).await {
                 Ok(_) => {
@@ -412,16 +478,24 @@ fn CommentRow(
                 }
                 Err(err) => error.set(Some(err)),
             }
+            row_pending.set(false);
         });
     });
     let delete = Callback::new(move |_| {
+        if row_pending.get() {
+            return;
+        }
         let file_id = file_id_for_delete.clone();
         let comment_id = comment_id_for_delete.clone();
         let on_changed = on_changed;
+        row_pending.set(true);
+        error.set(None);
         spawn_local(async move {
-            if delete_comment(&file_id, &comment_id).await.is_ok() {
-                on_changed.run(());
+            match delete_comment(&file_id, &comment_id).await {
+                Ok(()) => on_changed.run(()),
+                Err(err) => error.set(Some(err)),
             }
+            row_pending.set(false);
         });
     });
 
@@ -467,7 +541,7 @@ fn CommentRow(
                                     on:input=move |ev| edit_body.set(event_target_value(&ev))
                                 />
                             </label>
-                            <button type="button" class="btn btn-primary" data-testid="comment-edit-save" on:click=move |_| save_edit.run(())>
+                            <button type="button" class="btn btn-primary" data-testid="comment-edit-save" disabled=move || row_pending.get() on:click=move |_| save_edit.run(())>
                                 {move || tr("common.save")}
                             </button>
                             <button type="button" class="btn" on:click=move |_| editing.set(false)>
@@ -483,7 +557,7 @@ fn CommentRow(
                     <button type="button" class="btn" data-testid="comment-edit" on:click=move |_| { edit_body.set(current_body()); editing.set(true); }>
                         {move || tr("comments.edit")}
                     </button>
-                    <button type="button" class="btn btn-danger" data-testid="comment-delete" on:click=move |_| delete.run(())>
+                    <button type="button" class="btn btn-danger" data-testid="comment-delete" disabled=move || row_pending.get() on:click=move |_| delete.run(())>
                         {move || tr("comments.delete")}
                     </button>
                 </div>

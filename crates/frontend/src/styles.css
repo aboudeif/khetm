@@ -3067,3 +3067,29 @@ a.feed-attachment:hover { border-color: var(--border-strong); }
   .profile-card, .library-manage { padding: var(--space-4); }
   .actor-avatar-large { width: 64px; height: 64px; }
 }
+
+/* Phase UI-4: content-centric page. Tokens only; logical
+   properties keep RTL/LTR correct. */
+.content-page { max-width: 880px; }
+.content-header { display: flex; flex-direction: column; gap: var(--space-4); }
+.content-header-main h1 { margin: 0 0 var(--space-2); font-size: var(--text-xl); overflow-wrap: anywhere; }
+.content-preview { min-width: 0; }
+.content-preview-image { display: block; max-width: 100%; max-height: 480px; object-fit: contain; border-radius: var(--radius); background: var(--surface-subtle); }
+.content-preview-media { display: block; width: 100%; max-height: 480px; border-radius: var(--radius); background: var(--surface-subtle); }
+.content-preview-audio { display: block; width: 100%; }
+.content-preview-placeholder { display: grid; place-items: center; min-height: 160px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent-soft); color: var(--contribution-text); }
+.content-preview-placeholder svg { width: 48px; height: 48px; }
+.content-action-wrap { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.content-section { margin-top: var(--space-7); }
+.content-section-header { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); }
+.content-section-header h2 { font-size: var(--text-lg); margin: 0; margin-inline-end: auto; }
+.content-capabilities { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.content-create-entry { margin-bottom: var(--space-4); }
+.content-create-form { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); max-width: 520px; }
+.content-create-form input[type="text"], .content-create-form textarea { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; font: inherit; background: var(--surface); color: inherit; box-sizing: border-box; width: 100%; min-height: var(--touch-target); }
+.content-create-form textarea { resize: vertical; }
+.inspector-content-link { margin-top: var(--space-3); }
+@media (max-width: 640px) {
+  .content-preview-image, .content-preview-media { max-height: 300px; }
+  .content-header-main h1 { font-size: var(--text-lg); }
+}

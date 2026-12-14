@@ -953,10 +953,10 @@ pub fn PostPage() -> impl IntoView {
                             Some((format!("/libraries/{id}"), "post.view_library"))
                         }
                         (Some("file"), Some(id)) => {
-                            Some((format!("/files?select={id}"), "post.view_file"))
+                            Some((format!("/content/{id}"), "post.view_file"))
                         }
                         (Some("folder"), Some(id)) => {
-                            Some((format!("/folders/{id}"), "post.view_folder"))
+                            Some((format!("/content/{id}"), "post.view_folder"))
                         }
                         _ => None,
                     };
@@ -1136,9 +1136,16 @@ pub fn SearchPage() -> impl IntoView {
                     let:hit
                 >
                     {
+                        // Phase UI-4: file/folder hits open the
+                        // content page (read access re-checked
+                        // server-side there). Other kinds keep
+                        // their Phase UI-5 destinations.
                         let href = match hit.kind.as_str() {
                             "library" => Some(format!("/libraries/{}", hit.id)),
                             "user" => Some(format!("/users/{}", hit.id)),
+                            "file" | "folder" => {
+                                Some(format!("/content/{}", hit.id))
+                            }
                             _ => None,
                         };
                         view! {

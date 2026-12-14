@@ -278,6 +278,34 @@ impl Capabilities {
             },
         }
     }
+
+    /// Flags for a file the caller may read without owning it and
+    /// without a grant (Phase UI-4): Public mode, a library
+    /// membership, or an explicit permission rule. Read access is
+    /// what lets the caller see the DTO at all; commenting and
+    /// favoriting follow read access (their services require read
+    /// only), while download is the permission engine's separate
+    /// Download decision, passed in by the caller — never inferred
+    /// from the sharing-mode label. Everything else stays
+    /// owner-only.
+    pub fn for_reader_file(can_download: bool) -> Self {
+        Self {
+            can_download,
+            can_favorite: true,
+            can_comment: true,
+            ..Self::default()
+        }
+    }
+
+    /// Folder twin of [`Self::for_reader_file`]: no comments on
+    /// folders, and the root folder cannot be favorited.
+    pub fn for_reader_folder(can_download: bool, is_root: bool) -> Self {
+        Self {
+            can_download,
+            can_favorite: !is_root,
+            ..Self::default()
+        }
+    }
 }
 
 /// Thumbnail generation states (review-fix item 1). The stored
@@ -849,14 +877,29 @@ async fn load_folder_row(db: &Db, folder_id: &str) -> AppResult<Option<FolderDto
 /// Fetch a file or a folder by id, for `GET /api/v1/nodes/{id}`. Files are
 /// tried first; a trashed item is `NotFound`. Granted nodes resolve
 /// for the grantee (FL-21), with grant capabilities and the unread
-/// comment count enriched on the returned item.
+/// comment count enriched on the returned item. A caller who reads
+/// through Public mode, a library membership, or a permission rule
+/// (no grant) gets reader capabilities with the engine's Download
+/// decision (Phase UI-4) — previously such a caller kept the owner
+/// flags, so the DTO claimed rename/delete/share/download the
+/// server would refuse.
 pub async fn get_item(db: &Db, actor: &Actor, id: &str) -> AppResult<ListItem> {
     if let Ok(mut file) = get_file_readable(db, actor, id).await {
         if file.owner_id != actor.user_id && !actor.is_admin {
             let role = grants::grant_role_for_file(db, &actor.user_id, id).await?;
-            if let Some(role) = role {
-                file.capabilities = Capabilities::for_granted_file(role);
-            }
+            file.capabilities = match role {
+                Some(role) => Capabilities::for_granted_file(role),
+                None => Capabilities::for_reader_file(
+                    crate::permissions::can(
+                        db,
+                        Some(actor),
+                        "file",
+                        id,
+                        crate::permissions::Capability::Download,
+                    )
+                    .await?,
+                ),
+            };
         }
         let mut files = vec![file];
         enrich_file_unread_counts(db, &actor.user_id, &mut files).await?;
@@ -865,9 +908,20 @@ pub async fn get_item(db: &Db, actor: &Actor, id: &str) -> AppResult<ListItem> {
     let mut folder = get_folder_readable(db, actor, id).await?;
     if folder.owner_id != actor.user_id && !actor.is_admin {
         let role = grants::grant_role_for_folder(db, &actor.user_id, id).await?;
-        if let Some(role) = role {
-            folder.capabilities = Capabilities::for_granted_folder(role);
-        }
+        folder.capabilities = match role {
+            Some(role) => Capabilities::for_granted_folder(role),
+            None => Capabilities::for_reader_folder(
+                crate::permissions::can(
+                    db,
+                    Some(actor),
+                    "folder",
+                    id,
+                    crate::permissions::Capability::Download,
+                )
+                .await?,
+                folder.parent_id.is_none(),
+            ),
+        };
     }
     Ok(ListItem::Folder(Box::new(folder)))
 }
@@ -1458,8 +1512,10 @@ pub async fn enrich_file_unread_counts(
 /// in a granted subtree); `default_role` is the inherited role for
 /// the whole page (folder listings: the role on the parent folder).
 /// Items the caller owns keep their owner capabilities; admin
-/// callers are untouched. A granted item with no resolvable role
-/// keeps its owner capabilities rather than failing the listing.
+/// callers are untouched. An item readable without a grant (Public
+/// mode, library membership, permission rule) gets reader
+/// capabilities with the engine's Download decision (Phase UI-4)
+/// instead of keeping the owner flags.
 /// `pub(crate)`: the favorites listing needs the same enrichment.
 pub(crate) async fn apply_grant_capabilities(
     db: &Db,
@@ -1498,15 +1554,36 @@ pub(crate) async fn apply_grant_capabilities(
                     .copied()
                     .or_else(|| folder_roles.get(&file.folder_id).copied())
                     .or(default_role);
-                if let Some(role) = role {
-                    file.capabilities = Capabilities::for_granted_file(role);
-                }
+                file.capabilities = match role {
+                    Some(role) => Capabilities::for_granted_file(role),
+                    None => Capabilities::for_reader_file(
+                        crate::permissions::can(
+                            db,
+                            Some(actor),
+                            "file",
+                            &file.id,
+                            crate::permissions::Capability::Download,
+                        )
+                        .await?,
+                    ),
+                };
             }
             ListItem::Folder(folder) if folder.owner_id != actor.user_id => {
                 let role = direct.folders.get(&folder.id).copied().or(default_role);
-                if let Some(role) = role {
-                    folder.capabilities = Capabilities::for_granted_folder(role);
-                }
+                folder.capabilities = match role {
+                    Some(role) => Capabilities::for_granted_folder(role),
+                    None => Capabilities::for_reader_folder(
+                        crate::permissions::can(
+                            db,
+                            Some(actor),
+                            "folder",
+                            &folder.id,
+                            crate::permissions::Capability::Download,
+                        )
+                        .await?,
+                        folder.parent_id.is_none(),
+                    ),
+                };
             }
             _ => {}
         }
@@ -5226,6 +5303,51 @@ mod tests {
         assert!(editor_folder.can_rename);
         assert!(editor_folder.can_delete);
         assert!(editor_folder.can_favorite);
+    }
+
+    /// Phase UI-4: a caller who reads a Public file without a grant
+    /// gets reader capabilities from `get_item` — comment/favorite
+    /// follow read access, download follows the engine (Public does
+    /// not imply download), and owner actions are never claimed.
+    #[tokio::test]
+    async fn public_reader_gets_reader_capabilities_not_owner_flags() {
+        let db = test_db().await;
+        seed_user(&db).await;
+        seed_user_with_id(&db, TEST_USER_2_ID, TEST_USER_2_EMAIL).await;
+        let dir = std::env::temp_dir().join(format!("od-files-test-{}", Id::new()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let uploaded = upload_to(&db, &dir, &actor(), None, "public.txt", b"p").await;
+        crate::permissions::set_sharing_mode(
+            &db,
+            &actor(),
+            &meta(),
+            &uploaded.file_id,
+            crate::permissions::SharingMode::Public,
+        )
+        .await
+        .expect("make public");
+        let reader = actor_for(TEST_USER_2_ID);
+        match get_item(&db, &reader, &uploaded.file_id)
+            .await
+            .expect("public file is readable")
+        {
+            ListItem::File(file) => {
+                assert_eq!(file.owner_id, TEST_USER_ID);
+                assert_eq!(file.sharing_mode, "public");
+                assert!(file.capabilities.can_comment);
+                assert!(file.capabilities.can_favorite);
+                assert!(
+                    !file.capabilities.can_download,
+                    "public read must not imply download"
+                );
+                assert!(!file.capabilities.can_rename);
+                assert!(!file.capabilities.can_move);
+                assert!(!file.capabilities.can_delete);
+                assert!(!file.capabilities.can_share);
+            }
+            ListItem::Folder(_) => panic!("expected the file"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Upload helper for the "final look" tests: one file, via the

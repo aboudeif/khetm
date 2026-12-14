@@ -535,15 +535,23 @@ fn GrantRow(grant: GrantItem, grants: RwSignal<Vec<GrantItem>>, label: String) -
 /// Distribution-rights declaration + attribution (gap closure):
 /// shows the current declaration (basis, original author, license
 /// note, who declared it) and lets the owner update it. Used in
-/// the share dialog and the file details view.
+/// the share dialog and the file details view. Phase UI-4:
+/// `editable=false` renders the declaration read-only (the server
+/// only accepts writes from the node owner or an admin, so a
+/// reader must not be offered a form that can only fail).
 #[component]
-pub fn RightsSection(node_kind: String, node_id: String) -> impl IntoView {
+pub fn RightsSection(
+    node_kind: String,
+    node_id: String,
+    #[prop(default = true)] editable: bool,
+) -> impl IntoView {
     let current: RwSignal<Option<RightsItem>> = RwSignal::new(None);
     let loaded: RwSignal<bool> = RwSignal::new(false);
     let basis: RwSignal<String> = RwSignal::new("unknown".to_string());
     let original_author: RwSignal<String> = RwSignal::new(String::new());
     let license_note: RwSignal<String> = RwSignal::new(String::new());
     let saved: RwSignal<bool> = RwSignal::new(false);
+    let pending: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let node_kind = StoredValue::new(node_kind);
     let node_id = StoredValue::new(node_id);
@@ -564,6 +572,12 @@ pub fn RightsSection(node_kind: String, node_id: String) -> impl IntoView {
     });
 
     let save = move |_| {
+        if pending.get() {
+            return;
+        }
+        pending.set(true);
+        saved.set(false);
+        error.set(None);
         spawn_local(async move {
             match set_rights(
                 &node_kind.get_value(),
@@ -581,12 +595,16 @@ pub fn RightsSection(node_kind: String, node_id: String) -> impl IntoView {
                 }
                 Err(err) => error.set(Some(err)),
             }
+            pending.set(false);
         });
     };
 
     view! {
         <div class="rights-section" data-testid="rights-section">
             <h3>{move || tr("rights.title")}</h3>
+            <Show when=move || !loaded.get() fallback=|| view! { <></> }>
+                <p class="hint" role="status">{move || tr("common.loading")}</p>
+            </Show>
             <Show when=move || loaded.get() && current.get().is_none() fallback=|| view! { <></> }>
                 <p class="hint">{move || tr("rights.none")}</p>
             </Show>
@@ -595,7 +613,14 @@ pub fn RightsSection(node_kind: String, node_id: String) -> impl IntoView {
                     let declared_by = item.declared_by_name.clone();
                     view! {
                         <p class="feed-meta" dir="auto">
-                            {tr(&format!("rights.basis.{}", item.basis))}
+                            {tr(match item.basis.as_str() {
+                                "owner" => "rights.basis.owner",
+                                "author" => "rights.basis.author",
+                                "authorized_distributor" => {
+                                    "rights.basis.authorized_distributor"
+                                }
+                                _ => "rights.basis.unknown",
+                            })}
                             {(!item.original_author.is_empty()).then(|| {
                                 view! { {" · "} <span>{item.original_author.clone()}</span> }
                             })}
@@ -611,6 +636,7 @@ pub fn RightsSection(node_kind: String, node_id: String) -> impl IntoView {
                     }
                 })
             }}
+            <Show when=move || editable fallback=|| view! { <></> }>
             <div class="share-form">
                 <label class="form-field">
                     <span>{move || tr("rights.basis")}</span>
@@ -645,18 +671,25 @@ pub fn RightsSection(node_kind: String, node_id: String) -> impl IntoView {
                         on:input=move |ev| license_note.set(event_target_value(&ev))
                     />
                 </label>
-                <button type="button" class="btn" data-testid="rights-save" on:click=save>
+                <button
+                    type="button"
+                    class="btn"
+                    data-testid="rights-save"
+                    disabled=move || pending.get()
+                    on:click=save
+                >
                     {move || tr("rights.save")}
                 </button>
                 <Show when=move || saved.get() fallback=|| view! { <></> }>
                     <span class="success">{move || tr("rights.saved")}</span>
                 </Show>
-                <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                    <p class="error" role="alert">
-                        {move || error.get().map(|err| err.message()).unwrap_or_default()}
-                    </p>
-                </Show>
             </div>
+            </Show>
+            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                <p class="error" role="alert">
+                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                </p>
+            </Show>
         </div>
     }
 }
