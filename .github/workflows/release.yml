@@ -79,8 +79,8 @@ jobs:
               if ($proc.HasExited) { break }
             }
             if (-not $ok) { throw "healthz did not return 200" }
-            $home = Invoke-WebRequest "http://127.0.0.1:3100/" -TimeoutSec 5
-            if ($home.StatusCode -ne 200) { throw "frontend root did not return 200" }
+            $rootResp = Invoke-WebRequest "http://127.0.0.1:3100/" -TimeoutSec 5
+            if ($rootResp.StatusCode -ne 200) { throw "frontend root did not return 200" }
             Write-Host "Smoke test OK: healthz + frontend served by packaged exe"
           } finally {
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
