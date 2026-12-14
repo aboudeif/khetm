@@ -63,3 +63,9 @@ debug = 0
 [profile.release]
 # Keep some debug info in release builds so production stack traces are useful.
 debug = 1
+
+[profile.release.package.open-drive-frontend]
+# Same rationale as the dev profile above: DWARF for deeply nested
+# Leptos/tachys view types makes release frontend builds compile
+# for tens of minutes. The server binary keeps debug = 1.
+debug = 0
