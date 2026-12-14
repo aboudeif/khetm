@@ -224,12 +224,18 @@ pub struct AccessFacts {
     /// Private mode; Download through a library needs an explicit
     /// library-subject allow rule.
     pub library_read: bool,
+    /// A user block exists between caller and node owner, in
+    /// either direction (Stage 4 trust). Denies every capability
+    /// except for admins; the owner is never blocked from their
+    /// own node (self-blocks do not exist).
+    pub user_blocked: bool,
 }
 
 /// Pure permission decision (master plan §5.3 + §5.5).
 ///
-/// Order: trashed → blocked (admins excepted) → owner/admin →
-/// private → allow sources → deny. Allow sources: public-mode read,
+/// Order: trashed → blocked content (admins excepted) → user
+/// block (admins excepted) → owner/admin → private → allow
+/// sources → deny. Allow sources: public-mode read,
 /// grant-role read/download, and explicit allow rules. Aggregation
 /// is Allow-Overrides-Deny, so deny rules never cancel an allow from
 /// another source; with no allow source the result is deny (the
@@ -240,6 +246,11 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
         return false;
     }
     if facts.is_blocked && !facts.is_admin {
+        return false;
+    }
+    // User blocking (Stage 4): a block in either direction denies
+    // content access across it, grants and public mode included.
+    if facts.user_blocked && !facts.is_admin && !facts.is_owner {
         return false;
     }
     if facts.is_owner || facts.is_admin {
@@ -357,7 +368,9 @@ pub async fn can(
                      WHERE node_kind = ? AND node_id = ? AND ( \
                        (subject_kind = 'user' AND subject_id = ?) \
                        OR (subject_kind = 'library' AND subject_id IN \
-                           (SELECT library_id FROM library_members WHERE user_id = ?)) \
+                           (SELECT m.library_id FROM library_members m \
+                            JOIN libraries l ON l.id = m.library_id \
+                            WHERE m.user_id = ? AND l.is_blocked = 0)) \
                        OR (subject_kind = 'public' AND ? = 'public'))",
                 )
                 .bind(node_kind)
@@ -394,6 +407,12 @@ pub async fn can(
         }
         _ => false,
     };
+    let user_blocked = match actor {
+        Some(actor) if !is_owner && !is_admin => {
+            crate::services::trust::is_blocked_pair(db, &actor.user_id, &node.owner_id).await?
+        }
+        _ => false,
+    };
     Ok(evaluate(
         &AccessFacts {
             mode: node.mode,
@@ -405,6 +424,7 @@ pub async fn can(
             grant_role,
             rules,
             library_read,
+            user_blocked,
         },
         capability,
     ))
@@ -581,6 +601,7 @@ pub async fn readable_nodes(
         let mut query = sqlx::QueryBuilder::new(
             "SELECT r.node_kind, r.node_id FROM library_content_references r \
              JOIN library_members m ON m.library_id = r.library_id \
+             JOIN libraries l ON l.id = r.library_id AND l.is_blocked = 0 \
              WHERE m.user_id = ",
         );
         query.push_bind(&actor.user_id);
@@ -598,13 +619,16 @@ pub async fn readable_nodes(
     // Rust (user / my libraries / public-in-public-mode).
     let mut rules: HashMap<(String, String), Vec<(Capability, Effect)>> = HashMap::new();
     if !actor.is_admin {
-        let my_libraries: HashSet<String> =
-            sqlx::query_scalar("SELECT library_id FROM library_members WHERE user_id = ?")
-                .bind(&actor.user_id)
-                .fetch_all(db.pool())
-                .await?
-                .into_iter()
-                .collect();
+        let my_libraries: HashSet<String> = sqlx::query_scalar(
+            "SELECT m.library_id FROM library_members m \
+                 JOIN libraries l ON l.id = m.library_id \
+                 WHERE m.user_id = ? AND l.is_blocked = 0",
+        )
+        .bind(&actor.user_id)
+        .fetch_all(db.pool())
+        .await?
+        .into_iter()
+        .collect();
         let node_ids: Vec<&str> = wanted.iter().map(|(_, id)| id.as_str()).collect();
         let mut query = sqlx::QueryBuilder::new(
             "SELECT node_kind, node_id, subject_kind, subject_id, capability, effect \
@@ -640,6 +664,23 @@ pub async fn readable_nodes(
         }
     }
 
+    // User blocks between caller and node owners (either
+    // direction), batched like every other fact here.
+    let blocked_owners: HashSet<String> = if actor.is_admin {
+        HashSet::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT blocked_id FROM user_blocks WHERE blocker_id = ? \
+             UNION SELECT blocker_id FROM user_blocks WHERE blocked_id = ?",
+        )
+        .bind(&actor.user_id)
+        .bind(&actor.user_id)
+        .fetch_all(db.pool())
+        .await?
+        .into_iter()
+        .collect()
+    };
+
     let mut readable = HashSet::new();
     for node in &wanted {
         let Some(node_facts) = facts.get(node) else {
@@ -673,6 +714,7 @@ pub async fn readable_nodes(
                 },
                 rules: rules.get(node).cloned().unwrap_or_default(),
                 library_read: library_read && !is_owner && !actor.is_admin,
+                user_blocked: blocked_owners.contains(&node_facts.owner_id),
             },
             Capability::Read,
         );
@@ -705,6 +747,7 @@ async fn library_reference_read(
                  SELECT EXISTS( \
                    SELECT 1 FROM library_content_references r \
                    JOIN library_members m ON m.library_id = r.library_id \
+                   JOIN libraries l ON l.id = r.library_id AND l.is_blocked = 0 \
                    WHERE m.user_id = ? AND ( \
                      (r.node_kind = 'file' AND r.node_id = ?) \
                      OR (r.node_kind = 'folder' AND r.node_id IN (SELECT id FROM anc))))",
@@ -725,6 +768,7 @@ async fn library_reference_read(
                  SELECT EXISTS( \
                    SELECT 1 FROM library_content_references r \
                    JOIN library_members m ON m.library_id = r.library_id \
+                   JOIN libraries l ON l.id = r.library_id AND l.is_blocked = 0 \
                    WHERE m.user_id = ? \
                      AND r.node_kind = 'folder' \
                      AND r.node_id IN (SELECT id FROM anc))",
@@ -1088,6 +1132,7 @@ mod tests {
             grant_role: None,
             rules: Vec::new(),
             library_read: false,
+            user_blocked: false,
         }
     }
 

@@ -247,6 +247,10 @@ pub async fn follow(
             if !exists {
                 return Err(AppError::NotFound);
             }
+            // User blocking (Stage 4): no following across a block.
+            if super::trust::is_blocked_pair(db, &actor.user_id, target_id).await? {
+                return Err(AppError::Forbidden);
+            }
         }
         "library" => {
             // Must be visible to the caller (404 otherwise).

@@ -356,6 +356,7 @@ async fn search_libraries_arm(
         let found: Vec<(String, String, String, i64)> = sqlx::query_as(
             "SELECT l.id, l.name, l.description, l.created_at FROM libraries l \
              WHERE (l.name LIKE ? OR l.description LIKE ?) \
+               AND (l.is_blocked = 0 OR ? = 1) \
                AND (l.visibility = 'public' OR l.owner_id = ? \
                     OR EXISTS(SELECT 1 FROM library_members m \
                               WHERE m.library_id = l.id AND m.user_id = ?) \
@@ -364,6 +365,7 @@ async fn search_libraries_arm(
         )
         .bind(like_pattern(term))
         .bind(like_pattern(term))
+        .bind(i64::from(actor.is_admin))
         .bind(&actor.user_id)
         .bind(&actor.user_id)
         .bind(i64::from(actor.is_admin))
@@ -393,11 +395,9 @@ async fn search_libraries_arm(
         .collect())
 }
 
-async fn search_people_arm(
-    db: &Db,
-    _actor: &Actor,
-    terms: &[String],
-) -> AppResult<Vec<UnifiedHit>> {
+async fn search_people_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResult<Vec<UnifiedHit>> {
+    // User blocking (Stage 4): blocked people do not surface.
+    let blocked = super::trust::blocked_user_ids(db, actor).await?;
     let mut rows: Vec<(String, String, String, i64, i64)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for term in terms {
@@ -422,6 +422,7 @@ async fn search_people_arm(
     }
     Ok(rows
         .into_iter()
+        .filter(|(id, _, _, _, _)| !blocked.contains(id))
         .map(|(id, name, bio, created_at, followers)| UnifiedHit {
             kind: "user".to_string(),
             score: title_score(&name, terms),
@@ -778,7 +779,7 @@ pub async fn discovery(db: &Db, actor: &Actor, limit: i64) -> AppResult<Discover
     // Public libraries by member count, then recency.
     let library_ids: Vec<String> = sqlx::query_scalar(
         "SELECT l.id FROM libraries l \
-         WHERE l.visibility = 'public' \
+         WHERE l.visibility = 'public' AND l.is_blocked = 0 \
          ORDER BY (SELECT COUNT(*) FROM library_members m \
                    WHERE m.library_id = l.id) DESC, \
                   l.created_at DESC, l.id DESC \

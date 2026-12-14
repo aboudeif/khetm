@@ -175,6 +175,9 @@ struct LibraryRow {
     cover_blob_hash: Option<String>,
     visibility: String,
     membership_policy: String,
+    /// Moderation restriction (Stage 4): blocked libraries are
+    /// visible to admins only and grant no derived access.
+    is_blocked: i64,
     created_at: i64,
     updated_at: i64,
 }
@@ -270,7 +273,8 @@ fn library_event(
 async fn load_library(db: &Db, library_id: &str) -> AppResult<Option<LibraryRow>> {
     let row: Option<LibraryRow> = sqlx::query_as(
         "SELECT id, owner_id, name, description, cover_blob_hash, visibility, \
-         membership_policy, created_at, updated_at FROM libraries WHERE id = ?",
+         membership_policy, is_blocked, created_at, updated_at \
+         FROM libraries WHERE id = ?",
     )
     .bind(library_id)
     .fetch_optional(db.pool())
@@ -312,6 +316,11 @@ async fn viewer_context(db: &Db, actor: &Actor, library_id: &str) -> AppResult<V
 /// to members, the owner and admins. Invisible libraries answer
 /// `NotFound` (no existence oracle).
 fn can_view(actor: &Actor, library: &LibraryRow, ctx: &ViewerContext) -> bool {
+    // Moderation-blocked libraries are admin-only, owner included
+    // (mirrors blocked content in the permission engine).
+    if library.is_blocked != 0 {
+        return actor.is_admin;
+    }
     library.visibility == "public"
         || ctx.is_member
         || library.owner_id == actor.user_id
@@ -404,6 +413,7 @@ pub async fn create_library(
         cover_blob_hash: None,
         visibility: visibility.to_string(),
         membership_policy: membership_policy.to_string(),
+        is_blocked: 0,
         created_at: now,
         updated_at: now,
     };
@@ -465,9 +475,10 @@ pub async fn list_libraries(
     let pattern = format!("%{}%", query.unwrap_or("").trim());
     let rows: Vec<LibraryRow> = sqlx::query_as(
         "SELECT l.id, l.owner_id, l.name, l.description, l.cover_blob_hash, \
-         l.visibility, l.membership_policy, l.created_at, l.updated_at \
+         l.visibility, l.membership_policy, l.is_blocked, l.created_at, l.updated_at \
          FROM libraries l \
-         WHERE (l.visibility = 'public' \
+         WHERE (l.is_blocked = 0 OR ? = 1) \
+           AND (l.visibility = 'public' \
                 OR EXISTS(SELECT 1 FROM library_members m \
                           WHERE m.library_id = l.id AND m.user_id = ?) \
                 OR ? = 1) \
@@ -476,6 +487,7 @@ pub async fn list_libraries(
            AND (l.name LIKE ? OR l.description LIKE ?) \
          ORDER BY l.created_at DESC, l.id DESC LIMIT ?",
     )
+    .bind(i64::from(actor.is_admin))
     .bind(&actor.user_id)
     .bind(i64::from(actor.is_admin))
     .bind(i64::from(mine_only))

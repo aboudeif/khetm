@@ -45,6 +45,7 @@ pub mod posts;
 pub mod search;
 pub mod shares;
 pub mod social;
+pub mod trust;
 pub mod tus;
 pub mod versions;
 pub mod video;
