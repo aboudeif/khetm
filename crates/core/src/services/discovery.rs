@@ -6,8 +6,7 @@
 //! authorization exactly like feeds: public content is
 //! discoverable, Selected only with Read, private never,
 //! members-only libraries hidden from non-members. Live sessions
-//! and debates joined the search arms in Stage 4; contributions
-//! follow in the same stage.
+//! debates, and contributions joined the search arms in Stage 4.
 //!
 //! Ranking is a documented heuristic, not a relevance engine:
 //! title/name prefix match (3) > title/name substring (2) >
@@ -76,7 +75,7 @@ impl UnifiedType {
             Self::Posts => kind == "post",
             Self::Live => kind == "live_session",
             Self::Debates => kind == "debate",
-            Self::Contributions => false,
+            Self::Contributions => kind == "contribution",
         }
     }
 }
@@ -181,6 +180,9 @@ pub async fn unified_search(
     }
     if ty.includes("debate") {
         hits.extend(search_debates_arm(db, actor, &terms).await?);
+    }
+    if ty.includes("contribution") {
+        hits.extend(search_contributions_arm(db, actor, &terms).await?);
     }
 
     hits.sort_by(|a, b| {
@@ -659,6 +661,83 @@ async fn search_debates_arm(
             score: title_score(&row.title, terms),
             title: row.title,
             subtitle: format!("{} · {}", row.status, row.creator_name),
+            created_at: row.created_at,
+            library: None,
+            node: None,
+            id: row.id,
+        });
+    }
+    Ok(hits)
+}
+
+async fn search_contributions_arm(
+    db: &Db,
+    actor: &Actor,
+    terms: &[String],
+) -> AppResult<Vec<UnifiedHit>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        author_id: String,
+        author_name: String,
+        kind: String,
+        title: String,
+        node_kind: String,
+        node_id: String,
+        created_at: i64,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for term in terms {
+        let found: Vec<Row> = sqlx::query_as(
+            "SELECT c.id, c.author_id, u.display_name AS author_name, c.kind, \
+             c.title, c.node_kind, c.node_id, c.created_at \
+             FROM contributions c JOIN users u ON u.id = c.author_id \
+             WHERE c.deleted_at IS NULL AND c.status = 'published' \
+               AND (c.title LIKE ? OR c.body LIKE ? OR c.original_author LIKE ?) \
+             ORDER BY c.created_at DESC LIMIT ?",
+        )
+        .bind(like_pattern(term))
+        .bind(like_pattern(term))
+        .bind(like_pattern(term))
+        .bind(ARM_FETCH)
+        .fetch_all(db.pool())
+        .await?;
+        for row in found {
+            if seen.insert(row.id.clone()) {
+                rows.push(row);
+            }
+        }
+    }
+    let node_keys: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| row.node_kind != "library")
+        .map(|row| (row.node_kind.clone(), row.node_id.clone()))
+        .collect();
+    let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
+    let library_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.node_kind == "library")
+        .map(|row| row.node_id.clone())
+        .collect();
+    let visible_libraries = super::feed::visible_library_ids(db, actor, &library_ids).await?;
+
+    let mut hits = Vec::new();
+    for row in rows {
+        let viewable = actor.is_admin
+            || row.author_id == actor.user_id
+            || match row.node_kind.as_str() {
+                "library" => visible_libraries.contains(&row.node_id),
+                kind => readable.contains(&(kind.to_string(), row.node_id.clone())),
+            };
+        if !viewable {
+            continue;
+        }
+        hits.push(UnifiedHit {
+            kind: "contribution".to_string(),
+            score: title_score(&row.title, terms),
+            title: row.title,
+            subtitle: format!("{} · {}", row.kind, row.author_name),
             created_at: row.created_at,
             library: None,
             node: None,
