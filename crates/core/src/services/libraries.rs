@@ -803,15 +803,6 @@ pub async fn create_section(
         return Err(AppError::Conflict);
     }
     audit_record(&mut tx, &event).await?;
-    super::feed::record(
-        &mut tx,
-        &NewActivity::new(&actor.user_id, ActivityType::LibraryContentAdded)
-            .target(&req.node_kind, &req.node_id)
-            .library(&library.id)
-            .node(&req.node_kind, &req.node_id)
-            .details(json!({ "section_id": req.section_id })),
-    )
-    .await?;
     tx.commit().await?;
     Ok(section)
 }
@@ -1223,6 +1214,15 @@ pub async fn add_content(
         return Err(AppError::Conflict);
     }
     audit_record(&mut tx, &event).await?;
+    super::feed::record(
+        &mut tx,
+        &NewActivity::new(&actor.user_id, ActivityType::LibraryContentAdded)
+            .target(&req.node_kind, &req.node_id)
+            .library(&library.id)
+            .node(&req.node_kind, &req.node_id)
+            .details(json!({ "section_id": req.section_id })),
+    )
+    .await?;
     tx.commit().await?;
     Ok(reference)
 }
