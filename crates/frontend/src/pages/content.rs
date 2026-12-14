@@ -155,12 +155,8 @@ pub fn ContentPage() -> impl IntoView {
 /// into small components (UI-2 view-type-depth lesson).
 #[component]
 fn ContentBody(node: FileItem) -> impl IntoView {
-    let session = use_session();
     let node_kind = if node.is_folder() { "folder" } else { "file" }.to_string();
     let is_folder = node.is_folder();
-    let is_owner = session
-        .get_untracked()
-        .is_some_and(|user| user.id == node.owner_id);
     let header_node = StoredValue::new(node.clone());
     let about_node = StoredValue::new(node.clone());
     let posts_kind = node_kind.clone();
@@ -174,7 +170,7 @@ fn ContentBody(node: FileItem) -> impl IntoView {
     let comments_id = node.id.clone();
     let activity_id = node.id.clone();
     view! {
-        <ContentHeader node=header_node.get_value() is_owner=is_owner />
+        <ContentHeader node=header_node.get_value() />
         <ContentAbout node=about_node.get_value() />
         <RelatedPostsSection node_kind=posts_kind node_id=posts_id />
         <ContributionsSection node_kind=contributions_kind node_id=contributions_id />
@@ -363,7 +359,12 @@ fn FollowFileAction(file_id: String) -> impl IntoView {
 /// Header card: preview, name, type/size/sharing meta, and the
 /// actions the reported capabilities allow.
 #[component]
-fn ContentHeader(node: FileItem, is_owner: bool) -> impl IntoView {
+fn ContentHeader(node: FileItem) -> impl IntoView {
+    // Reactive: the session may resolve after the node loads, so
+    // ownership must not be sampled once at mount.
+    let session = use_session();
+    let owner_id = node.owner_id.clone();
+    let is_owner = Signal::derive(move || session.get().is_some_and(|user| user.id == owner_id));
     let is_folder = node.is_folder();
     let badge = if is_folder {
         None
@@ -389,19 +390,8 @@ fn ContentHeader(node: FileItem, is_owner: bool) -> impl IntoView {
     let can_download = node.capabilities.can_download;
     let can_favorite = node.capabilities.can_favorite;
     let download_href = node.download_url("original");
-    let open_href = if is_folder {
-        Some((
-            format!("/folders/{}", crate::api::url_encode(&node.id)),
-            "content.open_folder",
-        ))
-    } else if is_owner {
-        Some((
-            format!("/files?select={}", crate::api::url_encode(&node.id)),
-            "content.open_in_files",
-        ))
-    } else {
-        None
-    };
+    let folder_href = format!("/folders/{}", crate::api::url_encode(&node.id));
+    let files_href = format!("/files?select={}", crate::api::url_encode(&node.id));
     let preview_node = StoredValue::new(node.clone());
     let favorite_node = StoredValue::new(node.clone());
     let follow_id = node.id.clone();
@@ -442,12 +432,24 @@ fn ContentHeader(node: FileItem, is_owner: bool) -> impl IntoView {
                     <Show when=move || can_favorite fallback=|| view! { <></> }>
                         <FavoriteToggle node=favorite_node.get_value() />
                     </Show>
-                    {open_href.map(|(href, label_key)| view! {
-                        <a class="btn btn-small" data-testid="content-open-location" href=href>
-                            {move || tr(label_key)}
-                        </a>
-                    })}
-                    <Show when=move || !is_owner fallback=|| view! { <></> }>
+                    {move || {
+                        if is_folder {
+                            Some(view! {
+                                <a class="btn btn-small" data-testid="content-open-location" href=folder_href.clone()>
+                                    {move || tr("content.open_folder")}
+                                </a>
+                            }.into_any())
+                        } else if is_owner.get() {
+                            Some(view! {
+                                <a class="btn btn-small" data-testid="content-open-location" href=files_href.clone()>
+                                    {move || tr("content.open_in_files")}
+                                </a>
+                            }.into_any())
+                        } else {
+                            None
+                        }
+                    }}
+                    <Show when=move || !is_owner.get() fallback=|| view! { <></> }>
                         <ReportButton target_kind=report_kind.clone() target_id=report_id.clone() />
                     </Show>
                 </div>
@@ -526,9 +528,14 @@ fn ContentAbout(node: FileItem) -> impl IntoView {
     let sharing_mode = node.sharing_mode.clone();
     let capability_list = capability_keys(&node.capabilities);
     let can_download = node.capabilities.can_download;
-    let editable_rights = session
-        .get_untracked()
-        .is_some_and(|user| user.id == node.owner_id || user.role.eq_ignore_ascii_case("admin"));
+    // Reactive for the same reason as the header: the session
+    // may resolve after the node loads.
+    let rights_owner_id = node.owner_id.clone();
+    let editable_rights = Signal::derive(move || {
+        session.get().is_some_and(|user| {
+            user.id == rights_owner_id || user.role.eq_ignore_ascii_case("admin")
+        })
+    });
     let node_kind = if node.is_folder() { "folder" } else { "file" }.to_string();
     let details_node = StoredValue::new(node.clone());
     view! {
@@ -565,11 +572,13 @@ fn ContentAbout(node: FileItem) -> impl IntoView {
                     </dd>
                 </div>
             </dl>
-            <RightsSection
-                node_kind=node_kind
-                node_id=node.id.clone()
-                editable=editable_rights
-            />
+            {move || view! {
+                <RightsSection
+                    node_kind=node_kind.clone()
+                    node_id=node.id.clone()
+                    editable=editable_rights.get()
+                />
+            }}
             <NodeDetailsGrid file=details_node.get_value() />
         </section>
     }
