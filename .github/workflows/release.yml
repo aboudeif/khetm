@@ -30,6 +30,9 @@ jobs:
           choco install nasm -y --no-progress
           echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
       - name: Build server (release)
+        env:
+          # libdeflate-sys needs C11 atomics under MSVC (fatal C1189 otherwise)
+          CFLAGS: /std:c11
         run: cargo build --release --locked --bin open-drive
       - name: Install trunk 0.22.2
         shell: pwsh
