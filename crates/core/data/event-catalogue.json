@@ -80,7 +80,18 @@
       "library.responsible_assigned",
       "library.responsible_removed",
       "library.content_added",
-      "library.content_removed"
+      "library.content_removed",
+      "library.join_requested",
+      "library.join_approved",
+      "library.join_rejected",
+      "library.join_request_cancelled",
+      "library.member_invited",
+      "library.invitation_accepted",
+      "library.invitation_declined",
+      "library.invitation_revoked",
+      "library.ownership_transferred",
+      "library.cover_updated",
+      "library.cover_removed"
     ],
     "social": [
       "profile.updated",

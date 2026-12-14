@@ -53,9 +53,25 @@ Status: implemented in Stage 2 (migration 0036,
 ## Defaults for unresolved decisions
 
 - #1 visibility/membership: default `public` + `open`. `members`
-  visibility hides the library from non-members (404, no oracle).
-  `approval`/`invitation` policies are stored but self-service
-  joining under them is rejected until the workflow is decided.
+  visibility hides the library from non-members (404, no oracle),
+  including the join endpoint — knowing the id never admits.
+  `approval` libraries collect join requests
+  (`POST /libraries/{id}/join-requests`) decided by the owner, an
+  admin, or a whole-library responsible; `invitation` libraries
+  admit through manager-issued invitations the invitee accepts
+  (`/me/library-invitations`). Managers may also invite under
+  `approval`/`open` as an override (documented default). An
+  invitation reveals the library's name to the invitee even when
+  members-only; acceptance is the visibility exception. One pending
+  request/invitation per (library, user); decided rows are history.
+  Every admission path records the same join activity + audit event.
+- Ownership transfer (`POST /libraries/{id}/transfer-ownership`,
+  owner/admin, target must be a member): the previous owner stays a
+  member, responsibilities are preserved.
+- Cover image (`PUT/GET/DELETE /libraries/{id}/cover`): avatar
+  pattern — sniffed image, avatar size cap, blob-store bytes with a
+  refcounted row; `cover_url` on the library DTO. Reading a cover
+  requires the library to be viewable.
 - #2 Selected discoverability: not discoverable (see listings).
 - #6 owner appoints/removes responsibles independently: yes.
 - #7 multiple responsibles per section: allowed.
