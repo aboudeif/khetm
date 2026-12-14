@@ -168,9 +168,12 @@ with invented data.
 
 - Contribution workflows (create/edit/detail) remain Phase
   UI-5; the Library Home lists contributions with attribution.
-- Management success notices are transient: panels refetch
-  after a mutation and the updated state is the confirmation;
-  errors persist until the next action.
+- The Library Home body and profile header mount once per id
+  (live fields read the DTO signal reactively), and every load
+  is generation-guarded, so refreshes never dispose form state
+  mid-interaction or let a stale fetch overwrite a newer one.
+  Management panel gates use the scope at mount time; a scope
+  upgrade mid-session appears on the next page load.
 - Cover upload is owner/admin only, matching the backend;
   whole-library responsibles do not see settings/cover
   controls.

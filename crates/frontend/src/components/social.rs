@@ -125,7 +125,6 @@ pub fn FollowButton(
     let following: RwSignal<bool> = RwSignal::new(initial_following);
     let pending: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
-    let target_id = StoredValue::new(target_id);
     view! {
         <span class="follow-button-wrap">
             <button
@@ -142,11 +141,15 @@ pub fn FollowButton(
                     pending.set(true);
                     error.set(None);
                     let was_following = following.get();
+                    // Plain clone: a StoredValue read inside the
+                    // async task panics if the parent recreated
+                    // this button while the request was in flight.
+                    let target_id = target_id.clone();
                     spawn_local(async move {
                         let result = if was_following {
-                            unfollow_target(target_kind, &target_id.get_value()).await
+                            unfollow_target(target_kind, &target_id).await
                         } else {
-                            follow_target(target_kind, &target_id.get_value()).await
+                            follow_target(target_kind, &target_id).await
                         };
                         match result {
                             Ok(()) => {

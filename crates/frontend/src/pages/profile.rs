@@ -17,6 +17,9 @@
 //! the server's; a blocked/suspended profile answers 404 and
 //! renders that localized error.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use wasm_bindgen_futures::spawn_local;
@@ -55,31 +58,65 @@ pub fn ProfilePage() -> impl IntoView {
     // that follows a successful edit.
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
 
+    // Only the latest load may write: a slow initial fetch must
+    // never overwrite a post-mutation refresh.
+    let load_generation = Arc::new(AtomicU64::new(0));
     let load: Callback<String> = Callback::new(move |id: String| {
         loading.set(true);
+        let generation = load_generation.clone();
+        let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let is_current = move || generation.load(Ordering::SeqCst) == mine;
         spawn_local(async move {
             match get_public_profile(&id).await {
                 Ok(item) => {
-                    error.set(None);
-                    profile.set(Some(item));
+                    if is_current() {
+                        error.set(None);
+                        profile.set(Some(item));
+                    }
                 }
-                Err(err) => error.set(Some(err)),
+                Err(err) => {
+                    if is_current() {
+                        error.set(Some(err));
+                    }
+                }
             }
             // The profile DTO has no block state; /me/blocks is
             // the real source. A failure here must not hide the
             // profile, but it is still surfaced, never silent.
             match list_my_blocks().await {
                 Ok(items) => {
-                    blocked.set(items.iter().any(|item| item.user_id == id));
+                    if is_current() {
+                        blocked.set(items.iter().any(|item| item.user_id == id));
+                    }
                 }
-                Err(err) => error.set(Some(err)),
+                Err(err) => {
+                    if is_current() {
+                        error.set(Some(err));
+                    }
+                }
             }
-            loading.set(false);
+            if is_current() {
+                loading.set(false);
+            }
         });
     });
     Effect::new(move |_| {
         if let Some(id) = user_id.get() {
             load.run(id);
+        }
+    });
+    // Header mounts once per user id: recreating it on every
+    // refresh disposed the edit/report/block controls
+    // mid-interaction. Live fields read the profile signal.
+    let mounted: RwSignal<Option<PublicProfileItem>> = RwSignal::new(None);
+    Effect::new(move |_| {
+        if let Some(item) = profile.get() {
+            let already = mounted
+                .get_untracked()
+                .is_some_and(|current| current.id == item.id);
+            if !already {
+                mounted.set(Some(item));
+            }
         }
     });
 
@@ -100,10 +137,11 @@ pub fn ProfilePage() -> impl IntoView {
                 </p>
             </Show>
             {move || {
-                profile.get().map(|item| {
+                mounted.get().map(|item| {
                     view! {
                         <ProfileHeader
                             profile=item
+                            profile_signal=profile
                             blocked=blocked
                             error=error
                             notice=notice
@@ -134,24 +172,81 @@ pub fn ProfilePage() -> impl IntoView {
 #[component]
 fn ProfileHeader(
     profile: PublicProfileItem,
+    profile_signal: RwSignal<Option<PublicProfileItem>>,
     blocked: RwSignal<bool>,
     error: RwSignal<Option<ApiError>>,
     notice: RwSignal<Option<String>>,
     #[prop(into)] reload: Callback<String>,
 ) -> impl IntoView {
+    let is_self = profile.is_self;
+    let follow_profile_id = profile.id.clone();
+    let reload_profile_id = profile.id.clone();
+    let edit_profile = profile.clone();
+    view! {
+        <header class="profile-card" data-testid="profile-header">
+            {move || {
+                profile_signal.get().map(|item| {
+                    view! { <ProfileIdentity profile=item /> }
+                })
+            }}
+            {if is_self {
+                view! {
+                    <ProfileEditForm
+                        profile=edit_profile
+                        error=error
+                        notice=notice
+                        reload=reload
+                    />
+                    <p class="row-actions">
+                        <a class="btn btn-small" href="/me/following">
+                            {move || tr("social.following")}
+                        </a>
+                    </p>
+                }
+                    .into_any()
+            } else {
+                view! {
+                    <div class="row-actions">
+                        <FollowButton
+                            target_kind="user"
+                            target_id=follow_profile_id
+                            initial_following=profile.is_following
+                            test_id="profile-follow-toggle"
+                            primary=true
+                            on_changed=Callback::new(move |_| {
+                                reload.run(reload_profile_id.clone())
+                            })
+                        />
+                        <BlockButton
+                            user_id=profile.id.clone()
+                            blocked=blocked
+                            error=error
+                        />
+                        <ReportButton
+                            target_kind="user".to_string()
+                            target_id=profile.id.clone()
+                        />
+                    </div>
+                }
+                    .into_any()
+            }}
+        </header>
+    }
+}
+
+/// Identity block (avatar, name, bio, website, counts),
+/// re-rendered from the latest profile DTO on refresh.
+#[component]
+fn ProfileIdentity(profile: PublicProfileItem) -> impl IntoView {
     let followers = profile.follower_count.to_string();
     let following = profile.following_count.to_string();
     let libraries = profile.library_count.to_string();
     let followers_href = format!("/users/{}/followers", profile.id);
-    let is_self = profile.is_self;
     let website = profile.website.clone();
     let has_website = !website.is_empty();
     let bio = profile.bio.clone();
     let created_at = profile.created_at;
-    let follow_profile_id = profile.id.clone();
-    let reload_profile_id = profile.id.clone();
     view! {
-        <header class="profile-card" data-testid="profile-header">
             <div class="profile-header-main">
                 <ActorAvatar
                     name=profile.display_name.clone()
@@ -222,43 +317,6 @@ fn ProfileHeader(
                     </p>
                 </div>
             </div>
-            {if is_self {
-                view! {
-                    <ProfileEditForm profile=profile.clone() error=error notice=notice reload=reload />
-                    <p class="row-actions">
-                        <a class="btn btn-small" href="/me/following">
-                            {move || tr("social.following")}
-                        </a>
-                    </p>
-                }
-                    .into_any()
-            } else {
-                view! {
-                    <div class="row-actions">
-                        <FollowButton
-                            target_kind="user"
-                            target_id=follow_profile_id
-                            initial_following=profile.is_following
-                            test_id="profile-follow-toggle"
-                            primary=true
-                            on_changed=Callback::new(move |_| {
-                                reload.run(reload_profile_id.clone())
-                            })
-                        />
-                        <BlockButton
-                            user_id=profile.id.clone()
-                            blocked=blocked
-                            error=error
-                        />
-                        <ReportButton
-                            target_kind="user".to_string()
-                            target_id=profile.id.clone()
-                        />
-                    </div>
-                }
-                    .into_any()
-            }}
-        </header>
     }
 }
 
@@ -273,7 +331,6 @@ fn BlockButton(
 ) -> impl IntoView {
     let pending: RwSignal<bool> = RwSignal::new(false);
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
-    let user_id = StoredValue::new(user_id);
     view! {
         <span class="follow-button-wrap">
             <button
@@ -290,11 +347,12 @@ fn BlockButton(
                     error.set(None);
                     notice.set(None);
                     let was_blocked = blocked.get();
+                    let user_id = user_id.clone();
                     spawn_local(async move {
                         let result = if was_blocked {
-                            unblock_user(&user_id.get_value()).await
+                            unblock_user(&user_id).await
                         } else {
-                            block_user(&user_id.get_value()).await
+                            block_user(&user_id).await
                         };
                         match result {
                             Ok(()) => {
@@ -366,12 +424,13 @@ fn ProfileEditForm(
                         notice.set(None);
                         let bio_value = bio.get().trim().to_string();
                         let website_value = website.get().trim().to_string();
+                        let profile_id = profile_id.get_value();
                         spawn_local(async move {
                             match update_my_profile(&bio_value, &website_value).await {
                                 Ok(_) => {
                                     notice.set(Some(tr("profile.saved")));
                                     open.set(false);
-                                    reload.run(profile_id.get_value());
+                                    reload.run(profile_id);
                                 }
                                 Err(err) => error.set(Some(err)),
                             }
@@ -434,18 +493,29 @@ pub fn FollowersPage() -> impl IntoView {
     let followers: RwSignal<Vec<FollowTargetItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(true);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let followers_generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         if let Some(id) = user_id.get() {
             loading.set(true);
+            let generation = followers_generation.clone();
+            let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
             spawn_local(async move {
                 match list_followers(&id).await {
                     Ok(items) => {
-                        error.set(None);
-                        followers.set(items);
+                        if generation.load(Ordering::SeqCst) == mine {
+                            error.set(None);
+                            followers.set(items);
+                        }
                     }
-                    Err(err) => error.set(Some(err)),
+                    Err(err) => {
+                        if generation.load(Ordering::SeqCst) == mine {
+                            error.set(Some(err));
+                        }
+                    }
                 }
-                loading.set(false);
+                if generation.load(Ordering::SeqCst) == mine {
+                    loading.set(false);
+                }
             });
         }
     });
@@ -499,19 +569,30 @@ pub fn FollowingPage() -> impl IntoView {
     let following: RwSignal<Vec<FollowTargetItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(true);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let following_generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         let kind = filter.get();
         loading.set(true);
+        let generation = following_generation.clone();
+        let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_local(async move {
             let kind_filter = (kind != "all").then_some(kind.as_str());
             match list_my_following(kind_filter).await {
                 Ok(items) => {
-                    error.set(None);
-                    following.set(items);
+                    if generation.load(Ordering::SeqCst) == mine {
+                        error.set(None);
+                        following.set(items);
+                    }
                 }
-                Err(err) => error.set(Some(err)),
+                Err(err) => {
+                    if generation.load(Ordering::SeqCst) == mine {
+                        error.set(Some(err));
+                    }
+                }
             }
-            loading.set(false);
+            if generation.load(Ordering::SeqCst) == mine {
+                loading.set(false);
+            }
         });
     });
     view! {

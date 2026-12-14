@@ -25,6 +25,9 @@
 //! into one `view!` tree made release builds compile for tens of
 //! minutes through deeply nested tachys view types (UI-2 lesson).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_params_map};
 use wasm_bindgen_futures::spawn_local;
@@ -56,6 +59,21 @@ use crate::pages::feed::{PostComposer, WallList};
 /// cursor pages. There is no endpoint enumerating other users'
 /// Public nodes, so those remain addable through the API by a
 /// scope manager but are not listed here (documented gap).
+/// Monotonic load generation: only the latest load may write
+/// its results, so a slow initial fetch can never overwrite a
+/// post-mutation refresh (and vice versa). Plain atomics, not
+/// signals — reading a disposed signal inside an async task
+/// panics, an atomic never does.
+type Generation = Arc<AtomicU64>;
+
+fn next_generation(generation: &Generation) -> u64 {
+    generation.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn is_current(generation: &Generation, mine: u64) -> bool {
+    generation.load(Ordering::SeqCst) == mine
+}
+
 const PICKER_MAX_PAGES: usize = 10;
 const PICKER_MAX_RESULTS: usize = 20;
 
@@ -151,40 +169,78 @@ pub fn LibrariesPage() -> impl IntoView {
     // "all" | "mine" discovery filter.
     let filter: RwSignal<String> = RwSignal::new("all".to_string());
 
+    let load_generation: Generation = Arc::new(AtomicU64::new(0));
     let load: Callback<()> = Callback::new(move |()| {
         loading.set(true);
         let search = query.get();
         let mine = filter.get() == "mine";
+        let generation = load_generation.clone();
+        let mine_generation = next_generation(&generation);
         spawn_local(async move {
             match list_libraries(Some(search.as_str()), mine).await {
                 Ok(items) => {
-                    error.set(None);
-                    libraries.set(items);
+                    if is_current(&generation, mine_generation) {
+                        error.set(None);
+                        libraries.set(items);
+                    }
                 }
-                Err(err) => error.set(Some(err)),
+                Err(err) => {
+                    if is_current(&generation, mine_generation) {
+                        error.set(Some(err));
+                    }
+                }
             }
             match list_my_following(Some("library")).await {
-                Ok(items) => followed.set(items.into_iter().map(|item| item.target_id).collect()),
-                Err(err) => error.set(Some(err)),
+                Ok(items) => {
+                    if is_current(&generation, mine_generation) {
+                        followed.set(items.into_iter().map(|item| item.target_id).collect());
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine_generation) {
+                        error.set(Some(err));
+                    }
+                }
             }
-            loading.set(false);
+            if is_current(&generation, mine_generation) {
+                loading.set(false);
+            }
         });
     });
     load.run(());
+    let inbox_generation: Generation = Arc::new(AtomicU64::new(0));
     let load_inbox: Callback<()> = Callback::new(move |()| {
+        let generation = inbox_generation.clone();
+        let mine_generation = next_generation(&generation);
         spawn_local(async move {
             match my_invitations().await {
-                Ok(items) => invitations.set(items),
-                Err(err) => error.set(Some(err)),
+                Ok(items) => {
+                    if is_current(&generation, mine_generation) {
+                        invitations.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine_generation) {
+                        error.set(Some(err));
+                    }
+                }
             }
             match my_join_requests().await {
-                Ok(items) => my_requests.set(
-                    items
-                        .into_iter()
-                        .filter(|item| item.status == "pending")
-                        .collect(),
-                ),
-                Err(err) => error.set(Some(err)),
+                Ok(items) => {
+                    if is_current(&generation, mine_generation) {
+                        my_requests.set(
+                            items
+                                .into_iter()
+                                .filter(|item| item.status == "pending")
+                                .collect(),
+                        );
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine_generation) {
+                        error.set(Some(err));
+                    }
+                }
             }
         });
     });
@@ -353,8 +409,8 @@ fn InvitationsPanel(
                         .get()
                         .into_iter()
                         .map(|invitation| {
-                            let accept_id = StoredValue::new(invitation.id.clone());
-                            let decline_id = StoredValue::new(invitation.id.clone());
+                            let accept_id = invitation.id.clone();
+                            let decline_id = invitation.id.clone();
                             let library_name = invitation.library_name.clone();
                             let invited_by = invitation.invited_by_name.clone();
                             view! {
@@ -382,7 +438,7 @@ fn InvitationsPanel(
                                         data-testid="invitation-accept"
                                         disabled=move || pending.get().is_some()
                                         on:click=move |_| {
-                                            respond.run((accept_id.get_value(), true))
+                                            respond.run((accept_id.clone(), true))
                                         }
                                     >
                                         {move || tr("libraries.accept")}
@@ -393,7 +449,7 @@ fn InvitationsPanel(
                                         data-testid="invitation-decline"
                                         disabled=move || pending.get().is_some()
                                         on:click=move |_| {
-                                            respond.run((decline_id.get_value(), false))
+                                            respond.run((decline_id.clone(), false))
                                         }
                                     >
                                         {move || tr("libraries.decline")}
@@ -424,7 +480,7 @@ fn MyJoinRequestsPanel(
                         .get()
                         .into_iter()
                         .map(|request| {
-                            let library_id = StoredValue::new(request.library_id.clone());
+                            let library_id = request.library_id.clone();
                             let library_name = request.library_name.clone();
                             view! {
                                 <div class="feed-rail-row">
@@ -439,7 +495,7 @@ fn MyJoinRequestsPanel(
                                         disabled=move || pending.get().is_some()
                                         on:click=move |_| {
                                             act.run((
-                                                library_id.get_value(),
+                                                library_id.clone(),
                                                 LibraryAction::CancelRequest,
                                             ))
                                         }
@@ -637,7 +693,7 @@ fn MembershipActions(
     pending: RwSignal<Option<String>>,
     #[prop(into)] act: Callback<(String, LibraryAction)>,
 ) -> impl IntoView {
-    let library_id = StoredValue::new(library.id.clone());
+    let library_id = library.id.clone();
     let is_member = library.is_member;
     let is_owner = library.is_owner;
     let policy = library.membership_policy.clone();
@@ -663,7 +719,7 @@ fn MembershipActions(
                             data-testid="library-leave"
                             disabled=move || pending.get().is_some()
                             on:click=move |_| {
-                                act.run((library_id.get_value(), LibraryAction::Leave))
+                                act.run((library_id.clone(), LibraryAction::Leave))
                             }
                         >
                             {move || tr("libraries.leave")}
@@ -691,7 +747,7 @@ fn MembershipActions(
                         data-testid="library-request-cancel"
                         disabled=move || pending.get().is_some()
                         on:click=move |_| {
-                            act.run((library_id.get_value(), LibraryAction::CancelRequest))
+                            act.run((library_id.clone(), LibraryAction::CancelRequest))
                         }
                     >
                         {move || tr("libraries.cancel_request")}
@@ -705,7 +761,7 @@ fn MembershipActions(
                         data-testid="library-request-join"
                         disabled=move || pending.get().is_some()
                         on:click=move |_| {
-                            act.run((library_id.get_value(), LibraryAction::Request))
+                            act.run((library_id.clone(), LibraryAction::Request))
                         }
                     >
                         {move || tr("libraries.request_join")}
@@ -725,7 +781,7 @@ fn MembershipActions(
                         data-testid="library-join"
                         disabled=move || pending.get().is_some()
                         on:click=move |_| {
-                            act.run((library_id.get_value(), LibraryAction::Join))
+                            act.run((library_id.clone(), LibraryAction::Join))
                         }
                     >
                         {move || tr("libraries.join")}
@@ -749,7 +805,7 @@ fn LibraryCard(
     #[prop(into)] follow_changed: Callback<(String, bool)>,
 ) -> impl IntoView {
     let href = format!("/libraries/{}", library.id);
-    let library_id = StoredValue::new(library.id.clone());
+    let library_id = library.id.clone();
     let cover_url = library.cover_url.clone();
     let visibility = library_visibility_label(&library.visibility);
     let policy = membership_policy_label(&library.membership_policy);
@@ -809,7 +865,7 @@ fn LibraryCard(
                     initial_following=initial_following
                     test_id="library-follow-toggle"
                     on_changed=Callback::new(move |is_following: bool| {
-                        follow_changed.run((library_id.get_value(), is_following))
+                        follow_changed.run((library_id.clone(), is_following))
                     })
                 />
             </div>
@@ -848,29 +904,64 @@ pub fn LibraryPage() -> impl IntoView {
     // refetches its slice from the server.
     let reload_key: RwSignal<u64> = RwSignal::new(0);
 
+    let load_generation: Generation = Arc::new(AtomicU64::new(0));
     let load: Callback<String> = Callback::new(move |id: String| {
         loading.set(true);
+        let generation = load_generation.clone();
+        let mine = next_generation(&generation);
         spawn_local(async move {
             match get_library(&id).await {
                 Ok(item) => {
-                    error.set(None);
-                    library.set(Some(item));
+                    if is_current(&generation, mine) {
+                        error.set(None);
+                        library.set(Some(item));
+                    }
                 }
-                Err(err) => error.set(Some(err)),
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
             match list_library_sections(&id).await {
-                Ok(items) => sections.set(items),
-                Err(err) => error.set(Some(err)),
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        sections.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
             match fetch_contributions("library", &id).await {
-                Ok(items) => contributions.set(items),
-                Err(err) => error.set(Some(err)),
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        contributions.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
             match list_my_following(Some("library")).await {
-                Ok(items) => following.set(items.iter().any(|item| item.target_id == id)),
-                Err(err) => error.set(Some(err)),
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        following.set(items.iter().any(|item| item.target_id == id));
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
-            loading.set(false);
+            if is_current(&generation, mine) {
+                loading.set(false);
+            }
         });
     });
     Effect::new(move |_| {
@@ -891,6 +982,40 @@ pub fn LibraryPage() -> impl IntoView {
         key
     });
 
+    // The body mounts once per library id. Recreating it on
+    // every refresh disposed child form state mid-interaction
+    // and panicked async tasks reading disposed StoredValues;
+    // live fields (header, membership, scope) read the
+    // `library` signal reactively inside the body instead.
+    let mounted: RwSignal<Option<LibraryItem>> = RwSignal::new(None);
+    Effect::new(move |_| {
+        if let Some(item) = library.get() {
+            let already = mounted
+                .get_untracked()
+                .is_some_and(|current| current.id == item.id);
+            if !already {
+                mounted.set(Some(item));
+            }
+        }
+    });
+
+    // The body mounts once per library id. Recreating it on
+    // every refresh disposed child form state mid-interaction
+    // and panicked async tasks reading disposed StoredValues;
+    // live fields (header, membership, scope) read the
+    // `library` signal reactively inside the body instead.
+    let mounted: RwSignal<Option<LibraryItem>> = RwSignal::new(None);
+    Effect::new(move |_| {
+        if let Some(item) = library.get() {
+            let already = mounted
+                .get_untracked()
+                .is_some_and(|current| current.id == item.id);
+            if !already {
+                mounted.set(Some(item));
+            }
+        }
+    });
+
     let act: Callback<(String, LibraryAction)> =
         Callback::new(move |(id, action): (String, LibraryAction)| {
             if pending.get().is_some() {
@@ -905,7 +1030,6 @@ pub fn LibraryPage() -> impl IntoView {
                         if matches!(action, LibraryAction::Request) {
                             notice.set(Some(tr("libraries.request_sent")));
                         }
-                        load.run(id.clone());
                         reload_key.update(|key| *key += 1);
                     }
                     Err(err) => error.set(Some(err)),
@@ -927,15 +1051,16 @@ pub fn LibraryPage() -> impl IntoView {
                 </p>
             </Show>
             {move || {
-                library.get().map(|item| {
+                mounted.get().map(|item| {
                     view! {
                         <LibraryHomeBody
                             library=item
+                            library_signal=library
                             sections=sections
                             contributions=contributions
                             following=following
-                            is_admin=is_admin.get()
-                            session_user_id=session_user_id.get()
+                            is_admin=is_admin
+                            session_user_id=session_user_id
                             pending=pending
                             act=act
                             selected_section=selected_section
@@ -955,11 +1080,12 @@ pub fn LibraryPage() -> impl IntoView {
 #[component]
 fn LibraryHomeBody(
     library: LibraryItem,
+    library_signal: RwSignal<Option<LibraryItem>>,
     sections: RwSignal<Vec<LibrarySectionItem>>,
     contributions: RwSignal<Vec<ContributionItem>>,
     following: RwSignal<bool>,
-    is_admin: bool,
-    session_user_id: Option<String>,
+    is_admin: Signal<bool>,
+    session_user_id: Signal<Option<String>>,
     pending: RwSignal<Option<String>>,
     #[prop(into)] act: Callback<(String, LibraryAction)>,
     selected_section: RwSignal<Option<String>>,
@@ -967,12 +1093,22 @@ fn LibraryHomeBody(
     reload_key: RwSignal<u64>,
 ) -> impl IntoView {
     let library_id = library.id.clone();
-    let is_member = library.is_member;
-    let show_management = has_management_scope(&library, is_admin);
     let wall_path = format!("libraries/{library_id}/wall");
+    // Management mounts when a scope first appears and then
+    // stays mounted (form state survives refreshes); the exact
+    // per-panel gates use the scope at mount time.
+    let management_library: RwSignal<Option<LibraryItem>> = RwSignal::new(None);
+    Effect::new(move |_| {
+        if management_library.get_untracked().is_none()
+            && let Some(item) = library_signal.get()
+            && has_management_scope(&item, is_admin.get())
+        {
+            management_library.set(Some(item));
+        }
+    });
     view! {
         <LibraryHeader
-            library=library.clone()
+            library_signal=library_signal
             following=following
             pending=pending
             act=act
@@ -981,13 +1117,14 @@ fn LibraryHomeBody(
         <SectionsNav
             sections=sections
             selected_section=selected_section
-            total_content=library.content_count
+            library_signal=library_signal
         />
 
         <ContentBrowser
             library=library.clone()
+            library_signal=library_signal
             is_admin=is_admin
-            session_user_id=session_user_id.clone()
+            session_user_id=session_user_id
             sections=sections
             selected_section=selected_section
             reload_key=reload_key
@@ -995,7 +1132,14 @@ fn LibraryHomeBody(
 
         <section class="library-home-section" data-testid="library-wall-section">
             <h2>{move || tr("post.wall")}</h2>
-            <Show when=move || is_member fallback=|| view! { <></> }>
+            <Show
+                when=move || {
+                    library_signal
+                        .get()
+                        .is_some_and(|item| item.is_member)
+                }
+                fallback=|| view! { <></> }
+            >
                 <PostComposer
                     node_kind="library".to_string()
                     node_id=library_id.clone()
@@ -1013,20 +1157,49 @@ fn LibraryHomeBody(
             reload_key=reload_key
         />
 
-        <Show when=move || show_management fallback=|| view! { <></> }>
-            <ManagementArea
-                library=library.clone()
-                is_admin=is_admin
-                sections=sections
-                reload_key=reload_key
-            />
-        </Show>
+        {move || {
+            management_library.get().map(|item| {
+                view! {
+                    <ManagementArea
+                        library=item
+                        is_admin=is_admin.get_untracked()
+                        sections=sections
+                        reload_key=reload_key
+                    />
+                }
+            })
+        }}
     }
 }
 
 /// Cover + identity + membership/follow/report actions.
+/// Reads the library signal so counts/membership stay live
+/// without recreating the whole Library Home body.
 #[component]
 fn LibraryHeader(
+    library_signal: RwSignal<Option<LibraryItem>>,
+    following: RwSignal<bool>,
+    pending: RwSignal<Option<String>>,
+    #[prop(into)] act: Callback<(String, LibraryAction)>,
+) -> impl IntoView {
+    view! {
+        {move || {
+            library_signal.get().map(|library| {
+                view! {
+                    <LibraryHeaderInner
+                        library=library
+                        following=following
+                        pending=pending
+                        act=act
+                    />
+                }
+            })
+        }}
+    }
+}
+
+#[component]
+fn LibraryHeaderInner(
     library: LibraryItem,
     following: RwSignal<bool>,
     pending: RwSignal<Option<String>>,
@@ -1155,7 +1328,7 @@ fn LibraryHeader(
 fn SectionsNav(
     sections: RwSignal<Vec<LibrarySectionItem>>,
     selected_section: RwSignal<Option<String>>,
-    total_content: i64,
+    library_signal: RwSignal<Option<LibraryItem>>,
 ) -> impl IntoView {
     view! {
         <nav
@@ -1182,7 +1355,12 @@ fn SectionsNav(
                     >
                         {move || tr("libraries.all_content")}
                         {" ("}
-                        {total_content}
+                        {move || {
+                            library_signal
+                                .get()
+                                .map(|item| item.content_count)
+                                .unwrap_or_default()
+                        }}
                         {")"}
                     </button>
                 </li>
@@ -1191,7 +1369,9 @@ fn SectionsNav(
                         .get()
                         .into_iter()
                         .map(|section| {
-                            let section_id = StoredValue::new(section.id.clone());
+                            let section_id = section.id.clone();
+                            let active_id = section_id.clone();
+                            let pressed_id = section_id.clone();
                             let description = section.description.clone();
                             view! {
                                 <li>
@@ -1200,18 +1380,18 @@ fn SectionsNav(
                                         class="section-pill"
                                         class:section-pill-active=move || {
                                             selected_section.get().as_deref()
-                                                == Some(section_id.get_value().as_str())
+                                                == Some(active_id.as_str())
                                         }
                                         data-testid="section-pill"
                                         aria-pressed=move || {
                                             (selected_section.get().as_deref()
-                                                == Some(section_id.get_value().as_str()))
+                                                == Some(pressed_id.as_str()))
                                             .to_string()
                                         }
                                         title=description
                                         on:click=move |_| {
                                             selected_section
-                                                .set(Some(section_id.get_value()))
+                                                .set(Some(section_id.clone()))
                                         }
                                     >
                                         <span dir="auto">{section.name.clone()}</span>
@@ -1255,40 +1435,51 @@ fn SectionsNav(
 #[component]
 fn ContentBrowser(
     library: LibraryItem,
-    is_admin: bool,
-    session_user_id: Option<String>,
+    library_signal: RwSignal<Option<LibraryItem>>,
+    is_admin: Signal<bool>,
+    session_user_id: Signal<Option<String>>,
     sections: RwSignal<Vec<LibrarySectionItem>>,
     selected_section: RwSignal<Option<String>>,
     reload_key: RwSignal<u64>,
 ) -> impl IntoView {
-    let library_id = StoredValue::new(library.id.clone());
+    let library_id = library.id.clone();
     let content: RwSignal<Vec<LibraryContentItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
     let name_filter: RwSignal<String> = RwSignal::new(String::new());
     let removing: RwSignal<Option<String>> = RwSignal::new(None);
-    let is_member = library.is_member;
-    let library_for_picker = StoredValue::new(library.clone());
-    let library = StoredValue::new(library);
-    let session_user_id = StoredValue::new(session_user_id);
+    let library_for_picker = library.clone();
 
+    let content_generation: Generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         let _ = reload_key.get();
         let filter = selected_section.get();
         loading.set(true);
+        let generation = content_generation.clone();
+        let mine = next_generation(&generation);
+        let library_id = library_id.clone();
         spawn_local(async move {
-            match list_library_content(&library_id.get_value(), filter.as_deref()).await {
+            match list_library_content(&library_id, filter.as_deref()).await {
                 Ok(items) => {
-                    error.set(None);
-                    content.set(items);
+                    if is_current(&generation, mine) {
+                        error.set(None);
+                        content.set(items);
+                    }
                 }
-                Err(err) => error.set(Some(err)),
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
-            loading.set(false);
+            if is_current(&generation, mine) {
+                loading.set(false);
+            }
         });
     });
 
+    let remove_library_id = library.id.clone();
     let remove: Callback<String> = Callback::new(move |reference_id: String| {
         if removing.get().is_some() {
             return;
@@ -1296,8 +1487,9 @@ fn ContentBrowser(
         removing.set(Some(reference_id.clone()));
         error.set(None);
         notice.set(None);
+        let library_id = remove_library_id.clone();
         spawn_local(async move {
-            match remove_library_content(&library_id.get_value(), &reference_id).await {
+            match remove_library_content(&library_id, &reference_id).await {
                 Ok(()) => {
                     notice.set(Some(tr("libraries.content_removed")));
                     reload_key.update(|key| *key += 1);
@@ -1356,14 +1548,16 @@ fn ContentBrowser(
                         })
                         .map(|item| {
                             let can_remove = session_user_id
-                                .get_value()
+                                .get()
                                 .as_deref()
                                 .is_some_and(|user_id| user_id == item.node_owner_id)
-                                || manages_scope(
-                                    &library.get_value(),
-                                    is_admin,
-                                    item.section_id.as_deref(),
-                                );
+                                || library_signal.get().is_some_and(|current| {
+                                    manages_scope(
+                                        &current,
+                                        is_admin.get(),
+                                        item.section_id.as_deref(),
+                                    )
+                                });
                             let section_name = item.section_id.as_ref().and_then(|id| {
                                 section_names
                                     .iter()
@@ -1383,9 +1577,17 @@ fn ContentBrowser(
                         .collect_view()
                 }}
             </div>
-            <Show when=move || is_member || is_admin fallback=|| view! { <></> }>
+            <Show
+                when=move || {
+                    is_admin.get()
+                        || library_signal
+                            .get()
+                            .is_some_and(|item| item.is_member)
+                }
+                fallback=|| view! { <></> }
+            >
                 <AddContentPicker
-                    library=library_for_picker.get_value()
+                    library=library_for_picker.clone()
                     sections=sections
                     selected_section=selected_section
                     reload_key=reload_key
@@ -1465,14 +1667,14 @@ fn AddContentPicker(
     selected_section: RwSignal<Option<String>>,
     reload_key: RwSignal<u64>,
 ) -> impl IntoView {
-    let library_id = StoredValue::new(library.id.clone());
+    let library_id = library.id.clone();
     let open: RwSignal<bool> = RwSignal::new(false);
     let query: RwSignal<String> = RwSignal::new(String::new());
     let results: RwSignal<Vec<FileItem>> = RwSignal::new(Vec::new());
     let picker_loading: RwSignal<bool> = RwSignal::new(false);
     let picker_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let picker_truncated: RwSignal<bool> = RwSignal::new(false);
-    let picker_generation: RwSignal<u64> = RwSignal::new(0);
+    let picker_generation: Generation = Arc::new(AtomicU64::new(0));
     let target_section: RwSignal<String> = RwSignal::new(String::new());
     let adding: RwSignal<Option<String>> = RwSignal::new(None);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
@@ -1485,8 +1687,8 @@ fn AddContentPicker(
     });
 
     let search_files: Callback<String> = Callback::new(move |query_value: String| {
-        picker_generation.update(|generation| *generation += 1);
-        let generation = picker_generation.get();
+        let generation = next_generation(&picker_generation);
+        let picker_generation = picker_generation.clone();
         picker_loading.set(true);
         picker_error.set(None);
         picker_truncated.set(false);
@@ -1529,7 +1731,7 @@ fn AddContentPicker(
             if cursor.is_some() && found.len() < PICKER_MAX_RESULTS {
                 truncated = true;
             }
-            if picker_generation.get() != generation {
+            if !is_current(&picker_generation, generation) {
                 return;
             }
             found.truncate(PICKER_MAX_RESULTS);
@@ -1549,15 +1751,10 @@ fn AddContentPicker(
         notice.set(None);
         let section = target_section.get();
         let section_id = (!section.is_empty()).then_some(section);
+        let library_id = library_id.clone();
         spawn_local(async move {
             let node_kind = if file.is_folder() { "folder" } else { "file" };
-            match add_library_content(
-                &library_id.get_value(),
-                node_kind,
-                &file.id,
-                section_id.as_deref(),
-            )
-            .await
+            match add_library_content(&library_id, node_kind, &file.id, section_id.as_deref()).await
             {
                 Ok(_) => {
                     notice.set(Some(tr("libraries.content_added")));
@@ -1677,7 +1874,7 @@ fn AddContentPicker(
                                 .get()
                                 .into_iter()
                                 .map(|file| {
-                                    let candidate = StoredValue::new(file.clone());
+                                    let candidate = file.clone();
                                     let is_folder = file.is_folder();
                                     view! {
                                         <li>
@@ -1687,7 +1884,7 @@ fn AddContentPicker(
                                                 data-testid="library-add-content-option"
                                                 disabled=move || adding.get().is_some()
                                                 on:click=move |_| {
-                                                    add.run(candidate.get_value())
+                                                    add.run(candidate.clone())
                                                 }
                                             >
                                                 <Icon kind=if is_folder {
@@ -1803,18 +2000,30 @@ fn MembersSection(
     let members: RwSignal<Vec<LibraryMemberItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let members_generation: Generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         let _ = reload_key.get();
         loading.set(true);
+        let library_id = library_id.get_value();
+        let generation = members_generation.clone();
+        let mine = next_generation(&generation);
         spawn_local(async move {
-            match list_library_members(&library_id.get_value()).await {
+            match list_library_members(&library_id).await {
                 Ok(items) => {
-                    error.set(None);
-                    members.set(items);
+                    if is_current(&generation, mine) {
+                        error.set(None);
+                        members.set(items);
+                    }
                 }
-                Err(err) => error.set(Some(err)),
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
-            loading.set(false);
+            if is_current(&generation, mine) {
+                loading.set(false);
+            }
         });
     });
     view! {
@@ -1942,10 +2151,10 @@ fn ManagementArea(
     let whole = manages_whole(&library, is_admin);
     let owner_or_admin = is_admin || library.is_owner;
     let library_sections = library.clone();
-    let library_requests = StoredValue::new(library.clone());
-    let library_responsibilities = StoredValue::new(library.clone());
-    let library_members = StoredValue::new(library.clone());
-    let library_settings = StoredValue::new(library.clone());
+    let library_requests = library.clone();
+    let library_responsibilities = library.clone();
+    let library_members = library.clone();
+    let library_settings = library.clone();
     view! {
         <section class="library-manage" data-testid="library-manage">
             <h2>{move || tr("libraries.management")}</h2>
@@ -1958,19 +2167,19 @@ fn ManagementArea(
             />
             <Show when=move || whole fallback=|| view! { <></> }>
                 <RequestsInvitationsManager
-                    library=library_requests.get_value()
+                    library=library_requests.clone()
                     reload_key=reload_key
                 />
             </Show>
             <Show when=move || owner_or_admin fallback=|| view! { <></> }>
                 <ResponsibilitiesManager
-                    library=library_responsibilities.get_value()
+                    library=library_responsibilities.clone()
                     sections=sections
                     reload_key=reload_key
                 />
-                <MembersManager library=library_members.get_value() reload_key=reload_key />
+                <MembersManager library=library_members.clone() reload_key=reload_key />
                 <LibrarySettingsManager
-                    library=library_settings.get_value()
+                    library=library_settings.clone()
                     reload_key=reload_key
                 />
             </Show>
@@ -2010,8 +2219,9 @@ fn SectionsManager(
         notice.set(None);
         let name = new_name.get().trim().to_string();
         let description = new_description.get().trim().to_string();
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match create_library_section(&library_id.get_value(), &name, &description).await {
+            match create_library_section(&library_id, &name, &description).await {
                 Ok(_) => {
                     new_name.set(String::new());
                     new_description.set(String::new());
@@ -2032,10 +2242,9 @@ fn SectionsManager(
         notice.set(None);
         let name = edit_name.get().trim().to_string();
         let description = edit_description.get().trim().to_string();
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match update_library_section(&library_id.get_value(), &section_id, &name, &description)
-                .await
-            {
+            match update_library_section(&library_id, &section_id, &name, &description).await {
                 Ok(_) => {
                     editing.set(None);
                     notice.set(Some(tr("libraries.section_saved")));
@@ -2053,8 +2262,9 @@ fn SectionsManager(
         pending.set(Some(section_id.clone()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match delete_library_section(&library_id.get_value(), &section_id).await {
+            match delete_library_section(&library_id, &section_id).await {
                 Ok(()) => {
                     confirming_delete.set(None);
                     notice.set(Some(tr("libraries.section_deleted")));
@@ -2157,6 +2367,8 @@ fn SectionManageRow(
     #[prop(into)] rename: Callback<String>,
     #[prop(into)] delete: Callback<String>,
 ) -> impl IntoView {
+    // StoredValue (Copy) so Show children/fallback closures
+    // stay Fn; read at click time, never inside async tasks.
     let section_id = StoredValue::new(section.id.clone());
     let section_name = StoredValue::new(section.name.clone());
     let section_description = StoredValue::new(section.description.clone());
@@ -2309,16 +2521,36 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
 
+    let requests_generation: Generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         let _ = reload_key.get();
+        let library_id = library_id.get_value();
+        let generation = requests_generation.clone();
+        let mine = next_generation(&generation);
         spawn_local(async move {
-            match list_join_requests(&library_id.get_value()).await {
-                Ok(items) => requests.set(items),
-                Err(err) => error.set(Some(err)),
+            match list_join_requests(&library_id).await {
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        requests.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
-            match list_library_invitations(&library_id.get_value()).await {
-                Ok(items) => invitations.set(items),
-                Err(err) => error.set(Some(err)),
+            match list_library_invitations(&library_id).await {
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        invitations.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
         });
     });
@@ -2331,8 +2563,9 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
             pending.set(Some(request_id.clone()));
             error.set(None);
             notice.set(None);
+            let library_id = library_id.get_value();
             spawn_local(async move {
-                match decide_join_request(&library_id.get_value(), &request_id, approve).await {
+                match decide_join_request(&library_id, &request_id, approve).await {
                     Ok(()) => {
                         notice.set(Some(tr(if approve {
                             "libraries.request_approved"
@@ -2353,8 +2586,9 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
         pending.set(Some(invitation_id.clone()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match revoke_library_invitation(&library_id.get_value(), &invitation_id).await {
+            match revoke_library_invitation(&library_id, &invitation_id).await {
                 Ok(()) => {
                     notice.set(Some(tr("libraries.invitation_revoked")));
                     reload_key.update(|key| *key += 1);
@@ -2372,9 +2606,10 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
         pending.set(Some("invite".to_string()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
             match lookup_user_by_email(email.trim()).await {
-                Ok(user) => match invite_member(&library_id.get_value(), &user.id).await {
+                Ok(user) => match invite_member(&library_id, &user.id).await {
                     Ok(_) => {
                         invite_email.set(String::new());
                         notice.set(Some(tr("libraries.invite_sent")));
@@ -2404,8 +2639,8 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
                     .get()
                     .into_iter()
                     .map(|request| {
-                        let approve_id = StoredValue::new(request.id.clone());
-                        let reject_id = StoredValue::new(request.id.clone());
+                        let approve_id = request.id.clone();
+                        let reject_id = request.id.clone();
                         view! {
                             <div class="feed-rail-row" data-testid="join-request-row">
                                 <PersonIdentity
@@ -2425,7 +2660,7 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
                                     data-testid="join-request-approve"
                                     disabled=move || pending.get().is_some()
                                     on:click=move |_| {
-                                        decide.run((approve_id.get_value(), true))
+                                        decide.run((approve_id.clone(), true))
                                     }
                                 >
                                     {move || tr("libraries.approve")}
@@ -2436,7 +2671,7 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
                                     data-testid="join-request-reject"
                                     disabled=move || pending.get().is_some()
                                     on:click=move |_| {
-                                        decide.run((reject_id.get_value(), false))
+                                        decide.run((reject_id.clone(), false))
                                     }
                                 >
                                     {move || tr("libraries.reject")}
@@ -2459,7 +2694,7 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
                     .get()
                     .into_iter()
                     .map(|invitation| {
-                        let invitation_id = StoredValue::new(invitation.id.clone());
+                        let invitation_id = invitation.id.clone();
                         view! {
                             <div class="feed-rail-row" data-testid="invitation-row">
                                 <PersonIdentity
@@ -2474,7 +2709,7 @@ fn RequestsInvitationsManager(library: LibraryItem, reload_key: RwSignal<u64>) -
                                     class="btn btn-small"
                                     data-testid="invitation-revoke"
                                     disabled=move || pending.get().is_some()
-                                    on:click=move |_| revoke.run(invitation_id.get_value())
+                                    on:click=move |_| revoke.run(invitation_id.clone())
                                 >
                                     {move || tr("libraries.revoke_invitation")}
                                 </button>
@@ -2526,16 +2761,36 @@ fn ResponsibilitiesManager(
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
 
+    let responsibilities_generation: Generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         let _ = reload_key.get();
+        let library_id = library_id.get_value();
+        let generation = responsibilities_generation.clone();
+        let mine = next_generation(&generation);
         spawn_local(async move {
-            match list_responsibilities(&library_id.get_value()).await {
-                Ok(items) => responsibilities.set(items),
-                Err(err) => error.set(Some(err)),
+            match list_responsibilities(&library_id).await {
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        responsibilities.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
-            match list_library_members(&library_id.get_value()).await {
-                Ok(items) => members.set(items),
-                Err(err) => error.set(Some(err)),
+            match list_library_members(&library_id).await {
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        members.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
         });
     });
@@ -2550,9 +2805,9 @@ fn ResponsibilitiesManager(
         notice.set(None);
         let section = assign_section.get();
         let section_id = (!section.is_empty()).then_some(section);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match assign_responsible(&library_id.get_value(), &user_id, section_id.as_deref()).await
-            {
+            match assign_responsible(&library_id, &user_id, section_id.as_deref()).await {
                 Ok(_) => {
                     notice.set(Some(tr("libraries.responsible_assigned")));
                     reload_key.update(|key| *key += 1);
@@ -2569,8 +2824,9 @@ fn ResponsibilitiesManager(
         pending.set(Some(responsibility_id.clone()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match remove_responsible(&library_id.get_value(), &responsibility_id).await {
+            match remove_responsible(&library_id, &responsibility_id).await {
                 Ok(()) => {
                     notice.set(Some(tr("libraries.responsible_removed")));
                     reload_key.update(|key| *key += 1);
@@ -2607,8 +2863,7 @@ fn ResponsibilitiesManager(
                     .get()
                     .into_iter()
                     .map(|responsibility| {
-                        let responsibility_id =
-                            StoredValue::new(responsibility.id.clone());
+                        let responsibility_id = responsibility.id.clone();
                         let user_name = member_names
                             .iter()
                             .find(|(user_id, _)| user_id == &responsibility.user_id)
@@ -2646,7 +2901,7 @@ fn ResponsibilitiesManager(
                                     data-testid="responsibility-remove"
                                     disabled=move || pending.get().is_some()
                                     on:click=move |_| {
-                                        remove.run(responsibility_id.get_value())
+                                        remove.run(responsibility_id.clone())
                                     }
                                 >
                                     {move || tr("libraries.remove_responsible")}
@@ -2738,12 +2993,24 @@ fn MembersManager(library: LibraryItem, reload_key: RwSignal<u64>) -> impl IntoV
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
     let confirming: RwSignal<Option<String>> = RwSignal::new(None);
 
+    let members_generation: Generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         let _ = reload_key.get();
+        let library_id = library_id.get_value();
+        let generation = members_generation.clone();
+        let mine = next_generation(&generation);
         spawn_local(async move {
-            match list_library_members(&library_id.get_value()).await {
-                Ok(items) => members.set(items),
-                Err(err) => error.set(Some(err)),
+            match list_library_members(&library_id).await {
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        members.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
         });
     });
@@ -2754,8 +3021,9 @@ fn MembersManager(library: LibraryItem, reload_key: RwSignal<u64>) -> impl IntoV
         pending.set(Some(user_id.clone()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match remove_library_member(&library_id.get_value(), &user_id).await {
+            match remove_library_member(&library_id, &user_id).await {
                 Ok(()) => {
                     confirming.set(None);
                     notice.set(Some(tr("libraries.member_removed")));
@@ -2863,12 +3131,24 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
     let cover_input: NodeRef<leptos::html::Input> = NodeRef::new();
 
+    let members_generation: Generation = Arc::new(AtomicU64::new(0));
     Effect::new(move |_| {
         let _ = reload_key.get();
+        let library_id = library_id.get_value();
+        let generation = members_generation.clone();
+        let mine = next_generation(&generation);
         spawn_local(async move {
-            match list_library_members(&library_id.get_value()).await {
-                Ok(items) => members.set(items),
-                Err(err) => error.set(Some(err)),
+            match list_library_members(&library_id).await {
+                Ok(items) => {
+                    if is_current(&generation, mine) {
+                        members.set(items);
+                    }
+                }
+                Err(err) => {
+                    if is_current(&generation, mine) {
+                        error.set(Some(err));
+                    }
+                }
             }
         });
     });
@@ -2886,16 +3166,9 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
             visibility.get(),
             policy.get(),
         );
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match update_library(
-                &library_id.get_value(),
-                &name,
-                &description,
-                &visibility,
-                &policy,
-            )
-            .await
-            {
+            match update_library(&library_id, &name, &description, &visibility, &policy).await {
                 Ok(_) => {
                     notice.set(Some(tr("libraries.settings_saved")));
                     reload_key.update(|key| *key += 1);
@@ -2921,8 +3194,9 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
         pending.set(Some("cover".to_string()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match upload_library_cover(&library_id.get_value(), &file).await {
+            match upload_library_cover(&library_id, &file).await {
                 Ok(_) => {
                     notice.set(Some(tr("libraries.cover_saved")));
                     reload_key.update(|key| *key += 1);
@@ -2939,8 +3213,9 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
         pending.set(Some("cover".to_string()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match delete_library_cover(&library_id.get_value()).await {
+            match delete_library_cover(&library_id).await {
                 Ok(()) => {
                     notice.set(Some(tr("libraries.cover_removed")));
                     reload_key.update(|key| *key += 1);
@@ -2958,8 +3233,9 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
         pending.set(Some("transfer".to_string()));
         error.set(None);
         notice.set(None);
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match transfer_ownership(&library_id.get_value(), &target).await {
+            match transfer_ownership(&library_id, &target).await {
                 Ok(_) => {
                     confirming_transfer.set(false);
                     notice.set(Some(tr("libraries.ownership_transferred")));
@@ -2977,8 +3253,9 @@ fn LibrarySettingsManager(library: LibraryItem, reload_key: RwSignal<u64>) -> im
         pending.set(Some("delete-library".to_string()));
         error.set(None);
         let navigate = navigate.clone();
+        let library_id = library_id.get_value();
         spawn_local(async move {
-            match delete_library(&library_id.get_value()).await {
+            match delete_library(&library_id).await {
                 Ok(()) => navigate("/libraries", Default::default()),
                 Err(err) => {
                     error.set(Some(err));
