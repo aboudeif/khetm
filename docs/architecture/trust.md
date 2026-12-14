@@ -31,8 +31,18 @@ Admins act on a report or directly on a target:
   (file/folder), blocks (library — no soft delete exists), or
   marks `removed` (contribution, admin-visible only).
 - **Restore** reverses remove/restrict.
-- User targets have no account mechanism yet: reports resolve as
-  dismissed/actioned with a note. Suspension is future work.
+- **Suspend / unsuspend** (user targets, gap closure): suspension
+  revokes live sessions, blocks login and every credential path
+  (session, API JWT, API key — checked in `AuthService`), and hides
+  the account's content from other users through the permission
+  engine (`owner_suspended` fact, single + batched paths), feed,
+  discovery, and profile. Nothing is deleted; unsuspension
+  restores access exactly. Admins and the acting moderator cannot
+  be suspended. Convenience routes:
+  `POST /moderation/users/{id}/suspend|unsuspend`; the same actions
+  work through report/target moderation and are recorded in
+  `moderation_actions` + audit (`admin.user_suspended` /
+  `admin.user_unsuspended`).
 
 Every action lands in `moderation_actions` plus the audit log
 (`moderation.action`) in the same transaction as the change, so

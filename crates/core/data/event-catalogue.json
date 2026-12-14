@@ -8,7 +8,8 @@
       "admin.role_granted",
       "admin.role_revoked",
       "admin.settings_changed",
-      "admin.quota_changed"
+      "admin.quota_changed",
+      "admin.user_unsuspended"
     ],
     "authentication": [
       "auth.login_success",

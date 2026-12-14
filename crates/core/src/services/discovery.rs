@@ -397,7 +397,7 @@ async fn search_libraries_arm(
 
 async fn search_people_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResult<Vec<UnifiedHit>> {
     // User blocking (Stage 4): blocked people do not surface.
-    let blocked = super::trust::blocked_user_ids(db, actor).await?;
+    let blocked = super::trust::hidden_user_ids(db, actor).await?;
     let mut rows: Vec<(String, String, String, i64, i64)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for term in terms {

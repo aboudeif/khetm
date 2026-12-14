@@ -41,8 +41,15 @@ pub const REPORT_TARGET_KINDS: [&str; 8] = [
 /// Report categories.
 pub const REPORT_CATEGORIES: [&str; 5] = ["copyright", "abuse", "spam", "privacy", "other"];
 /// Moderation actions.
-pub const MODERATION_ACTIONS: [&str; 5] =
-    ["dismiss", "restrict", "unrestrict", "remove", "restore"];
+pub const MODERATION_ACTIONS: [&str; 7] = [
+    "dismiss",
+    "restrict",
+    "unrestrict",
+    "remove",
+    "restore",
+    "suspend",
+    "unsuspend",
+];
 /// Maximum report details / moderation note length, in characters.
 pub const REPORT_DETAILS_MAX_CHARS: usize = 2000;
 
@@ -78,7 +85,8 @@ pub struct CreateReportRequest {
 /// Moderation action request body.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModerationActionRequest {
-    /// `dismiss` | `restrict` | `unrestrict` | `remove` | `restore`.
+    /// `dismiss` | `restrict` | `unrestrict` | `remove` | `restore` |
+    /// `suspend` | `unsuspend` (user targets).
     pub action: String,
     #[serde(default)]
     pub note: String,
@@ -158,6 +166,40 @@ pub async fn blocked_user_ids(
     .fetch_all(db.pool())
     .await?;
     Ok(ids.into_iter().collect())
+}
+
+/// Whether a user account is currently suspended (gap closure).
+/// Suspended users cannot authenticate; their content is hidden
+/// from other users but preserved.
+pub async fn is_suspended(db: &Db, user_id: &str) -> AppResult<bool> {
+    let suspended: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND suspended_at IS NOT NULL)",
+    )
+    .bind(user_id)
+    .fetch_one(db.pool())
+    .await?;
+    Ok(suspended)
+}
+
+/// All currently suspended user ids (feed/search/profile hiding).
+pub async fn suspended_user_ids(db: &Db) -> AppResult<std::collections::HashSet<String>> {
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM users WHERE suspended_at IS NOT NULL")
+            .fetch_all(db.pool())
+            .await?;
+    Ok(ids.into_iter().collect())
+}
+
+/// Users whose presence is hidden from the caller: blocked either
+/// direction, plus suspended accounts.
+pub async fn hidden_user_ids(
+    db: &Db,
+    actor: &Actor,
+) -> AppResult<std::collections::HashSet<String>> {
+    let mut ids = blocked_user_ids(db, actor).await?;
+    ids.extend(suspended_user_ids(db).await?);
+    ids.remove(&actor.user_id);
+    Ok(ids)
 }
 
 /// Block a user. Idempotent; self-blocking is invalid. Existing
@@ -451,13 +493,16 @@ pub async fn list_reports(
 /// Apply a moderation action to a target inside the caller's
 /// transaction. Restrict = blocked state (engine/visibility deny
 /// non-admins immediately); remove = soft delete / removed
-/// status; restore reverses remove+restrict. User targets have
-/// no account mechanism yet — dismiss/actioned only (documented).
+/// status; restore reverses remove+restrict; suspend/unsuspend act
+/// on user accounts (sessions revoked, content hidden, nothing
+/// deleted). Admins cannot be suspended.
 async fn apply_action(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor_id: &str,
     action: &str,
     target_kind: &str,
     target_id: &str,
+    note: &str,
     now: i64,
 ) -> AppResult<()> {
     match (action, target_kind) {
@@ -638,8 +683,60 @@ async fn apply_action(
             .await?;
             Ok(())
         }
-        // Restrict/unrestrict only apply to blockable content;
-        // user targets have no account mechanism yet.
+        ("suspend", "user") => {
+            if target_id == actor_id {
+                return Err(AppError::validation_failed(
+                    "moderation.cannot_suspend_self",
+                ));
+            }
+            let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = ?")
+                .bind(target_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+            match role.as_deref() {
+                None => return Err(AppError::NotFound),
+                Some("admin") => {
+                    return Err(AppError::validation_failed(
+                        "moderation.cannot_suspend_admin",
+                    ));
+                }
+                _ => {}
+            }
+            sqlx::query(
+                "UPDATE users SET suspended_at = ?, suspended_by = ?, suspension_reason = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(actor_id)
+            .bind(note)
+            .bind(now)
+            .bind(target_id)
+            .execute(&mut **tx)
+            .await?;
+            // Revoke live web sessions immediately; API JWT / API key
+            // authentication re-checks the flag on every request.
+            sqlx::query(
+                "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            )
+            .bind(now)
+            .bind(target_id)
+            .execute(&mut **tx)
+            .await?;
+            Ok(())
+        }
+        ("unsuspend", "user") => {
+            let updated = sqlx::query(
+                "UPDATE users SET suspended_at = NULL, suspended_by = NULL, suspension_reason = '', updated_at = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(target_id)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+            if updated == 0 {
+                return Err(AppError::NotFound);
+            }
+            Ok(())
+        }
         _ => Err(AppError::validation_failed("moderation.unsupported_action")),
     }
 }
@@ -680,7 +777,11 @@ pub async fn act_on_report(
     let event = trust_event(
         actor,
         meta,
-        "moderation.action",
+        match req.action.as_str() {
+            "suspend" => "admin.user_suspended",
+            "unsuspend" => "admin.user_unsuspended",
+            _ => "moderation.action",
+        },
         &report.target_kind,
         &report.target_id,
         json!({ "report_id": report.id, "action": req.action }),
@@ -688,9 +789,11 @@ pub async fn act_on_report(
     let mut tx = db.pool().begin().await?;
     apply_action(
         &mut tx,
+        &actor.user_id,
         &req.action,
         &report.target_kind,
         &report.target_id,
+        note,
         now,
     )
     .await?;
@@ -759,13 +862,26 @@ pub async fn moderate_target(
     let event = trust_event(
         actor,
         meta,
-        "moderation.action",
+        match req.action.as_str() {
+            "suspend" => "admin.user_suspended",
+            "unsuspend" => "admin.user_unsuspended",
+            _ => "moderation.action",
+        },
         target_kind,
         target_id,
         json!({ "action": req.action }),
     );
     let mut tx = db.pool().begin().await?;
-    apply_action(&mut tx, &req.action, target_kind, target_id, now).await?;
+    apply_action(
+        &mut tx,
+        &actor.user_id,
+        &req.action,
+        target_kind,
+        target_id,
+        note,
+        now,
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO moderation_actions (id, report_id, moderator_id, action, \
          target_kind, target_id, note, created_at) \
@@ -1094,5 +1210,95 @@ mod tests {
                 .expect("after unblock")
         );
         assert!(block_user(&db, &alice, &meta, "alice").await.is_err());
+    }
+    #[tokio::test]
+    async fn suspension_hides_content_and_restores() {
+        let db = test_db().await;
+        seed_user(&db, "owner-1").await;
+        seed_user(&db, "viewer-1").await;
+        seed_user(&db, "admin-1").await;
+        seed_file(&db, "owner-1", "file-1", "public").await;
+        let viewer = Actor::new("viewer-1", false);
+        let admin = Actor::new("admin-1", true);
+        let meta = RequestMeta::default();
+        assert!(
+            permissions::can(&db, Some(&viewer), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        // Non-admin cannot suspend; admin cannot suspend self/admins.
+        assert!(
+            moderate_target(
+                &db,
+                &viewer,
+                &meta,
+                "user",
+                "owner-1",
+                &ModerationActionRequest {
+                    action: "suspend".to_string(),
+                    note: String::new()
+                },
+            )
+            .await
+            .is_err()
+        );
+        moderate_target(
+            &db,
+            &admin,
+            &meta,
+            "user",
+            "owner-1",
+            &ModerationActionRequest {
+                action: "suspend".to_string(),
+                note: "spam".to_string(),
+            },
+        )
+        .await
+        .expect("suspend");
+        assert!(is_suspended(&db, "owner-1").await.expect("flag"));
+        // Content hidden from viewer (single + batched), visible to admin.
+        assert!(
+            !permissions::can(&db, Some(&viewer), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        let readable = permissions::readable_nodes(
+            &db,
+            &viewer,
+            &[("file".to_string(), "file-1".to_string())],
+        )
+        .await
+        .expect("readable");
+        assert!(readable.is_empty());
+        assert!(
+            permissions::can(&db, Some(&admin), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
+        // Profile hidden from others.
+        assert!(
+            crate::services::social::get_profile(&db, &viewer, "owner-1")
+                .await
+                .is_err()
+        );
+        // Unsuspend restores everything; nothing was deleted.
+        moderate_target(
+            &db,
+            &admin,
+            &meta,
+            "user",
+            "owner-1",
+            &ModerationActionRequest {
+                action: "unsuspend".to_string(),
+                note: String::new(),
+            },
+        )
+        .await
+        .expect("unsuspend");
+        assert!(
+            permissions::can(&db, Some(&viewer), "file", "file-1", Capability::Read)
+                .await
+                .expect("can")
+        );
     }
 }

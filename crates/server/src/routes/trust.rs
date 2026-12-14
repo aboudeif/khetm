@@ -33,6 +33,8 @@ pub fn routes(_state: AppState) -> Router<AppState> {
             "/moderation/targets/{target_kind}/{target_id}/action",
             post(moderate_target_handler),
         )
+        .route("/moderation/users/{id}/suspend", post(suspend_handler))
+        .route("/moderation/users/{id}/unsuspend", post(unsuspend_handler))
         .route(
             "/users/{id}/block",
             post(block_handler).delete(unblock_handler),
@@ -152,4 +154,43 @@ async fn blocks_handler(
     user.require_scope(SCOPE_FILES_READ)?;
     let items = list_blocks(&state.db, &user.as_actor()).await?;
     Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SuspendBody {
+    #[serde(default)]
+    note: String,
+}
+
+async fn suspend_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<SuspendBody>>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let req = ModerationActionRequest {
+        action: "suspend".to_string(),
+        note: body.map(|Json(b)| b.note).unwrap_or_default(),
+    };
+    moderate_target(&state.db, &user.as_actor(), &meta, "user", &user_id, &req).await?;
+    Ok(Json(json!({ "suspended": true })))
+}
+
+async fn unsuspend_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(user_id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_WRITE)?;
+    let meta = request_meta(&headers);
+    let req = ModerationActionRequest {
+        action: "unsuspend".to_string(),
+        note: String::new(),
+    };
+    moderate_target(&state.db, &user.as_actor(), &meta, "user", &user_id, &req).await?;
+    Ok(Json(json!({ "suspended": false })))
 }
