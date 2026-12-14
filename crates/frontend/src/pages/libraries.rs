@@ -370,21 +370,20 @@ pub fn ProfilePage() -> impl IntoView {
                     let toggle_item = StoredValue::new(profile_item.clone());
                     let is_self = profile_item.is_self;
                     let is_following = profile_item.is_following;
+                    let website = profile_item.website.clone();
+                    let has_website = !website.is_empty();
                     view! {
                         <div class="profile-card">
                             <h1 dir="auto">{profile_item.display_name.clone()}</h1>
                             <p dir="auto">{profile_item.bio.clone()}</p>
-                            <Show
-                                when=move || !profile_item.website.is_empty()
-                                fallback=|| view! { <></> }
-                            >
+                            <Show when=move || has_website fallback=|| view! { <></> }>
                                 <p>
                                     <a
-                                        href=profile_item.website.clone()
+                                        href=website.clone()
                                         target="_blank"
                                         rel="noopener noreferrer"
                                     >
-                                        {profile_item.website.clone()}
+                                        {website.clone()}
                                     </a>
                                 </p>
                             </Show>
