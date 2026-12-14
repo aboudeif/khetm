@@ -1,6 +1,6 @@
-//! Shared social components (Phase UI-2): actor identity,
+//! Shared social components (Phases UI-2/UI-3): actor identity,
 //! attachment/node previews, reaction controls, the report form,
-//! and the dedicated post-comments component.
+//! the follow toggle, and the dedicated post-comments component.
 //!
 //! Backend contract notes (documented gaps, audit §5): social
 //! summary DTOs carry no `avatar_url`, so actors render an
@@ -19,8 +19,8 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
     ApiError, AttachmentItem, NodeSummaryItem, PostCommentItem, create_post_comment,
-    delete_post_comment, list_post_comments, remove_reaction, report_target, set_reaction,
-    update_post_comment, use_session,
+    delete_post_comment, follow_target, list_post_comments, remove_reaction, report_target,
+    set_reaction, unfollow_target, update_post_comment, use_session,
 };
 use crate::components::icons::Icon;
 use crate::components::search::item_destination;
@@ -47,15 +47,156 @@ pub fn initials_for_name(name: &str) -> String {
     }
 }
 
-/// Actor avatar: initials only, because social summary DTOs have
-/// no `avatar_url` (documented contract gap). Decorative — the
-/// adjacent name link carries the identity.
+/// Actor avatar. Social summary DTOs carry no `avatar_url`
+/// (documented contract gap), so summaries render initials; the
+/// full profile DTO does carry one, and callers that have it pass
+/// it here. A failed image load falls back to initials — never a
+/// broken-image glyph, and never a guessed avatar URL.
+/// Decorative: the adjacent name link carries the identity.
 #[component]
-pub fn ActorAvatar(name: String) -> impl IntoView {
+pub fn ActorAvatar(
+    name: String,
+    avatar_url: Option<String>,
+    #[prop(optional)] large: bool,
+) -> impl IntoView {
+    let failed: RwSignal<bool> = RwSignal::new(false);
+    let initials = initials_for_name(&name);
     view! {
-        <span class="actor-avatar" aria-hidden="true">
-            {initials_for_name(&name)}
+        <span
+            class="actor-avatar"
+            class:actor-avatar-large=large
+            aria-hidden="true"
+            data-testid="actor-avatar"
+        >
+            {move || match avatar_url.clone() {
+                Some(url) if !failed.get() => view! {
+                    <img
+                        class="actor-avatar-img"
+                        src=url
+                        alt=""
+                        on:error=move |_| failed.set(true)
+                    />
+                }
+                    .into_any(),
+                _ => view! { <span>{initials.clone()}</span> }.into_any(),
+            }}
         </span>
+    }
+}
+
+/// Reusable person identity: avatar + display name linking to the
+/// profile. Used in feed cards, comments, members, followers,
+/// recommendations and management lists so identity rendering
+/// (initials fallback, `dir="auto"`, profile route) is identical
+/// everywhere. `avatar_url` is only passed where the DTO actually
+/// returns one (the full profile); summaries pass `None`.
+#[component]
+pub fn PersonIdentity(
+    user_id: String,
+    name: String,
+    #[prop(optional)] avatar_url: Option<String>,
+) -> impl IntoView {
+    let href = format!("/users/{user_id}");
+    view! {
+        <span class="person-identity">
+            <ActorAvatar name=name.clone() avatar_url=avatar_url />
+            <a href=href dir="auto" data-testid="person-identity-link">
+                {name}
+            </a>
+        </span>
+    }
+}
+
+/// Follow/unfollow toggle with pending and localized error state
+/// (plan §7). The label reflects the server-confirmed state
+/// only; a failed request leaves the previous state and shows
+/// why. `on_changed` reports the confirmed state so owners can
+/// refresh counts. Moved here in UI-3 from the feed page so
+/// libraries and profiles share the exact same control.
+#[component]
+pub fn FollowButton(
+    target_kind: &'static str,
+    target_id: String,
+    initial_following: bool,
+    #[prop(optional)] test_id: Option<&'static str>,
+    #[prop(optional)] primary: bool,
+    #[prop(optional)] on_changed: Option<Callback<bool>>,
+) -> impl IntoView {
+    let following: RwSignal<bool> = RwSignal::new(initial_following);
+    let pending: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let target_id = StoredValue::new(target_id);
+    view! {
+        <span class="follow-button-wrap">
+            <button
+                type="button"
+                class="btn btn-small"
+                class:btn-primary=move || primary && !following.get()
+                data-testid=test_id.unwrap_or("follow-toggle")
+                aria-pressed=move || following.get().to_string()
+                disabled=move || pending.get()
+                on:click=move |_| {
+                    if pending.get() {
+                        return;
+                    }
+                    pending.set(true);
+                    error.set(None);
+                    let was_following = following.get();
+                    spawn_local(async move {
+                        let result = if was_following {
+                            unfollow_target(target_kind, &target_id.get_value()).await
+                        } else {
+                            follow_target(target_kind, &target_id.get_value()).await
+                        };
+                        match result {
+                            Ok(()) => {
+                                following.set(!was_following);
+                                if let Some(callback) = on_changed {
+                                    callback.run(!was_following);
+                                }
+                            }
+                            Err(err) => error.set(Some(err)),
+                        }
+                        pending.set(false);
+                    });
+                }
+            >
+                {move || {
+                    tr(if following.get() {
+                        "social.unfollow"
+                    } else {
+                        "social.follow"
+                    })
+                }}
+            </button>
+            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                <span class="error" role="alert">
+                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                </span>
+            </Show>
+        </span>
+    }
+}
+
+/// Localized library visibility label (`public` | `members`);
+/// unknown values get a localized unknown label, never raw enum
+/// text.
+pub fn library_visibility_label(visibility: &str) -> String {
+    match visibility {
+        "public" => tr("libraries.visibility_public"),
+        "members" => tr("libraries.visibility_members"),
+        _ => tr("libraries.visibility_unknown"),
+    }
+}
+
+/// Localized membership-policy label (`open` | `approval` |
+/// `invitation`); unknown values get a localized unknown label.
+pub fn membership_policy_label(policy: &str) -> String {
+    match policy {
+        "open" => tr("libraries.policy_open"),
+        "approval" => tr("libraries.policy_approval"),
+        "invitation" => tr("libraries.policy_invitation"),
+        _ => tr("libraries.policy_unknown"),
     }
 }
 
@@ -673,7 +814,6 @@ fn CommentRow(
     is_reply: bool,
 ) -> impl IntoView {
     let comment_id = StoredValue::new(comment.id.clone());
-    let author_href = format!("/users/{}", comment.author_id);
     let reaction_count = crate::api::ReactionCountItem::total(&comment.reactions);
     let author_id = comment.author_id.clone();
     let is_mine = move || {
@@ -691,11 +831,11 @@ fn CommentRow(
             data-testid="post-comment"
         >
             <header class="feed-card-header">
-                <ActorAvatar name=comment.author_name.clone() />
                 <div>
-                    <a href=author_href dir="auto">
-                        {comment.author_name.clone()}
-                    </a>
+                    <PersonIdentity
+                        user_id=comment.author_id.clone()
+                        name=comment.author_name.clone()
+                    />
                     <p class="feed-meta">
                         <time title=format_datetime_ms(comment.created_at)>
                             {format_relative_now_ms(comment.created_at)}

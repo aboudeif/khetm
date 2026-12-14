@@ -3098,6 +3098,10 @@ pub struct LibraryItem {
     pub is_owner: bool,
     #[serde(default)]
     pub is_responsible_whole: bool,
+    /// Sections the caller is responsible for (empty when whole;
+    /// the backend has always returned this, UI-3 renders it).
+    #[serde(default)]
+    pub responsible_section_ids: Vec<String>,
     #[serde(default)]
     pub cover_url: Option<String>,
     #[serde(default)]
@@ -3106,6 +3110,8 @@ pub struct LibraryItem {
     pub has_pending_invitation: bool,
     #[serde(default)]
     pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 /// One library section.
@@ -3113,17 +3119,27 @@ pub struct LibraryItem {
 pub struct LibrarySectionItem {
     pub id: String,
     #[serde(default)]
+    pub library_id: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
     pub content_count: i64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 /// One content reference inside a library.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct LibraryContentItem {
     pub id: String,
+    #[serde(default)]
+    pub library_id: String,
     #[serde(default)]
     pub section_id: Option<String>,
     #[serde(default)]
@@ -3132,8 +3148,15 @@ pub struct LibraryContentItem {
     pub node_id: String,
     #[serde(default)]
     pub node_name: String,
+    /// Owner of the referenced node (the library never owns it).
+    #[serde(default)]
+    pub node_owner_id: String,
     #[serde(default)]
     pub sharing_mode: String,
+    #[serde(default)]
+    pub added_by: String,
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 /// A user's public profile (`GET /api/v1/users/{id}/profile`).
@@ -3158,17 +3181,77 @@ pub struct PublicProfileItem {
     pub is_following: bool,
     #[serde(default)]
     pub is_self: bool,
+    #[serde(default)]
+    pub created_at: i64,
 }
 
-pub async fn list_libraries() -> Result<Vec<LibraryItem>, ApiError> {
-    let response: ItemsResponse<LibraryItem> =
-        fetch_json("GET", &format!("{API_BASE}/libraries?limit=100"), None).await?;
+/// List libraries visible to the caller. `query` is the backend's
+/// name/description substring search (`q`); `mine` restricts to
+/// memberships. The endpoint takes `limit` only (no cursor), so
+/// this returns the newest 100 matches exactly as ordered.
+pub async fn list_libraries(query: Option<&str>, mine: bool) -> Result<Vec<LibraryItem>, ApiError> {
+    let mut url = format!("{API_BASE}/libraries?limit=100");
+    if let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) {
+        url.push_str(&format!("&q={}", url_encode(query)));
+    }
+    if mine {
+        url.push_str("&mine=true");
+    }
+    let response: ItemsResponse<LibraryItem> = fetch_json("GET", &url, None).await?;
     Ok(response.items)
 }
 
-pub async fn create_library(name: &str, description: &str) -> Result<LibraryItem, ApiError> {
-    let body = serde_json::json!({ "name": name, "description": description }).to_string();
+/// Create a library. `visibility` is `public` | `members`;
+/// `membership_policy` is `open` | `approval` | `invitation`
+/// (the backend validates both).
+pub async fn create_library(
+    name: &str,
+    description: &str,
+    visibility: &str,
+    membership_policy: &str,
+) -> Result<LibraryItem, ApiError> {
+    let body = serde_json::json!({
+        "name": name,
+        "description": description,
+        "visibility": visibility,
+        "membership_policy": membership_policy,
+    })
+    .to_string();
     fetch_json("POST", &format!("{API_BASE}/libraries"), Some(&body)).await
+}
+
+/// Update library settings (owner/admin; the server enforces it).
+pub async fn update_library(
+    id: &str,
+    name: &str,
+    description: &str,
+    visibility: &str,
+    membership_policy: &str,
+) -> Result<LibraryItem, ApiError> {
+    let body = serde_json::json!({
+        "name": name,
+        "description": description,
+        "visibility": visibility,
+        "membership_policy": membership_policy,
+    })
+    .to_string();
+    fetch_json(
+        "PATCH",
+        &format!("{API_BASE}/libraries/{}", url_encode(id)),
+        Some(&body),
+    )
+    .await
+}
+
+/// Delete a library (owner/admin). Referenced originals are never
+/// touched; only references/sections/memberships cascade away.
+pub async fn delete_library(id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/libraries/{}", url_encode(id)),
+        None,
+    )
+    .await
 }
 
 pub async fn get_library(id: &str) -> Result<LibraryItem, ApiError> {
@@ -3208,14 +3291,178 @@ pub async fn list_library_sections(id: &str) -> Result<Vec<LibrarySectionItem>, 
     Ok(response.items)
 }
 
-pub async fn list_library_content(id: &str) -> Result<Vec<LibraryContentItem>, ApiError> {
-    let response: ItemsResponse<LibraryContentItem> = fetch_json(
+/// Create a section (owner/admin/whole-library responsible).
+/// Sections are one level only; there are no nested sections.
+pub async fn create_library_section(
+    id: &str,
+    name: &str,
+    description: &str,
+) -> Result<LibrarySectionItem, ApiError> {
+    let body = serde_json::json!({ "name": name, "description": description }).to_string();
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/libraries/{}/sections", url_encode(id)),
+        Some(&body),
+    )
+    .await
+}
+
+/// Rename/redescribe a section (owner/admin/whole-library
+/// responsible, or that section's responsible).
+pub async fn update_library_section(
+    id: &str,
+    section_id: &str,
+    name: &str,
+    description: &str,
+) -> Result<LibrarySectionItem, ApiError> {
+    let body = serde_json::json!({ "name": name, "description": description }).to_string();
+    fetch_json(
+        "PATCH",
+        &format!(
+            "{API_BASE}/libraries/{}/sections/{}",
+            url_encode(id),
+            url_encode(section_id)
+        ),
+        Some(&body),
+    )
+    .await
+}
+
+/// Delete a section (owner/admin/whole-library responsible). Its
+/// references become unsectioned; nothing else is deleted.
+pub async fn delete_library_section(id: &str, section_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/libraries/{}/sections/{}",
+            url_encode(id),
+            url_encode(section_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// List responsible assignments of a viewable library.
+pub async fn list_responsibilities(id: &str) -> Result<Vec<ResponsibilityItem>, ApiError> {
+    let response: ItemsResponse<ResponsibilityItem> = fetch_json(
         "GET",
-        &format!("{API_BASE}/libraries/{}/content?limit=200", url_encode(id)),
+        &format!("{API_BASE}/libraries/{}/responsibilities", url_encode(id)),
         None,
     )
     .await?;
     Ok(response.items)
+}
+
+/// Assign a responsible (owner/admin). `section_id: None` scopes
+/// the assignment to the whole library. The assignee becomes a
+/// member if they are not one yet (server rule).
+pub async fn assign_responsible(
+    id: &str,
+    user_id: &str,
+    section_id: Option<&str>,
+) -> Result<ResponsibilityItem, ApiError> {
+    let body = serde_json::json!({ "user_id": user_id, "section_id": section_id }).to_string();
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/libraries/{}/responsibilities", url_encode(id)),
+        Some(&body),
+    )
+    .await
+}
+
+/// Remove a responsible assignment (owner/admin). Membership is
+/// kept; only the responsibility ends.
+pub async fn remove_responsible(id: &str, responsibility_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/libraries/{}/responsibilities/{}",
+            url_encode(id),
+            url_encode(responsibility_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// List readable content references. `section_filter` is `None`
+/// for all content, `Some("none")` for the unsectioned area, or a
+/// section id. References the caller cannot read are omitted by
+/// the server entirely (no metadata leakage).
+pub async fn list_library_content(
+    id: &str,
+    section_filter: Option<&str>,
+) -> Result<Vec<LibraryContentItem>, ApiError> {
+    let mut url = format!("{API_BASE}/libraries/{}/content?limit=200", url_encode(id));
+    if let Some(section) = section_filter {
+        url.push_str(&format!("&section_id={}", url_encode(section)));
+    }
+    let response: ItemsResponse<LibraryContentItem> = fetch_json("GET", &url, None).await?;
+    Ok(response.items)
+}
+
+/// Reference an existing file/folder from a library. The library
+/// never owns the node. Server rules: caller must be a member;
+/// Private/blocked/trashed nodes are rejected; a Selected node
+/// may only be added by its owner (referencing grants members
+/// Read); a Public node by its owner or a scope manager.
+pub async fn add_library_content(
+    id: &str,
+    node_kind: &str,
+    node_id: &str,
+    section_id: Option<&str>,
+) -> Result<LibraryContentItem, ApiError> {
+    let body = serde_json::json!({
+        "node_kind": node_kind,
+        "node_id": node_id,
+        "section_id": section_id,
+    })
+    .to_string();
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/libraries/{}/content", url_encode(id)),
+        Some(&body),
+    )
+    .await
+}
+
+/// Remove a content reference (node owner, library owner, scope
+/// responsible, or admin). The original is untouched.
+pub async fn remove_library_content(id: &str, reference_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/libraries/{}/content/{}",
+            url_encode(id),
+            url_encode(reference_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Remove a member (owner/admin; the owner cannot be removed).
+/// Derived access ends immediately.
+pub async fn remove_library_member(id: &str, user_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/libraries/{}/members/{}",
+            url_encode(id),
+            url_encode(user_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Update own bio/website (`PATCH /me/profile`; the server
+/// validates the website as http(s) or empty). Returns the
+/// updated public profile.
+pub async fn update_my_profile(bio: &str, website: &str) -> Result<PublicProfileItem, ApiError> {
+    let body = serde_json::json!({ "bio": bio, "website": website }).to_string();
+    fetch_json("PATCH", &format!("{API_BASE}/me/profile"), Some(&body)).await
 }
 
 pub async fn get_public_profile(user_id: &str) -> Result<PublicProfileItem, ApiError> {
@@ -3576,6 +3823,25 @@ pub async fn block_user(user_id: &str) -> Result<(), ApiError> {
     .await
 }
 
+/// Unblock a user previously blocked by the caller.
+pub async fn unblock_user(user_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/users/{}/block", url_encode(user_id)),
+        None,
+    )
+    .await
+}
+
+/// Users the caller has blocked. The profile DTO carries no
+/// block state, so this list is how the UI knows a profile is
+/// blocked (and can offer unblock).
+pub async fn list_my_blocks() -> Result<Vec<BlockedUserItem>, ApiError> {
+    let response: ItemsResponse<BlockedUserItem> =
+        fetch_json("GET", &format!("{API_BASE}/me/blocks"), None).await?;
+    Ok(response.items)
+}
+
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct ContributionItem {
     #[serde(default)]
@@ -3912,9 +4178,15 @@ pub async fn list_followers(user_id: &str) -> Result<Vec<FollowTargetItem>, ApiE
     Ok(response.items)
 }
 
-pub async fn list_my_following() -> Result<Vec<FollowTargetItem>, ApiError> {
-    let response: ItemsResponse<FollowTargetItem> =
-        fetch_json("GET", &format!("{API_BASE}/me/following?limit=200"), None).await?;
+/// Who/what the caller follows; `kind` optionally filters to
+/// `user` | `library` | `file` (backend `kind` query parameter).
+/// There is no endpoint for another user's following list.
+pub async fn list_my_following(kind: Option<&str>) -> Result<Vec<FollowTargetItem>, ApiError> {
+    let mut url = format!("{API_BASE}/me/following?limit=200");
+    if let Some(kind) = kind {
+        url.push_str(&format!("&kind={}", url_encode(kind)));
+    }
+    let response: ItemsResponse<FollowTargetItem> = fetch_json("GET", &url, None).await?;
     Ok(response.items)
 }
 
@@ -3965,9 +4237,42 @@ pub struct LibraryMemberItem {
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]
+    pub joined_at: i64,
+    #[serde(default)]
     pub is_owner: bool,
     #[serde(default)]
     pub is_responsible_whole: bool,
+    #[serde(default)]
+    pub responsible_section_ids: Vec<String>,
+}
+
+/// One responsible assignment (`section_id: None` = whole library),
+/// `GET /api/v1/libraries/{id}/responsibilities`.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ResponsibilityItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub library_id: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub section_id: Option<String>,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// One blocked user (`GET /api/v1/me/blocks`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct BlockedUserItem {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub blocked_at: i64,
 }
 
 pub async fn request_join_library(
@@ -4012,6 +4317,57 @@ pub async fn decide_join_request(
             url_encode(library_id),
             url_encode(request_id),
             action
+        ),
+        None,
+    )
+    .await
+}
+
+/// Cancel the caller's own pending join request.
+pub async fn cancel_join_request(library_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/libraries/{}/join-requests/mine",
+            url_encode(library_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// The caller's own join requests, newest first.
+pub async fn my_join_requests() -> Result<Vec<JoinRequestItem>, ApiError> {
+    let response: ItemsResponse<JoinRequestItem> =
+        fetch_json("GET", &format!("{API_BASE}/me/library-join-requests"), None).await?;
+    Ok(response.items)
+}
+
+/// Pending invitations issued for a library (managers only).
+pub async fn list_library_invitations(library_id: &str) -> Result<Vec<InvitationItem>, ApiError> {
+    let response: ItemsResponse<InvitationItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/libraries/{}/invitations?status=pending",
+            url_encode(library_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+/// Revoke a pending invitation (managers only).
+pub async fn revoke_library_invitation(
+    library_id: &str,
+    invitation_id: &str,
+) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/libraries/{}/invitations/{}",
+            url_encode(library_id),
+            url_encode(invitation_id)
         ),
         None,
     )
@@ -4095,6 +4451,16 @@ pub async fn upload_library_cover(
     }
     let (data, _) = parse_envelope(&text)?;
     serde_json::from_value(data).map_err(|_| ApiError::network())
+}
+
+/// Remove a library's cover image (owner/admin).
+pub async fn delete_library_cover(library_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/libraries/{}/cover", url_encode(library_id)),
+        None,
+    )
+    .await
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]

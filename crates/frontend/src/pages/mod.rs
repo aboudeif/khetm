@@ -8,6 +8,7 @@ pub mod files;
 pub mod images;
 pub mod libraries;
 pub mod music;
+pub mod profile;
 pub mod settings;
 pub mod share_preview;
 pub mod shares_page;
