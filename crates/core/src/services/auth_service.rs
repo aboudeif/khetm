@@ -274,6 +274,13 @@ pub fn classifications_rate_limit_key(user_id: &str) -> String {
     format!("classifications:{user_id}")
 }
 
+/// Rate-limit key for social writes by one user (Stage 4 abuse
+/// prevention: live/debate/contribution/report creation, on the
+/// search budget but its own key, like classifications).
+pub fn social_write_rate_limit_key(user_id: &str) -> String {
+    format!("social_write:{user_id}")
+}
+
 /// Rate-limit key for login attempts from one client address.
 pub fn login_rate_limit_key(client_ip: &str) -> String {
     format!("login:{client_ip}")

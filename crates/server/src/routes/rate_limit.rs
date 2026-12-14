@@ -42,7 +42,8 @@ use open_drive_core::config::{
     UPLOAD_CREATE_RATE_LIMIT_WINDOW_SECS,
 };
 use open_drive_core::services::auth_service::{
-    classifications_rate_limit_key, search_rate_limit_key, upload_create_rate_limit_key,
+    classifications_rate_limit_key, search_rate_limit_key, social_write_rate_limit_key,
+    upload_create_rate_limit_key,
 };
 
 use crate::state::AppState;
@@ -94,6 +95,28 @@ pub fn check_search(state: &AppState, user_id: &str) -> Option<u64> {
 /// key keeps list edits from consuming the search budget.
 pub fn check_classifications(state: &AppState, user_id: &str) -> Option<u64> {
     let key = classifications_rate_limit_key(user_id);
+    if state.api_rate_limiter.try_acquire(
+        &key,
+        SEARCH_RATE_LIMIT_MAX_ATTEMPTS,
+        SEARCH_RATE_LIMIT_WINDOW_SECS,
+    ) {
+        None
+    } else {
+        Some(
+            state
+                .api_rate_limiter
+                .retry_after_secs(&key, SEARCH_RATE_LIMIT_WINDOW_SECS),
+        )
+    }
+}
+
+/// Check the social-write budget for `user_id` (Stage 4: live
+/// session / debate / contribution / report creation). The search
+/// budget (120/minute) on its own key, like classifications, so
+/// creation spam is bounded without starving search. Same contract
+/// as [`check_upload_create`].
+pub fn check_social_write(state: &AppState, user_id: &str) -> Option<u64> {
+    let key = social_write_rate_limit_key(user_id);
     if state.api_rate_limiter.try_acquire(
         &key,
         SEARCH_RATE_LIMIT_MAX_ATTEMPTS,

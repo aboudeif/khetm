@@ -5,9 +5,9 @@
 //! folders, libraries, people, and posts. Results respect
 //! authorization exactly like feeds: public content is
 //! discoverable, Selected only with Read, private never,
-//! members-only libraries hidden from non-members. Debates, live
-//! sessions, and contributions are accepted type filters that
-//! return empty until Stage 4 builds them.
+//! members-only libraries hidden from non-members. Live sessions
+//! joined the search arms in Stage 4; debates and contributions
+//! follow in the same stage.
 //!
 //! Ranking is a documented heuristic, not a relevance engine:
 //! title/name prefix match (3) > title/name substring (2) >
@@ -31,7 +31,10 @@ use crate::error::{AppError, AppResult};
 use crate::permissions;
 
 use super::Actor;
-use super::feed::{LibrarySummary, NodeSummary, load_library_summaries, load_node_summaries};
+use super::feed::{
+    LibrarySummary, LiveSummary, NodeSummary, load_library_summaries, load_live_summaries,
+    load_node_summaries,
+};
 
 /// Entity-type filter for unified search (§9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +74,8 @@ impl UnifiedType {
             Self::Libraries => kind == "library",
             Self::People => kind == "user",
             Self::Posts => kind == "post",
-            Self::Debates | Self::Live | Self::Contributions => false,
+            Self::Live => kind == "live_session",
+            Self::Debates | Self::Contributions => false,
         }
     }
 }
@@ -79,7 +83,8 @@ impl UnifiedType {
 /// One unified-search result.
 #[derive(Debug, Clone, Serialize)]
 pub struct UnifiedHit {
-    /// `file` | `folder` | `library` | `user` | `post`.
+    /// `file` | `folder` | `library` | `user` | `post` |
+    /// `live_session` | `debate` | `contribution`.
     pub kind: String,
     pub id: String,
     pub title: String,
@@ -169,6 +174,9 @@ pub async fn unified_search(
     }
     if ty.includes("post") {
         hits.extend(search_posts_arm(db, actor, &terms).await?);
+    }
+    if ty.includes("live_session") {
+        hits.extend(search_live_arm(db, actor, &terms).await?);
     }
 
     hits.sort_by(|a, b| {
@@ -505,6 +513,81 @@ async fn search_posts_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResult
     Ok(hits)
 }
 
+async fn search_live_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResult<Vec<UnifiedHit>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        host_id: String,
+        host_name: String,
+        title: String,
+        node_kind: String,
+        node_id: String,
+        status: String,
+        created_at: i64,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for term in terms {
+        let found: Vec<Row> = sqlx::query_as(
+            "SELECT s.id, s.host_id, u.display_name AS host_name, s.title, \
+             s.node_kind, s.node_id, s.status, s.created_at \
+             FROM live_sessions s JOIN users u ON u.id = s.host_id \
+             WHERE s.deleted_at IS NULL \
+               AND s.status IN ('scheduled', 'live') \
+               AND (s.title LIKE ? OR s.description LIKE ?) \
+             ORDER BY s.created_at DESC LIMIT ?",
+        )
+        .bind(like_pattern(term))
+        .bind(like_pattern(term))
+        .bind(ARM_FETCH)
+        .fetch_all(db.pool())
+        .await?;
+        for row in found {
+            if seen.insert(row.id.clone()) {
+                rows.push(row);
+            }
+        }
+    }
+    // Visibility follows the associated content (same rule as
+    // feeds and the live service).
+    let node_keys: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| row.node_kind != "library")
+        .map(|row| (row.node_kind.clone(), row.node_id.clone()))
+        .collect();
+    let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
+    let library_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.node_kind == "library")
+        .map(|row| row.node_id.clone())
+        .collect();
+    let visible_libraries = super::feed::visible_library_ids(db, actor, &library_ids).await?;
+
+    let mut hits = Vec::new();
+    for row in rows {
+        let viewable = actor.is_admin
+            || row.host_id == actor.user_id
+            || match row.node_kind.as_str() {
+                "library" => visible_libraries.contains(&row.node_id),
+                kind => readable.contains(&(kind.to_string(), row.node_id.clone())),
+            };
+        if !viewable {
+            continue;
+        }
+        hits.push(UnifiedHit {
+            kind: "live_session".to_string(),
+            score: title_score(&row.title, terms),
+            title: row.title,
+            subtitle: format!("{} · {}", row.status, row.host_name),
+            created_at: row.created_at,
+            library: None,
+            node: None,
+            id: row.id,
+        });
+    }
+    Ok(hits)
+}
+
 // ---- Discovery recommendations ----
 
 #[derive(Debug, Clone, Serialize)]
@@ -521,6 +604,8 @@ pub struct Discovery {
     pub recommended_libraries: Vec<LibrarySummary>,
     pub trending_files: Vec<NodeSummary>,
     pub suggested_people: Vec<SuggestedPerson>,
+    /// Currently-live sessions the caller may see (right rail).
+    pub live_now: Vec<LiveSummary>,
 }
 
 /// New-user discovery (§9.1): honest heuristics, documented in
@@ -605,10 +690,54 @@ pub async fn discovery(db: &Db, actor: &Actor, limit: i64) -> AppResult<Discover
         })
         .collect();
 
+    // Live now: newest live sessions, visibility-filtered with a
+    // bounded candidate scan (visibility follows content).
+    let live_candidates: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM live_sessions \
+         WHERE status = 'live' AND deleted_at IS NULL \
+         ORDER BY started_at DESC, id DESC LIMIT 100",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    let mut live_now: Vec<LiveSummary> = Vec::new();
+    if !live_candidates.is_empty() {
+        let summaries = load_live_summaries(db, &live_candidates).await?;
+        let node_keys: Vec<(String, String)> = summaries
+            .values()
+            .filter(|s| s.node_kind != "library")
+            .map(|s| (s.node_kind.clone(), s.node_id.clone()))
+            .collect();
+        let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
+        let library_ids: Vec<String> = summaries
+            .values()
+            .filter(|s| s.node_kind == "library")
+            .map(|s| s.node_id.clone())
+            .collect();
+        let visible_libraries = super::feed::visible_library_ids(db, actor, &library_ids).await?;
+        for id in &live_candidates {
+            if live_now.len() >= limit as usize {
+                break;
+            }
+            let Some(summary) = summaries.get(id) else {
+                continue;
+            };
+            let viewable = actor.is_admin
+                || summary.host_id == actor.user_id
+                || match summary.node_kind.as_str() {
+                    "library" => visible_libraries.contains(&summary.node_id),
+                    kind => readable.contains(&(kind.to_string(), summary.node_id.clone())),
+                };
+            if viewable {
+                live_now.push(summary.clone());
+            }
+        }
+    }
+
     Ok(Discovery {
         recommended_libraries,
         trending_files,
         suggested_people,
+        live_now,
     })
 }
 
