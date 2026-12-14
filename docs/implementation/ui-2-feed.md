@@ -3,7 +3,9 @@
 Implementation record for Phase UI-2 of the Frontend & UI
 Remediation Plan (§3.1–3.3, §5.1–5.3, §6–§8, §9 UI-2, §10 Feed,
 §11). Frontend-only; no backend change was needed — every
-interaction uses an endpoint that already existed.
+interaction uses an endpoint that already existed. (A second
+commit re-triggered CI after the first run's release-build jobs
+hung on degraded runners; the token cannot cancel runs.)
 
 ## What was built
 
