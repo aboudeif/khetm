@@ -86,6 +86,16 @@
       "profile.updated",
       "follow.created",
       "follow.removed"
+    ],
+    "post": [
+      "post.created",
+      "post.updated",
+      "post.deleted",
+      "post_comment.created",
+      "post_comment.edited",
+      "post_comment.deleted",
+      "reaction.added",
+      "reaction.removed"
     ]
   },
   "description": "Event catalogue for the comprehensive activity log (doc 02 FR-L2). The single source of truth for valid action names (resource.verb). audit::record rejects any action not listed here. Categories follow FR-L2; denied and failed attempts are events too."
