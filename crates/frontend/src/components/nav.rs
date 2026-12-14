@@ -1,5 +1,11 @@
-//! Application shell navigation: persistent sidebar, top global header,
-//! notifications popover, keyboard-shortcuts help modal, and account menu.
+//! Application shell navigation (Phase UI-1): persistent sidebar
+//! organized around Khetm's identity — primary Home / Discover /
+//! Libraries / My Files / Live / Debates / Contributions, secondary
+//! file utilities below — top global header, mobile bottom
+//! navigation + drawer, notifications popover, keyboard-shortcuts
+//! help modal, and account menu. Live/Debates/Contributions link to
+//! real listing pages on the existing list endpoints (detail pages
+//! are Phase UI-5); no placeholder controls.
 //!
 //! Exclusions enforced by design: no Upgrade Plan, Free Plan badge,
 //! or Desktop App Download cards/CTAs appear anywhere in the sidebar,
@@ -165,6 +171,28 @@ pub fn Nav() -> AnyView {
         }
     });
 
+    // Escape closes the mobile drawer wherever focus is (the aside's
+    // own keydown handler only fires when focus is inside it, but
+    // opening via the hamburger/bottom-nav leaves focus outside).
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        use wasm_bindgen::closure::Closure;
+
+        if let Some(window) = web_sys::window() {
+            let listener = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+                move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "Escape" {
+                        mobile_nav_open.set(false);
+                    }
+                },
+            );
+            let _ = window
+                .add_event_listener_with_callback("keydown", listener.as_ref().unchecked_ref());
+            listener.forget();
+        }
+    }
+
     let close_all = move |_| {
         menu_open.set(false);
         notif_open.set(false);
@@ -255,6 +283,7 @@ pub fn Nav() -> AnyView {
         {view! {
         <aside
             class="app-sidebar"
+            data-testid="app-sidebar"
             class:mobile-open=move || mobile_nav_open.get()
             on:keydown=move |ev: leptos::ev::KeyboardEvent| {
                 // FL-11: Escape closes the drawer (the close button
@@ -265,91 +294,137 @@ pub fn Nav() -> AnyView {
             }
         >
             <div class="sidebar-top">
-                <A href="/files" attr:class="brand" on:click=move |_| mobile_nav_open.set(false)>
+                <A href="/home" attr:class="brand" on:click=move |_| mobile_nav_open.set(false)>
                     <Logo />
                     <span>{move || tr("app.title")}</span>
                 </A>
+                <button
+                    type="button"
+                    class="btn btn-icon drawer-close-btn"
+                    data-testid="drawer-close"
+                    aria-label=move || tr("common.close")
+                    on:click=move |_| mobile_nav_open.set(false)
+                >
+                    <Icon kind="close" />
+                </button>
             </div>
 
-            <nav class="sidebar-nav" aria-label=move || tr("nav.label")>
+            <nav
+                class="sidebar-nav sidebar-nav-primary"
+                data-testid="primary-nav"
+                aria-label=move || tr("nav.primary_label")
+            >
                 <ul class="nav-links" on:click=move |_| mobile_nav_open.set(false)>
                     <li>
-                        <A href="/home">
-                            <Icon kind="activity" />
+                        <A href="/home" attr:data-testid="nav-home" attr:aria-label=move || tr("nav.home")>
+                            <Icon kind="home" />
                             <span>{move || tr("nav.home")}</span>
                         </A>
                     </li>
                     <li>
-                        <A href="/search">
-                            <Icon kind="search" />
-                            <span>{move || tr("nav.search")}</span>
+                        <A href="/search" attr:data-testid="nav-discover" attr:aria-label=move || tr("nav.discover")>
+                            <Icon kind="compass" />
+                            <span>{move || tr("nav.discover")}</span>
                         </A>
                     </li>
                     <li>
-                        <A href="/files">
-                            <Icon kind="folder" />
-                            <span>{move || tr("nav.my_files")}</span>
-                        </A>
-                    </li>
-                    <li>
-                        <A href="/images">
-                            <Icon kind="image" />
-                            <span>{move || tr("nav.images")}</span>
-                        </A>
-                    </li>
-                    <li>
-                        <A href="/music">
-                            <Icon kind="audio" />
-                            <span>{move || tr("nav.music")}</span>
-                        </A>
-                    </li>
-                    <li>
-                        <A href="/videos">
-                            <Icon kind="video" />
-                            <span>{move || tr("nav.videos")}</span>
-                        </A>
-                    </li>
-                    <li class="nav-divider" aria-hidden="true"></li>
-                    <li>
-                        <A href="/shared-with-me">
-                            <Icon kind="share" />
-                            <span>{move || tr("nav.shared_with_me")}</span>
-                        </A>
-                    </li>
-                    <li>
-                        <A href="/libraries">
+                        <A href="/libraries" attr:data-testid="nav-libraries" attr:aria-label=move || tr("nav.libraries")>
                             <Icon kind="library" />
                             <span>{move || tr("nav.libraries")}</span>
                         </A>
                     </li>
                     <li>
-                        <A href="/documents">
-                            <Icon kind="file" />
-                            <span>{move || tr("nav.documents")}</span>
+                        <A href="/files" attr:data-testid="nav-my-files" attr:aria-label=move || tr("nav.my_files")>
+                            <Icon kind="folder" />
+                            <span>{move || tr("nav.my_files")}</span>
                         </A>
                     </li>
                     <li>
-                        <A href="/recent">
-                            <Icon kind="clock" />
-                            <span>{move || tr("nav.recent")}</span>
+                        <A href="/live" attr:data-testid="nav-live" attr:aria-label=move || tr("nav.live")>
+                            <Icon kind="live" />
+                            <span>{move || tr("nav.live")}</span>
                         </A>
                     </li>
                     <li>
-                        <A href="/activity">
+                        <A href="/debates" attr:data-testid="nav-debates" attr:aria-label=move || tr("nav.debates")>
+                            <Icon kind="comments" />
+                            <span>{move || tr("nav.debates")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/contributions" attr:data-testid="nav-contributions" attr:aria-label=move || tr("nav.contributions")>
+                            <Icon kind="heart" />
+                            <span>{move || tr("nav.contributions")}</span>
+                        </A>
+                    </li>
+                </ul>
+            </nav>
+
+            <nav
+                class="sidebar-nav sidebar-nav-secondary"
+                data-testid="secondary-nav"
+                aria-label=move || tr("nav.secondary_label")
+            >
+                <h2 class="nav-section-heading">{move || tr("nav.more")}</h2>
+                <ul class="nav-links nav-links-secondary" on:click=move |_| mobile_nav_open.set(false)>
+                    <li>
+                        <A href="/activity" attr:data-testid="nav-activity" attr:aria-label=move || tr("nav.activity")>
                             <Icon kind="activity" />
                             <span>{move || tr("nav.activity")}</span>
                         </A>
                     </li>
                     <li>
-                        <A href="/favorites">
+                        <A href="/favorites" attr:data-testid="nav-favorites" attr:aria-label=move || tr("files.favorites_title")>
                             <Icon kind="star" />
                             <span>{move || tr("files.favorites_title")}</span>
                         </A>
                     </li>
                     <li>
-                        <A href="/trash">
+                        <A href="/shared-with-me" attr:data-testid="nav-shared" attr:aria-label=move || tr("nav.shared_with_me")>
+                            <Icon kind="share" />
+                            <span>{move || tr("nav.shared_with_me")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/recent" attr:data-testid="nav-recent" attr:aria-label=move || tr("nav.recent")>
+                            <Icon kind="clock" />
+                            <span>{move || tr("nav.recent")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/documents" attr:data-testid="nav-documents" attr:aria-label=move || tr("nav.documents")>
+                            <Icon kind="file" />
+                            <span>{move || tr("nav.documents")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/images" attr:data-testid="nav-images" attr:aria-label=move || tr("nav.images")>
+                            <Icon kind="image" />
+                            <span>{move || tr("nav.images")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/music" attr:data-testid="nav-music" attr:aria-label=move || tr("nav.music")>
+                            <Icon kind="audio" />
+                            <span>{move || tr("nav.music")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/videos" attr:data-testid="nav-videos" attr:aria-label=move || tr("nav.videos")>
+                            <Icon kind="video" />
+                            <span>{move || tr("nav.videos")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/trash" attr:data-testid="nav-trash" attr:aria-label=move || tr("files.trash_title")>
                             <Icon kind="trash" />
                             <span>{move || tr("files.trash_title")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/settings" attr:data-testid="nav-settings" attr:aria-label=move || tr("nav.settings")>
+                            <Icon kind="gear" />
+                            <span>{move || tr("nav.settings")}</span>
                         </A>
                     </li>
                 </ul>
@@ -410,7 +485,9 @@ pub fn Nav() -> AnyView {
                 <button
                     type="button"
                     class="btn btn-icon mobile-menu-btn"
-                    aria-label=move || tr("nav.label")
+                    data-testid="mobile-menu-btn"
+                    aria-label=move || tr("nav.menu")
+                    aria-expanded=move || mobile_nav_open.get().to_string()
                     on:click=move |_| mobile_nav_open.set(true)
                 >
                     <Icon kind="list" />
@@ -836,6 +913,39 @@ pub fn Nav() -> AnyView {
                 </div>
             </nav>
         </header>
+
+        <nav
+            class="mobile-bottom-nav"
+            data-testid="mobile-bottom-nav"
+            aria-label=move || tr("nav.primary_label")
+        >
+            <A href="/home" attr:data-testid="bottom-nav-home">
+                <Icon kind="home" />
+                <span>{move || tr("nav.home")}</span>
+            </A>
+            <A href="/search" attr:data-testid="bottom-nav-discover">
+                <Icon kind="compass" />
+                <span>{move || tr("nav.discover")}</span>
+            </A>
+            <A href="/libraries" attr:data-testid="bottom-nav-libraries">
+                <Icon kind="library" />
+                <span>{move || tr("nav.libraries")}</span>
+            </A>
+            <A href="/files" attr:data-testid="bottom-nav-my-files">
+                <Icon kind="folder" />
+                <span>{move || tr("nav.my_files")}</span>
+            </A>
+            <button
+                type="button"
+                data-testid="bottom-nav-more"
+                aria-label=move || tr("nav.more")
+                aria-expanded=move || mobile_nav_open.get().to_string()
+                on:click=move |_| mobile_nav_open.set(true)
+            >
+                <Icon kind="list" />
+                <span>{move || tr("nav.more")}</span>
+            </button>
+        </nav>
 
         <Show when=move || help_open.get() fallback=|| view! { <></> }>
             {move || view! {

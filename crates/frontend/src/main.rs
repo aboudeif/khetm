@@ -3,7 +3,8 @@
 //! Routes (doc 03 §5, D4 = Leptos):
 //! `/` and `/home` home feed (landing page for authenticated
 //! users; easily reversible), `/files` file browser (My Files), `/trash`, `/images`, `/music`,
-//! `/videos`, `/activity`, `/settings`, `/login`, `/register`,
+//! `/videos`, `/activity`, `/settings`, `/live`, `/debates`, `/contributions`,
+//! `/login`, `/register`,
 //! `/s/{token}` share preview. Search is a box embedded on every
 //! files page, not a route. The authenticated shell fetches the
 //! session once (`GET /api/v1/auth/session` + `GET /api/v1/me`) and
@@ -48,6 +49,7 @@ use pages::music::MusicPage;
 use pages::settings::SettingsPage;
 use pages::share_preview::SharePreviewPage;
 use pages::shares_page::SharesPage;
+use pages::social_lists::{ContributionsPage, DebatesPage, LivePage};
 use pages::videos::VideosPage;
 
 /// Authenticated shell: nav + outlet. Anonymous users are sent to
@@ -132,6 +134,9 @@ fn App() -> impl IntoView {
                     <Route path=path!("users/:id") view=ProfilePage />
                     <Route path=path!("users/:id/followers") view=FollowersPage />
                     <Route path=path!("me/following") view=FollowingPage />
+                    <Route path=path!("live") view=LivePage />
+                    <Route path=path!("debates") view=DebatesPage />
+                    <Route path=path!("contributions") view=ContributionsPage />
                 </ParentRoute>
                 <Route path=path!("login") view=LoginPage />
                 <Route path=path!("register") view=RegisterPage />
