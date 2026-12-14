@@ -3097,6 +3097,14 @@ pub struct LibraryItem {
     #[serde(default)]
     pub is_owner: bool,
     #[serde(default)]
+    pub is_responsible_whole: bool,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub join_request_status: Option<String>,
+    #[serde(default)]
+    pub has_pending_invitation: bool,
+    #[serde(default)]
     pub created_at: i64,
 }
 
@@ -3581,4 +3589,314 @@ pub async fn fetch_contributions(
     )
     .await?;
     Ok(response.items)
+}
+
+// ---------------------------------------------------------------------------
+// Gap closure: posts composer, walls, followers, library workflow,
+// rights declarations
+// ---------------------------------------------------------------------------
+
+/// Create a post (standalone, or associated with a file/folder/
+/// library), optionally attaching owned/public files.
+pub async fn create_post(
+    body: &str,
+    node_kind: Option<&str>,
+    node_id: Option<&str>,
+    attachment_file_ids: &[String],
+) -> Result<PostSummaryItem, ApiError> {
+    let payload = serde_json::json!({
+        "body": body,
+        "node_kind": node_kind,
+        "node_id": node_id,
+        "attachment_file_ids": attachment_file_ids,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/posts"),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Fetch a wall page: `path` is `users/{id}/wall` or
+/// `libraries/{id}/wall`.
+pub async fn fetch_wall(
+    path: &str,
+    category: &str,
+    cursor: Option<&str>,
+) -> Result<FeedPageResponse, ApiError> {
+    let mut url = format!(
+        "{API_BASE}/{path}?category={}&limit=20",
+        url_encode(category)
+    );
+    if let Some(cursor) = cursor {
+        url.push_str(&format!("&cursor={}", url_encode(cursor)));
+    }
+    fetch_json("GET", &url, None).await
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct FollowTargetItem {
+    #[serde(default)]
+    pub target_kind: String,
+    #[serde(default)]
+    pub target_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+pub async fn list_followers(user_id: &str) -> Result<Vec<FollowTargetItem>, ApiError> {
+    let response: ItemsResponse<FollowTargetItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/users/{}/followers?limit=200",
+            url_encode(user_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+pub async fn list_my_following() -> Result<Vec<FollowTargetItem>, ApiError> {
+    let response: ItemsResponse<FollowTargetItem> =
+        fetch_json("GET", &format!("{API_BASE}/me/following?limit=200"), None).await?;
+    Ok(response.items)
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct JoinRequestItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub library_id: String,
+    #[serde(default)]
+    pub library_name: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct InvitationItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub library_id: String,
+    #[serde(default)]
+    pub library_name: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub invited_by_name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LibraryMemberItem {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub is_owner: bool,
+    #[serde(default)]
+    pub is_responsible_whole: bool,
+}
+
+pub async fn request_join_library(
+    library_id: &str,
+    message: &str,
+) -> Result<JoinRequestItem, ApiError> {
+    let body = serde_json::json!({ "message": message });
+    fetch_json(
+        "POST",
+        &format!(
+            "{API_BASE}/libraries/{}/join-requests",
+            url_encode(library_id)
+        ),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+pub async fn list_join_requests(library_id: &str) -> Result<Vec<JoinRequestItem>, ApiError> {
+    let response: ItemsResponse<JoinRequestItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/libraries/{}/join-requests?status=pending",
+            url_encode(library_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+pub async fn decide_join_request(
+    library_id: &str,
+    request_id: &str,
+    approve: bool,
+) -> Result<(), ApiError> {
+    let action = if approve { "approve" } else { "reject" };
+    fetch_empty(
+        "POST",
+        &format!(
+            "{API_BASE}/libraries/{}/join-requests/{}/{}",
+            url_encode(library_id),
+            url_encode(request_id),
+            action
+        ),
+        None,
+    )
+    .await
+}
+
+pub async fn my_invitations() -> Result<Vec<InvitationItem>, ApiError> {
+    let response: ItemsResponse<InvitationItem> =
+        fetch_json("GET", &format!("{API_BASE}/me/library-invitations"), None).await?;
+    Ok(response.items)
+}
+
+pub async fn respond_invitation(invitation_id: &str, accept: bool) -> Result<(), ApiError> {
+    let action = if accept { "accept" } else { "decline" };
+    fetch_empty(
+        "POST",
+        &format!(
+            "{API_BASE}/me/library-invitations/{}/{}",
+            url_encode(invitation_id),
+            action
+        ),
+        None,
+    )
+    .await
+}
+
+pub async fn invite_member(library_id: &str, user_id: &str) -> Result<InvitationItem, ApiError> {
+    let body = serde_json::json!({ "user_id": user_id });
+    fetch_json(
+        "POST",
+        &format!(
+            "{API_BASE}/libraries/{}/invitations",
+            url_encode(library_id)
+        ),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+pub async fn list_library_members(library_id: &str) -> Result<Vec<LibraryMemberItem>, ApiError> {
+    let response: ItemsResponse<LibraryMemberItem> = fetch_json(
+        "GET",
+        &format!("{API_BASE}/libraries/{}/members", url_encode(library_id)),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+pub async fn transfer_ownership(library_id: &str, user_id: &str) -> Result<LibraryItem, ApiError> {
+    let body = serde_json::json!({ "user_id": user_id });
+    fetch_json(
+        "POST",
+        &format!(
+            "{API_BASE}/libraries/{}/transfer-ownership",
+            url_encode(library_id)
+        ),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+/// Upload a library cover (multipart `cover`, images only).
+pub async fn upload_library_cover(
+    library_id: &str,
+    file: &web_sys::File,
+) -> Result<LibraryItem, ApiError> {
+    let form = web_sys::FormData::new().map_err(|_| ApiError::network())?;
+    form.append_with_blob_and_filename("cover", file, &file.name())
+        .map_err(|_| ApiError::network())?;
+    let body: wasm_bindgen::JsValue = form.into();
+    let (status, text) = fetch_raw(
+        "PUT",
+        &format!("{API_BASE}/libraries/{}/cover", url_encode(library_id)),
+        Some(body),
+        None,
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(error_from_response(status, &text));
+    }
+    let (data, _) = parse_envelope(&text)?;
+    serde_json::from_value(data).map_err(|_| ApiError::network())
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct RightsItem {
+    #[serde(default)]
+    pub basis: String,
+    #[serde(default)]
+    pub original_author: String,
+    #[serde(default)]
+    pub license_note: String,
+    #[serde(default)]
+    pub declared_by_name: String,
+}
+
+/// Current rights declaration for a node (`None` when undeclared).
+pub async fn get_rights(node_kind: &str, node_id: &str) -> Result<Option<RightsItem>, ApiError> {
+    #[derive(Debug, Deserialize)]
+    struct RightsResponse {
+        #[serde(default)]
+        declaration: Option<RightsItem>,
+    }
+    let response: RightsResponse = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/nodes/{}/{}/rights",
+            url_encode(node_kind),
+            url_encode(node_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.declaration)
+}
+
+pub async fn set_rights(
+    node_kind: &str,
+    node_id: &str,
+    basis: &str,
+    original_author: &str,
+    license_note: &str,
+) -> Result<RightsItem, ApiError> {
+    let body = serde_json::json!({
+        "basis": basis,
+        "original_author": original_author,
+        "license_note": license_note,
+    });
+    fetch_json(
+        "PUT",
+        &format!(
+            "{API_BASE}/nodes/{}/{}/rights",
+            url_encode(node_kind),
+            url_encode(node_id)
+        ),
+        Some(&body.to_string()),
+    )
+    .await
 }

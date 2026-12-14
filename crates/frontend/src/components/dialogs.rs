@@ -21,7 +21,7 @@ use crate::components::comments::CommentsPanel;
 use crate::components::file_name::FileName;
 use crate::components::icons::Icon;
 use crate::components::nav::use_storage_refresh;
-use crate::components::share_dialog::ShareDialog;
+use crate::components::share_dialog::{RightsSection, ShareDialog};
 use crate::constants::{MAX_NAME_CHARS, PREVIEW_MAX_BYTES};
 use crate::dom::focus_element_by_id;
 use crate::format::{format_datetime_ms, format_duration, format_size, resolution_class};
@@ -1338,6 +1338,10 @@ pub fn DetailsDialog(file: FileItem, #[prop(into)] on_close: Callback<()>) -> An
     view! {
         <Dialog title_key="inspector.details" on_close=close>
             <p class="details-dialog-name" dir="auto"><strong><FileName name=name /></strong></p>
+            <RightsSection
+                node_kind=if file.is_folder() { "folder" } else { "file" }.to_string()
+                node_id=file.id.clone()
+            />
             <NodeInspectorTabs file=file />
         </Dialog>
     }

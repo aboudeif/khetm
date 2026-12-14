@@ -10,8 +10,8 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
-    ApiError, DiscoveryResponse, FeedItem, UnifiedHitItem, fetch_discovery, fetch_feed,
-    follow_target, report_target, unified_search,
+    ApiError, DiscoveryResponse, FeedItem, FileItem, UnifiedHitItem, create_post, fetch_discovery,
+    fetch_feed, fetch_wall, follow_target, list_files_all, report_target, unified_search,
 };
 use crate::components::icons::Icon;
 use crate::i18n::{tr, tr_params};
@@ -89,7 +89,7 @@ fn activity_line(item: &FeedItem) -> String {
 }
 
 #[component]
-fn FeedCard(item: FeedItem) -> impl IntoView {
+pub fn FeedCard(item: FeedItem) -> impl IntoView {
     let line = activity_line(&item);
     let actor_href = format!("/users/{}", item.actor.id);
     let library = item.library.clone();
@@ -414,6 +414,8 @@ pub fn HomePage() -> impl IntoView {
                             <p>{move || tr("feed.empty")}</p>
                         </div>
                     </Show>
+
+                    <PostComposer on_published=Callback::new(move |()| load.run(false)) />
 
                     <div class="feed-list">
                         <For each=move || items.get() key=|item| item.id.clone() let:item>
@@ -772,5 +774,174 @@ pub fn SearchPage() -> impl IntoView {
                 </button>
             </Show>
         </section>
+    }
+}
+
+/// Post composer (gap closure): standalone post, or associated
+/// with a node when `node_kind`/`node_id` are given (library wall).
+/// One optional attachment picked from the caller's recent files;
+/// the server enforces attachment ownership/public rules.
+#[component]
+pub fn PostComposer(
+    #[prop(optional)] node_kind: Option<String>,
+    #[prop(optional)] node_id: Option<String>,
+    #[prop(into)] on_published: Callback<()>,
+) -> impl IntoView {
+    let body: RwSignal<String> = RwSignal::new(String::new());
+    let attachment: RwSignal<String> = RwSignal::new(String::new());
+    let files: RwSignal<Vec<FileItem>> = RwSignal::new(Vec::new());
+    let publishing: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let node_kind = StoredValue::new(node_kind);
+    let node_id = StoredValue::new(node_id);
+
+    spawn_local(async move {
+        if let Ok(list) = list_files_all(None, None, Some("updated_at"), Some("desc")).await {
+            files.set(
+                list.items
+                    .into_iter()
+                    .filter(|item| !item.is_folder())
+                    .take(50)
+                    .collect(),
+            );
+        }
+    });
+
+    let publish = move |_| {
+        let text = body.get();
+        if text.trim().is_empty() || publishing.get() {
+            return;
+        }
+        publishing.set(true);
+        let attachment_id = attachment.get();
+        let attachments = if attachment_id.is_empty() {
+            Vec::new()
+        } else {
+            vec![attachment_id]
+        };
+        spawn_local(async move {
+            match create_post(
+                text.trim(),
+                node_kind.get_value().as_deref(),
+                node_id.get_value().as_deref(),
+                &attachments,
+            )
+            .await
+            {
+                Ok(_) => {
+                    body.set(String::new());
+                    attachment.set(String::new());
+                    error.set(None);
+                    on_published.run(());
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            publishing.set(false);
+        });
+    };
+
+    view! {
+        <div class="post-composer feed-card" data-testid="post-composer">
+            <textarea
+                rows="3"
+                dir="auto"
+                data-testid="post-composer-body"
+                placeholder=move || tr("post.composer_placeholder")
+                prop:value=move || body.get()
+                on:input=move |ev| body.set(event_target_value(&ev))
+            ></textarea>
+            <div class="row-actions">
+                <select
+                    data-testid="post-composer-attachment"
+                    aria-label=move || tr("post.attach_file")
+                    on:change=move |ev| attachment.set(event_target_value(&ev))
+                >
+                    <option value="">{move || tr("post.no_attachment")}</option>
+                    <For each=move || files.get() key=|f| f.id.clone() let:file>
+                        <option value=file.id.clone()>{file.name.clone()}</option>
+                    </For>
+                </select>
+                <button
+                    type="button"
+                    class="btn btn-primary"
+                    data-testid="post-composer-publish"
+                    disabled=move || publishing.get() || body.get().trim().is_empty()
+                    on:click=publish
+                >
+                    {move || tr("post.publish")}
+                </button>
+            </div>
+            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                <p class="error" role="alert">
+                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                </p>
+            </Show>
+        </div>
+    }
+}
+
+/// A wall (personal or library) as a feed list with cursor
+/// pagination. `path` is the API wall path; `reload_key` bumps to
+/// refetch from the top (e.g. after publishing).
+#[component]
+pub fn WallList(path: String, #[prop(optional)] reload_key: RwSignal<u64>) -> impl IntoView {
+    let items: RwSignal<Vec<FeedItem>> = RwSignal::new(Vec::new());
+    let next_cursor: RwSignal<Option<String>> = RwSignal::new(None);
+    let loading: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let path = StoredValue::new(path);
+
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        loading.set(true);
+        let cursor = if append { next_cursor.get() } else { None };
+        spawn_local(async move {
+            match fetch_wall(&path.get_value(), "all", cursor.as_deref()).await {
+                Ok(page) => {
+                    error.set(None);
+                    next_cursor.set(page.next_cursor);
+                    if append {
+                        items.update(|current| current.extend(page.items));
+                    } else {
+                        items.set(page.items);
+                    }
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            loading.set(false);
+        });
+    });
+    Effect::new(move |_| {
+        let _ = reload_key.get();
+        load.run(false);
+    });
+
+    view! {
+        <div class="wall-list" data-testid="wall-list">
+            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                <p class="error" role="alert">
+                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                </p>
+            </Show>
+            <Show
+                when=move || !loading.get() && items.get().is_empty()
+                fallback=|| view! { <></> }
+            >
+                <p class="hint">{move || tr("post.wall_empty")}</p>
+            </Show>
+            <div class="feed-list">
+                <For each=move || items.get() key=|item| item.id.clone() let:item>
+                    <FeedCard item=item />
+                </For>
+            </div>
+            <Show when=move || next_cursor.get().is_some() fallback=|| view! { <></> }>
+                <button
+                    type="button"
+                    class="btn"
+                    on:click=move |_| load.run(true)
+                >
+                    {move || tr("feed.load_more")}
+                </button>
+            </Show>
+        </div>
     }
 }

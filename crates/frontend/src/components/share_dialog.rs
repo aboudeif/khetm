@@ -11,9 +11,9 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use std::collections::HashMap;
 
 use crate::api::{
-    ApiError, FileItem, GrantItem, LookupUser, ShareCreateRequest, ShareLink, create_grant,
-    create_share, list_grants, list_shares, lookup_user_by_email, revoke_grant, revoke_share,
-    sleep_ms,
+    ApiError, FileItem, GrantItem, LookupUser, RightsItem, ShareCreateRequest, ShareLink,
+    create_grant, create_share, get_rights, list_grants, list_shares, lookup_user_by_email,
+    revoke_grant, revoke_share, set_rights, sleep_ms,
 };
 use crate::components::date_picker::DatePicker;
 use crate::constants::{SEARCH_DEBOUNCE_MS, SHARE_ROLE_DEFAULT, SHARE_ROLES};
@@ -328,6 +328,10 @@ pub fn ShareDialog(file: FileItem, #[prop(into)] on_close: Callback<()>) -> impl
                             <ShareRow file_id=link.file_id.clone().or(link.folder_id.clone()).unwrap_or_default() links=links link=link />
                         </For>
                     </ul>
+                    <RightsSection
+                        node_kind=if file_is_folder { "folder" } else { "file" }.to_string()
+                        node_id=file_id.clone()
+                    />
                     <h3>{move || tr("share.grants_title")}</h3>
                     <ul class="share-list">
                         <For each=move || grants.get() key=|grant| grant.id.clone() let:grant>
@@ -525,5 +529,134 @@ fn GrantRow(grant: GrantItem, grants: RwSignal<Vec<GrantItem>>, label: String) -
                 {move || tr("share.revoke")}
             </button>
         </li>
+    }
+}
+
+/// Distribution-rights declaration + attribution (gap closure):
+/// shows the current declaration (basis, original author, license
+/// note, who declared it) and lets the owner update it. Used in
+/// the share dialog and the file details view.
+#[component]
+pub fn RightsSection(node_kind: String, node_id: String) -> impl IntoView {
+    let current: RwSignal<Option<RightsItem>> = RwSignal::new(None);
+    let loaded: RwSignal<bool> = RwSignal::new(false);
+    let basis: RwSignal<String> = RwSignal::new("unknown".to_string());
+    let original_author: RwSignal<String> = RwSignal::new(String::new());
+    let license_note: RwSignal<String> = RwSignal::new(String::new());
+    let saved: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let node_kind = StoredValue::new(node_kind);
+    let node_id = StoredValue::new(node_id);
+
+    spawn_local(async move {
+        match get_rights(&node_kind.get_value(), &node_id.get_value()).await {
+            Ok(found) => {
+                if let Some(item) = &found {
+                    basis.set(item.basis.clone());
+                    original_author.set(item.original_author.clone());
+                    license_note.set(item.license_note.clone());
+                }
+                current.set(found);
+            }
+            Err(err) => error.set(Some(err)),
+        }
+        loaded.set(true);
+    });
+
+    let save = move |_| {
+        spawn_local(async move {
+            match set_rights(
+                &node_kind.get_value(),
+                &node_id.get_value(),
+                &basis.get(),
+                original_author.get().trim(),
+                license_note.get().trim(),
+            )
+            .await
+            {
+                Ok(item) => {
+                    current.set(Some(item));
+                    saved.set(true);
+                    error.set(None);
+                }
+                Err(err) => error.set(Some(err)),
+            }
+        });
+    };
+
+    view! {
+        <div class="rights-section" data-testid="rights-section">
+            <h3>{move || tr("rights.title")}</h3>
+            <Show when=move || loaded.get() && current.get().is_none() fallback=|| view! { <></> }>
+                <p class="hint">{move || tr("rights.none")}</p>
+            </Show>
+            {move || {
+                current.get().map(|item| {
+                    let declared_by = item.declared_by_name.clone();
+                    view! {
+                        <p class="feed-meta" dir="auto">
+                            {tr(&format!("rights.basis.{}", item.basis))}
+                            {(!item.original_author.is_empty()).then(|| {
+                                view! { {" · "} <span>{item.original_author.clone()}</span> }
+                            })}
+                            {(!item.license_note.is_empty()).then(|| {
+                                view! { {" · "} <span>{item.license_note.clone()}</span> }
+                            })}
+                            {" · "}
+                            {tr_params(
+                                "rights.declared_by",
+                                &[("name", declared_by.as_str())],
+                            )}
+                        </p>
+                    }
+                })
+            }}
+            <div class="share-form">
+                <label class="form-field">
+                    <span>{move || tr("rights.basis")}</span>
+                    <select
+                        data-testid="rights-basis"
+                        prop:value=move || basis.get()
+                        on:change=move |ev| basis.set(event_target_value(&ev))
+                    >
+                        <option value="owner">{move || tr("rights.basis.owner")}</option>
+                        <option value="author">{move || tr("rights.basis.author")}</option>
+                        <option value="authorized_distributor">
+                            {move || tr("rights.basis.authorized_distributor")}
+                        </option>
+                        <option value="unknown">{move || tr("rights.basis.unknown")}</option>
+                    </select>
+                </label>
+                <label class="form-field">
+                    <span>{move || tr("rights.original_author")}</span>
+                    <input
+                        type="text"
+                        dir="auto"
+                        prop:value=move || original_author.get()
+                        on:input=move |ev| original_author.set(event_target_value(&ev))
+                    />
+                </label>
+                <label class="form-field">
+                    <span>{move || tr("rights.license_note")}</span>
+                    <input
+                        type="text"
+                        dir="auto"
+                        prop:value=move || license_note.get()
+                        on:input=move |ev| license_note.set(event_target_value(&ev))
+                    />
+                </label>
+                <button type="button" class="btn" data-testid="rights-save" on:click=save>
+                    {move || tr("rights.save")}
+                </button>
+                <Show when=move || saved.get() fallback=|| view! { <></> }>
+                    <span class="success">{move || tr("rights.saved")}</span>
+                </Show>
+                <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                    <p class="error" role="alert">
+                        {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                    </p>
+                </Show>
+            </div>
+        </div>
     }
 }

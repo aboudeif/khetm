@@ -38,7 +38,9 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlInputElement;
 
-use crate::api::{ApiError, StorageUsage, get_file, get_storage_usage, sleep_ms, upload_small};
+use crate::api::{
+    ApiError, StorageUsage, get_file, get_storage_usage, set_rights, sleep_ms, upload_small,
+};
 use crate::components::icons::Icon;
 use crate::components::nav::use_storage_refresh;
 use crate::constants::{
@@ -132,6 +134,11 @@ pub struct UploadStore {
     /// a no-op callback and pick this one up in `resume_with_file`,
     /// so a resumed upload refreshes the browser on completion.
     pub on_uploaded: RwSignal<Callback<()>>,
+    /// Distribution-rights basis declared for uploads completed in
+    /// this session (`unknown` = no declaration written). Set from
+    /// the upload zone's rights picker; applied to each file as its
+    /// upload completes.
+    pub rights_basis: RwSignal<String>,
 }
 
 /// Provide the upload store in context. Called once at the app root.
@@ -142,6 +149,7 @@ pub fn provide_uploads() -> UploadStore {
         collapsed: RwSignal::new(false),
         resume_target: RwSignal::new(None),
         on_uploaded: RwSignal::new(Callback::new(|_| {})),
+        rights_basis: RwSignal::new("unknown".to_string()),
     };
     provide_context(store);
     recover_persisted_uploads(store);
@@ -376,6 +384,20 @@ fn state_for_tus_status(status: TusStatus) -> UploadState {
 /// Start one upload and add its durable-in-session queue entry. Keeping this
 /// logic outside the picker component lets the floating manager retry an
 /// upload using the same file and destination.
+/// Write the session's rights declaration for a just-uploaded file
+/// (no-op for the `unknown` default). Best-effort: a failed
+/// declaration never fails the upload itself; the share dialog can
+/// set it later.
+fn apply_upload_rights(store: UploadStore, file_id: String) {
+    let basis = store.rights_basis.get_untracked();
+    if basis == "unknown" || basis.is_empty() {
+        return;
+    }
+    spawn_local(async move {
+        let _ = set_rights("file", &file_id, &basis, "", "").await;
+    });
+}
+
 fn enqueue_upload(
     store: UploadStore,
     file: web_sys::File,
@@ -463,6 +485,7 @@ fn start_transport(
             match result {
                 Ok(created) => {
                     let created_id = created.id.clone();
+                    apply_upload_rights(store, created_id.clone());
                     entries_for_upload.update(|list| {
                         if let Some(entry) = list.iter_mut().find(|entry| entry.id == id) {
                             entry.progress = Some(1.0);
@@ -550,6 +573,7 @@ fn start_transport(
             Ok(item) => {
                 let mut completed_id: Option<String> = None;
                 let promoted_id = item.id.clone();
+                apply_upload_rights(store, promoted_id.clone());
                 entries_for_upload.update(|list| {
                     if let Some(entry) = list.iter_mut().find(|entry| entry.id == id) {
                         entry.progress = Some(1.0);
@@ -869,6 +893,22 @@ pub fn UploadZone(
                     on:change=on_pick
                 />
             </div>
+            <label class="form-field upload-rights">
+                <span>{move || tr("rights.basis")}</span>
+                <select
+                    data-testid="upload-rights-basis"
+                    prop:value=move || store.rights_basis.get()
+                    on:change=move |ev| store.rights_basis.set(event_target_value(&ev))
+                    on:click=move |ev| ev.stop_propagation()
+                >
+                    <option value="unknown">{move || tr("rights.basis.unknown")}</option>
+                    <option value="owner">{move || tr("rights.basis.owner")}</option>
+                    <option value="author">{move || tr("rights.basis.author")}</option>
+                    <option value="authorized_distributor">
+                        {move || tr("rights.basis.authorized_distributor")}
+                    </option>
+                </select>
+            </label>
         </section>
     }
 }
