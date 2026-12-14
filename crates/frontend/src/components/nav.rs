@@ -274,6 +274,18 @@ pub fn Nav() -> AnyView {
             <nav class="sidebar-nav" aria-label=move || tr("nav.label")>
                 <ul class="nav-links" on:click=move |_| mobile_nav_open.set(false)>
                     <li>
+                        <A href="/home">
+                            <Icon kind="activity" />
+                            <span>{move || tr("nav.home")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/search">
+                            <Icon kind="search" />
+                            <span>{move || tr("nav.search")}</span>
+                        </A>
+                    </li>
+                    <li>
                         <A href="/files">
                             <Icon kind="folder" />
                             <span>{move || tr("nav.files")}</span>
