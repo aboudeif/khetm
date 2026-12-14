@@ -3323,6 +3323,62 @@ pub struct PostSummaryItem {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LiveSummaryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default)]
+    pub viewer_count: i64,
+    #[serde(default)]
+    pub join_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct DebateSummaryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub creator_id: String,
+    #[serde(default)]
+    pub creator_name: String,
+    #[serde(default)]
+    pub participant_count: i64,
+    #[serde(default)]
+    pub argument_count: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ContributionSummaryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub original_author: String,
+}
+
 /// One feed card (`GET /api/v1/feed/*`, walls).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct FeedItem {
@@ -3338,6 +3394,12 @@ pub struct FeedItem {
     pub library: Option<LibrarySummaryItem>,
     #[serde(default)]
     pub post: Option<PostSummaryItem>,
+    #[serde(default)]
+    pub live: Option<LiveSummaryItem>,
+    #[serde(default)]
+    pub debate: Option<DebateSummaryItem>,
+    #[serde(default)]
+    pub contribution: Option<ContributionSummaryItem>,
     #[serde(default)]
     pub node: Option<NodeSummaryItem>,
     #[serde(default)]
@@ -3393,6 +3455,10 @@ pub struct DiscoveryResponse {
     pub trending_files: Vec<NodeSummaryItem>,
     #[serde(default)]
     pub suggested_people: Vec<SuggestedPersonItem>,
+    #[serde(default)]
+    pub live_now: Vec<LiveSummaryItem>,
+    #[serde(default)]
+    pub active_debates: Vec<DebateSummaryItem>,
 }
 
 pub async fn fetch_discovery() -> Result<DiscoveryResponse, ApiError> {
@@ -3437,4 +3503,82 @@ pub async fn unified_search(
         url.push_str(&format!("&cursor={}", url_encode(cursor)));
     }
     fetch_json("GET", &url, None).await
+}
+
+// ---------------------------------------------------------------------------
+// Trust & contributions (Stage 4)
+// ---------------------------------------------------------------------------
+
+/// File a report against any reportable target. Category defaults
+/// to `other` from card-level report buttons; the full form is
+/// future UI.
+pub async fn report_target(target_kind: &str, target_id: &str) -> Result<(), ApiError> {
+    let body = serde_json::json!({
+        "target_kind": target_kind,
+        "target_id": target_id,
+        "category": "other",
+        "details": "",
+    });
+    fetch_empty(
+        "POST",
+        &format!("{API_BASE}/reports"),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+/// Block a user (mutual invisibility + interaction denial).
+pub async fn block_user(user_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "POST",
+        &format!("{API_BASE}/users/{}/block", url_encode(user_id)),
+        None,
+    )
+    .await
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ContributionItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub original_author: String,
+    #[serde(default)]
+    pub source_note: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ContributionListResponse {
+    #[serde(default)]
+    items: Vec<ContributionItem>,
+}
+
+/// Contributions associated with one node/library.
+pub async fn fetch_contributions(
+    node_kind: &str,
+    node_id: &str,
+) -> Result<Vec<ContributionItem>, ApiError> {
+    let response: ContributionListResponse = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/contributions?node_kind={}&node_id={}&limit=50",
+            url_encode(node_kind),
+            url_encode(node_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
 }

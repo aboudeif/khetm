@@ -11,9 +11,10 @@ use leptos_router::hooks::use_params_map;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
-    ApiError, LibraryContentItem, LibraryItem, LibrarySectionItem, PublicProfileItem,
-    create_library, follow_target, get_library, get_public_profile, join_library, leave_library,
-    list_libraries, list_library_content, list_library_sections, unfollow_target,
+    ApiError, ContributionItem, LibraryContentItem, LibraryItem, LibrarySectionItem,
+    PublicProfileItem, block_user, create_library, fetch_contributions, follow_target, get_library,
+    get_public_profile, join_library, leave_library, list_libraries, list_library_content,
+    list_library_sections, report_target, unfollow_target,
 };
 use crate::components::icons::Icon;
 use crate::i18n::{tr, tr_params};
@@ -208,6 +209,8 @@ pub fn LibraryPage() -> impl IntoView {
     let library: RwSignal<Option<LibraryItem>> = RwSignal::new(None);
     let sections: RwSignal<Vec<LibrarySectionItem>> = RwSignal::new(Vec::new());
     let content: RwSignal<Vec<LibraryContentItem>> = RwSignal::new(Vec::new());
+    let contributions: RwSignal<Vec<ContributionItem>> = RwSignal::new(Vec::new());
+    let reported: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
 
     Effect::new(move |_| {
@@ -225,6 +228,9 @@ pub fn LibraryPage() -> impl IntoView {
                 }
                 if let Ok(items) = list_library_content(&id).await {
                     content.set(items);
+                }
+                if let Ok(items) = fetch_contributions("library", &id).await {
+                    contributions.set(items);
                 }
             });
         }
@@ -255,6 +261,33 @@ pub fn LibraryPage() -> impl IntoView {
                                         {library.description.clone()}
                                     </p>
                                     <p class="library-meta">{members}</p>
+                                    <button
+                                        type="button"
+                                        class="btn btn-small"
+                                        disabled=move || reported.get()
+                                        on:click={
+                                            let id = StoredValue::new(library.id.clone());
+                                            move |_| {
+                                                let target_id = id.get_value();
+                                                spawn_local(async move {
+                                                    if report_target("library", &target_id)
+                                                        .await
+                                                        .is_ok()
+                                                    {
+                                                        reported.set(true);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    >
+                                        {move || {
+                                            if reported.get() {
+                                                tr("trust.reported")
+                                            } else {
+                                                tr("trust.report")
+                                            }
+                                        }}
+                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -304,6 +337,47 @@ pub fn LibraryPage() -> impl IntoView {
                     </tbody>
                 </table>
             </div>
+
+            <h2>{move || tr("libraries.contributions")}</h2>
+            <Show when=move || contributions.get().is_empty() fallback=|| view! { <></> }>
+                <p class="hint">{move || tr("libraries.contributions_empty")}</p>
+            </Show>
+            <div class="feed-list">
+                <For
+                    each=move || contributions.get()
+                    key=|item| item.id.clone()
+                    let:item
+                >
+                    {
+                        let author = item.author_name.clone();
+                        view! {
+                            <article class="feed-card" data-testid="contribution-card">
+                                <p class="feed-card-line">
+                                    <span class="contribution-chip">
+                                        {tr("feed.contribution_chip")}
+                                    </span>
+                                    <strong dir="auto">{item.title.clone()}</strong>
+                                </p>
+                                <p class="feed-meta" dir="auto">{item.body.clone()}</p>
+                                <p class="feed-meta">
+                                    {tr_params(
+                                        "feed.contribution_by",
+                                        &[("author", author.as_str())],
+                                    )}
+                                    {(!item.original_author.is_empty()).then(|| {
+                                        view! {
+                                            {" · "}
+                                            <span dir="auto">
+                                                {item.original_author.clone()}
+                                            </span>
+                                        }
+                                    })}
+                                </p>
+                            </article>
+                        }
+                    }
+                </For>
+            </div>
         </section>
     }
 }
@@ -331,6 +405,15 @@ pub fn ProfilePage() -> impl IntoView {
         if let Some(id) = user_id.get() {
             load.run(id);
         }
+    });
+
+    let blocked: RwSignal<bool> = RwSignal::new(false);
+    let block_profile = Callback::new(move |id: String| {
+        spawn_local(async move {
+            if block_user(&id).await.is_ok() {
+                blocked.set(true);
+            }
+        });
     });
 
     let toggle_follow = Callback::new(move |profile_item: PublicProfileItem| {
@@ -402,6 +485,24 @@ pub fn ProfilePage() -> impl IntoView {
                                         } else {
                                             "social.follow"
                                         })
+                                    }}
+                                </button>
+                                {" "}
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    disabled=move || blocked.get()
+                                    on:click={
+                                        let id = StoredValue::new(profile_item.id.clone());
+                                        move |_| block_profile.run(id.get_value())
+                                    }
+                                >
+                                    {move || {
+                                        if blocked.get() {
+                                            tr("trust.blocked")
+                                        } else {
+                                            tr("trust.block")
+                                        }
                                     }}
                                 </button>
                             </Show>
