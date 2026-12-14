@@ -797,12 +797,12 @@ async fn filter_visible(
 
     let readable = permissions::readable_nodes(db, actor, &node_keys).await?;
     let visible_libraries = visible_library_ids(db, actor, &library_ids).await?;
-    // User blocking (Stage 4): activities by blocked actors (either
-    // direction) never surface. Admins see everything.
+    // User blocking (Stage 4) + suspension: activities by blocked
+    // or suspended actors never surface. Admins see everything.
     let blocked_actors = if actor.is_admin {
         HashSet::new()
     } else {
-        super::trust::blocked_user_ids(db, actor).await?
+        super::trust::hidden_user_ids(db, actor).await?
     };
 
     let post_viewable = |post: &PostFacts| -> bool {

@@ -1050,6 +1050,24 @@ impl AuthService {
             .await;
             return Err(AppError::Unauthorized);
         }
+        // Suspended accounts cannot sign in (gap closure). The
+        // password was correct, so naming the suspension leaks
+        // nothing to a credential guesser.
+        if super::trust::is_suspended(&self.db, &user.id).await? {
+            let _ = record_standalone_event(
+                &self.db,
+                &auth_event(
+                    "auth.login_failure",
+                    Some(&user.id),
+                    Outcome::Denied,
+                    actor_ip,
+                    user_agent,
+                    serde_json::json!({ "reason": "account_suspended" }),
+                ),
+            )
+            .await;
+            return Err(AppError::Forbidden);
+        }
         let user_id = user.id.clone();
         let mut tx = self.db.pool().begin().await?;
         let session =
@@ -1869,6 +1887,9 @@ impl AuthService {
         .fetch_optional(self.db.pool())
         .await?;
         let (user_id, session_id) = row.ok_or(AppError::Unauthorized)?;
+        if super::trust::is_suspended(&self.db, &user_id).await? {
+            return Err(AppError::Forbidden);
+        }
         sqlx::query("UPDATE sessions SET last_used_at = ? WHERE id = ?")
             .bind(now_ms)
             .bind(&session_id)
@@ -2132,6 +2153,7 @@ impl AuthService {
         .fetch_optional(self.db.pool())
         .await?;
         let Some((key_id, owner_id, scopes, root_folder_id, origins)) = row else {
+            // (suspension is checked below once the owner is known)
             let _ = record_standalone_event(
                 &self.db,
                 &ActivityEvent {
@@ -2155,6 +2177,9 @@ impl AuthService {
             .await;
             return Err(AppError::Unauthorized);
         };
+        if super::trust::is_suspended(&self.db, &owner_id).await? {
+            return Err(AppError::Forbidden);
+        }
         sqlx::query("UPDATE api_keys SET last_used_at = ? WHERE id = ?")
             .bind(now_epoch_ms())
             .bind(&key_id)
@@ -2269,6 +2294,11 @@ impl AuthService {
             } else {
                 return Err(AppError::Unauthorized);
             };
+        // Suspended accounts cannot use the API through any
+        // credential (session, API JWT, or API key).
+        if super::trust::is_suspended(&self.db, &user_id).await? {
+            return Err(AppError::Forbidden);
+        }
         Ok(AuthContext {
             user_id: user_id.clone(),
             method,
@@ -3235,5 +3265,42 @@ mod tests {
                 .sub,
             "user-1"
         );
+    }
+    #[tokio::test]
+    async fn suspended_user_cannot_login_or_authenticate() {
+        let service = test_service().await;
+        let profile = registered_user(&service).await;
+        let (_p, session, jwt) = service
+            .login("ada@example.com", TEST_PASSWORD, None, None)
+            .await
+            .expect("login before suspension");
+        sqlx::query("UPDATE users SET suspended_at = 1 WHERE id = ?")
+            .bind(&profile.id)
+            .execute(service.db.pool())
+            .await
+            .expect("suspend");
+        assert!(matches!(
+            service
+                .login("ada@example.com", TEST_PASSWORD, None, None)
+                .await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(matches!(
+            service.authenticate(Some(&session.token), None, None).await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(matches!(
+            service.authenticate(None, Some(&jwt), None).await,
+            Err(AppError::Forbidden)
+        ));
+        sqlx::query("UPDATE users SET suspended_at = NULL WHERE id = ?")
+            .bind(&profile.id)
+            .execute(service.db.pool())
+            .await
+            .expect("unsuspend");
+        service
+            .login("ada@example.com", TEST_PASSWORD, None, None)
+            .await
+            .expect("login after unsuspension");
     }
 }

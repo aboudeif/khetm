@@ -229,6 +229,11 @@ pub struct AccessFacts {
     /// except for admins; the owner is never blocked from their
     /// own node (self-blocks do not exist).
     pub user_blocked: bool,
+    /// The node owner's account is suspended (gap closure). Their
+    /// content is hidden from everyone except admins; the owner
+    /// cannot authenticate while suspended, so this never locks an
+    /// active owner out of their own node in practice.
+    pub owner_suspended: bool,
 }
 
 /// Pure permission decision (master plan §5.3 + §5.5).
@@ -251,6 +256,11 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
     // User blocking (Stage 4): a block in either direction denies
     // content access across it, grants and public mode included.
     if facts.user_blocked && !facts.is_admin && !facts.is_owner {
+        return false;
+    }
+    // Suspended owner's content is hidden from other users
+    // (preserved, restored on unsuspension); admins excepted.
+    if facts.owner_suspended && !facts.is_admin && !facts.is_owner {
         return false;
     }
     if facts.is_owner || facts.is_admin {
@@ -413,6 +423,11 @@ pub async fn can(
         }
         _ => false,
     };
+    let owner_suspended = if is_owner || is_admin {
+        false
+    } else {
+        crate::services::trust::is_suspended(db, &node.owner_id).await?
+    };
     Ok(evaluate(
         &AccessFacts {
             mode: node.mode,
@@ -425,6 +440,7 @@ pub async fn can(
             rules,
             library_read,
             user_blocked,
+            owner_suspended,
         },
         capability,
     ))
@@ -681,6 +697,12 @@ pub async fn readable_nodes(
         .collect()
     };
 
+    let suspended_owners: HashSet<String> = if actor.is_admin {
+        HashSet::new()
+    } else {
+        crate::services::trust::suspended_user_ids(db).await?
+    };
+
     let mut readable = HashSet::new();
     for node in &wanted {
         let Some(node_facts) = facts.get(node) else {
@@ -715,6 +737,7 @@ pub async fn readable_nodes(
                 rules: rules.get(node).cloned().unwrap_or_default(),
                 library_read: library_read && !is_owner && !actor.is_admin,
                 user_blocked: blocked_owners.contains(&node_facts.owner_id),
+                owner_suspended: suspended_owners.contains(&node_facts.owner_id),
             },
             Capability::Read,
         );
@@ -1133,6 +1156,7 @@ mod tests {
             rules: Vec::new(),
             library_read: false,
             user_blocked: false,
+            owner_suspended: false,
         }
     }
 

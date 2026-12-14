@@ -125,6 +125,14 @@ pub async fn get_profile(db: &Db, actor: &Actor, user_id: &str) -> AppResult<Pub
     .await?;
     let (display_name, bio, website, avatar_blob_hash, created_at) =
         row.ok_or(AppError::NotFound)?;
+    // Suspended accounts are hidden from other users (admins and
+    // the user themself excepted); the profile is preserved.
+    if !actor.is_admin
+        && actor.user_id != user_id
+        && super::trust::is_suspended(db, user_id).await?
+    {
+        return Err(AppError::NotFound);
+    }
     let follower_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM follows WHERE target_kind = 'user' AND target_id = ?",
     )
