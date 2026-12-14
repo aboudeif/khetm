@@ -23,5 +23,6 @@ pub mod playlists;
 pub mod rate_limit;
 pub mod search;
 pub mod shares;
+pub mod social;
 pub mod system;
 pub mod tus;

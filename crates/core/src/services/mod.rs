@@ -38,6 +38,7 @@ pub mod notifications;
 pub mod playlists;
 pub mod search;
 pub mod shares;
+pub mod social;
 pub mod tus;
 pub mod versions;
 pub mod video;

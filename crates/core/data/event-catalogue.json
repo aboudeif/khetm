@@ -81,6 +81,11 @@
       "library.responsible_removed",
       "library.content_added",
       "library.content_removed"
+    ],
+    "social": [
+      "profile.updated",
+      "follow.created",
+      "follow.removed"
     ]
   },
   "description": "Event catalogue for the comprehensive activity log (doc 02 FR-L2). The single source of truth for valid action names (resource.verb). audit::record rejects any action not listed here. Categories follow FR-L2; denied and failed attempts are events too."
