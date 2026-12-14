@@ -738,18 +738,17 @@ pub fn HomePage() -> impl IntoView {
     }
 }
 
-/// Recommendations rail as its own component (view-type depth,
-/// see `PostCardSection`): recommended libraries, live now,
+/// Recommendations rail: recommended libraries, live now,
 /// active debates, trending files, suggested people — each row
 /// links somewhere real and follow toggles confirm with the
-/// server before changing state.
+/// server before changing state. Each card is its own component
+/// so no single `view!` type grows deep (release-compile time).
 #[component]
 fn DiscoveryRail(
     discovery: RwSignal<Option<DiscoveryResponse>>,
     discovery_error: RwSignal<Option<ApiError>>,
     #[prop(into)] on_retry: Callback<()>,
 ) -> impl IntoView {
-    let load_discovery = on_retry;
     view! {
         <aside class="feed-rail">
             <Show
@@ -768,7 +767,7 @@ fn DiscoveryRail(
                     <button
                         type="button"
                         class="btn btn-small"
-                        on:click=move |_| load_discovery.run(())
+                        on:click=move |_| on_retry.run(())
                     >
                         {move || tr("common.retry")}
                     </button>
@@ -776,206 +775,174 @@ fn DiscoveryRail(
             </Show>
             {move || {
                 discovery.get().map(|found| {
-                    let libraries = found.recommended_libraries.clone();
-                    let files = found.trending_files.clone();
-                    let people = found.suggested_people.clone();
-                    let live_now = StoredValue::new(found.live_now.clone());
-                    let debates = StoredValue::new(found.active_debates.clone());
                     view! {
-                        <div class="feed-rail-card">
-                            <h2>{tr("feed.recommended_libraries")}</h2>
-                            <For
-                                each=move || libraries.clone()
-                                key=|library| library.id.clone()
-                                let:library
-                            >
-                                {
-                                    let href = format!("/libraries/{}", library.id);
-                                    let members = library.member_count.to_string();
-                                    view! {
-                                        <div class="feed-rail-row">
-                                            <Icon kind="library" />
-                                            <span>
-                                                <a href=href dir="auto">
-                                                    {library.name.clone()}
-                                                </a>
-                                                <span class="feed-meta">
-                                                    {
-                                                        let members = members.clone();
-                                                        move || {
-                                                            tr_params(
-                                                                "libraries.members_count",
-                                                                &[(
-                                                                    "count",
-                                                                    members.as_str(),
-                                                                )],
-                                                            )
-                                                        }
-                                                    }
-                                                </span>
-                                            </span>
-                                            <FollowButton
-                                                target_kind="library"
-                                                target_id=library.id.clone()
-                                                initial_following=library.is_following
-                                            />
-                                        </div>
-                                    }
-                                }
-                            </For>
-                        </div>
-                        <Show
-                            when=move || !live_now.get_value().is_empty()
-                            fallback=|| view! { <></> }
-                        >
-                            <div class="feed-rail-card">
-                                <h2>{tr("feed.live_now")}</h2>
-                                <For
-                                    each=move || live_now.get_value()
-                                    key=|session| session.id.clone()
-                                    let:session
-                                >
-                                    {
-                                        let viewers = session.viewer_count.to_string();
-                                        view! {
-                                            <div class="feed-rail-row">
-                                                <span class="live-badge">
-                                                    {tr("feed.live_badge")}
-                                                </span>
-                                                <a href="/live" dir="auto">
-                                                    {session.title.clone()}
-                                                </a>
-                                                <span class="feed-meta">
-                                                    {
-                                                        let viewers = viewers.clone();
-                                                        move || {
-                                                            tr_params(
-                                                                "feed.viewers_count",
-                                                                &[(
-                                                                    "count",
-                                                                    viewers.as_str(),
-                                                                )],
-                                                            )
-                                                        }
-                                                    }
-                                                </span>
-                                            </div>
-                                        }
-                                    }
-                                </For>
-                            </div>
-                        </Show>
-                        <Show
-                            when=move || !debates.get_value().is_empty()
-                            fallback=|| view! { <></> }
-                        >
-                            <div class="feed-rail-card">
-                                <h2>{tr("feed.active_debates")}</h2>
-                                <For
-                                    each=move || debates.get_value()
-                                    key=|debate| debate.id.clone()
-                                    let:debate
-                                >
-                                    {
-                                        let participants =
-                                            debate.participant_count.to_string();
-                                        let arguments =
-                                            debate.argument_count.to_string();
-                                        view! {
-                                            <div class="feed-rail-row">
-                                                <span class="debate-chip">
-                                                    {tr("feed.debate_chip")}
-                                                </span>
-                                                <a href="/debates" dir="auto">
-                                                    {debate.title.clone()}
-                                                </a>
-                                                <span class="feed-meta">
-                                                    {
-                                                        let participants =
-                                                            participants.clone();
-                                                        let arguments =
-                                                            arguments.clone();
-                                                        move || {
-                                                            tr_params(
-                                                                "feed.debate_meta",
-                                                                &[
-                                                                    (
-                                                                        "participants",
-                                                                        participants
-                                                                            .as_str(),
-                                                                    ),
-                                                                    (
-                                                                        "arguments",
-                                                                        arguments.as_str(),
-                                                                    ),
-                                                                ],
-                                                            )
-                                                        }
-                                                    }
-                                                </span>
-                                            </div>
-                                        }
-                                    }
-                                </For>
-                            </div>
-                        </Show>
-                        <div class="feed-rail-card">
-                            <h2>{tr("feed.trending_files")}</h2>
-                            <For
-                                each=move || files.clone()
-                                key=|file| file.id.clone()
-                                let:file
-                            >
-                                <NodePreview node=file />
-                            </For>
-                        </div>
-                        <div class="feed-rail-card">
-                            <h2>{tr("feed.suggested_people")}</h2>
-                            <For
-                                each=move || people.clone()
-                                key=|person| person.id.clone()
-                                let:person
-                            >
-                                {
-                                    let href = format!("/users/{}", person.id);
-                                    let followers = person.follower_count.to_string();
-                                    view! {
-                                        <div class="feed-rail-row">
-                                            <ActorAvatar name=person.name.clone() />
-                                            <span>
-                                                <a href=href dir="auto">
-                                                    {person.name.clone()}
-                                                </a>
-                                                <span class="feed-meta">
-                                                    {
-                                                        let followers =
-                                                            followers.clone();
-                                                        move || {
-                                                            tr_params(
-                                                                "social.followers_count",
-                                                                &[(
-                                                                    "count",
-                                                                    followers.as_str(),
-                                                                )],
-                                                            )
-                                                        }
-                                                    }
-                                                </span>
-                                            </span>
-                                            <FollowButton
-                                                target_kind="user"
-                                                target_id=person.id.clone()
-                                                initial_following=person.is_following
-                                            />
-                                        </div>
-                                    }
-                                }
-                            </For>
-                        </div>
+                        <RailLibraries libraries=found.recommended_libraries.clone() />
+                        <RailLive sessions=found.live_now.clone() />
+                        <RailDebates debates=found.active_debates.clone() />
+                        <RailFiles files=found.trending_files.clone() />
+                        <RailPeople people=found.suggested_people.clone() />
                     }
                 })
             }}
         </aside>
+    }
+}
+
+#[component]
+fn RailLibraries(libraries: Vec<LibrarySummaryItem>) -> impl IntoView {
+    view! {
+        <div class="feed-rail-card">
+            <h2>{move || tr("feed.recommended_libraries")}</h2>
+            <For each=move || libraries.clone() key=|library| library.id.clone() let:library>
+                {
+                    let href = format!("/libraries/{}", library.id);
+                    let members = library.member_count.to_string();
+                    view! {
+                        <div class="feed-rail-row">
+                            <Icon kind="library" />
+                            <span>
+                                <a href=href dir="auto">
+                                    {library.name.clone()}
+                                </a>
+                                <span class="feed-meta">
+                                    {move || {
+                                        tr_params(
+                                            "libraries.members_count",
+                                            &[("count", members.as_str())],
+                                        )
+                                    }}
+                                </span>
+                            </span>
+                            <FollowButton
+                                target_kind="library"
+                                target_id=library.id.clone()
+                                initial_following=library.is_following
+                            />
+                        </div>
+                    }
+                }
+            </For>
+        </div>
+    }
+}
+
+#[component]
+fn RailLive(sessions: Vec<LiveSummaryItem>) -> impl IntoView {
+    let sessions = StoredValue::new(sessions);
+    view! {
+        <Show when=move || !sessions.get_value().is_empty() fallback=|| view! { <></> }>
+            <div class="feed-rail-card">
+                <h2>{move || tr("feed.live_now")}</h2>
+                <For each=move || sessions.get_value() key=|session| session.id.clone() let:session>
+                    {
+                        let viewers = session.viewer_count.to_string();
+                        view! {
+                            <div class="feed-rail-row">
+                                <span class="live-badge">{move || tr("feed.live_badge")}</span>
+                                <a href="/live" dir="auto">
+                                    {session.title.clone()}
+                                </a>
+                                <span class="feed-meta">
+                                    {move || {
+                                        tr_params(
+                                            "feed.viewers_count",
+                                            &[("count", viewers.as_str())],
+                                        )
+                                    }}
+                                </span>
+                            </div>
+                        }
+                    }
+                </For>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn RailDebates(debates: Vec<DebateSummaryItem>) -> impl IntoView {
+    let debates = StoredValue::new(debates);
+    view! {
+        <Show when=move || !debates.get_value().is_empty() fallback=|| view! { <></> }>
+            <div class="feed-rail-card">
+                <h2>{move || tr("feed.active_debates")}</h2>
+                <For each=move || debates.get_value() key=|debate| debate.id.clone() let:debate>
+                    {
+                        let participants = debate.participant_count.to_string();
+                        let arguments = debate.argument_count.to_string();
+                        view! {
+                            <div class="feed-rail-row">
+                                <span class="debate-chip">{move || tr("feed.debate_chip")}</span>
+                                <a href="/debates" dir="auto">
+                                    {debate.title.clone()}
+                                </a>
+                                <span class="feed-meta">
+                                    {move || {
+                                        tr_params(
+                                            "feed.debate_meta",
+                                            &[
+                                                ("participants", participants.as_str()),
+                                                ("arguments", arguments.as_str()),
+                                            ],
+                                        )
+                                    }}
+                                </span>
+                            </div>
+                        }
+                    }
+                </For>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn RailFiles(files: Vec<crate::api::NodeSummaryItem>) -> impl IntoView {
+    view! {
+        <div class="feed-rail-card">
+            <h2>{move || tr("feed.trending_files")}</h2>
+            <For each=move || files.clone() key=|file| file.id.clone() let:file>
+                <NodePreview node=file />
+            </For>
+        </div>
+    }
+}
+
+#[component]
+fn RailPeople(people: Vec<crate::api::SuggestedPersonItem>) -> impl IntoView {
+    view! {
+        <div class="feed-rail-card">
+            <h2>{move || tr("feed.suggested_people")}</h2>
+            <For each=move || people.clone() key=|person| person.id.clone() let:person>
+                {
+                    let href = format!("/users/{}", person.id);
+                    let followers = person.follower_count.to_string();
+                    view! {
+                        <div class="feed-rail-row">
+                            <ActorAvatar name=person.name.clone() />
+                            <span>
+                                <a href=href dir="auto">
+                                    {person.name.clone()}
+                                </a>
+                                <span class="feed-meta">
+                                    {move || {
+                                        tr_params(
+                                            "social.followers_count",
+                                            &[("count", followers.as_str())],
+                                        )
+                                    }}
+                                </span>
+                            </span>
+                            <FollowButton
+                                target_kind="user"
+                                target_id=person.id.clone()
+                                initial_following=person.is_following
+                            />
+                        </div>
+                    }
+                }
+            </For>
+        </div>
     }
 }
 
@@ -1428,149 +1395,18 @@ pub fn PostComposer(
                 }
             ></textarea>
 
-            <Show when=move || !selected.get().is_empty() fallback=|| view! { <></> }>
-                <div class="composer-attachments" data-testid="composer-attachments">
-                    <p class="feed-meta">{move || tr("post.attach_selected")}</p>
-                    <For
-                        each=move || selected.get()
-                        key=|file| file.id.clone()
-                        let:file
-                    >
-                        {
-                            let remove_id = StoredValue::new(file.id.clone());
-                            view! {
-                                <div class="feed-attachment">
-                                    <span class="attachment-badge" aria-hidden="true">
-                                        <Icon kind=file_icon_kind(&file.name) />
-                                        <span>{file_type_badge(&file.name)}</span>
-                                    </span>
-                                    <span class="attachment-main">
-                                        <span class="attachment-name" dir="auto">
-                                            {file.name.clone()}
-                                        </span>
-                                        <span class="feed-meta">
-                                            {format_size(file.size_bytes)}
-                                        </span>
-                                    </span>
-                                    <button
-                                        type="button"
-                                        class="btn btn-small"
-                                        data-testid="composer-attachment-remove"
-                                        aria-label=move || tr("post.attach_remove")
-                                        disabled=move || publishing.get()
-                                        on:click=move |_| {
-                                            selected.update(|files| {
-                                                files.retain(|candidate| {
-                                                    candidate.id != remove_id.get_value()
-                                                })
-                                            })
-                                        }
-                                    >
-                                        {move || tr("post.attach_remove")}
-                                    </button>
-                                </div>
-                            }
-                        }
-                    </For>
-                </div>
-            </Show>
+            <SelectedAttachments selected=selected publishing=publishing />
 
-            <div class="composer-picker">
-                <label>
-                    {move || tr("post.attach_file")}
-                    <input
-                        type="search"
-                        data-testid="post-composer-attachment-search"
-                        placeholder=move || tr("post.attach_search_placeholder")
-                        prop:value=move || query.get()
-                        on:input=move |ev| {
-                            let value = event_target_value(&ev);
-                            query.set(value.clone());
-                            search_files.run(value);
-                        }
-                    />
-                </label>
-                <p class="feed-meta">{move || tr("post.attach_hint")}</p>
-                <Show when=move || picker_loading.get() fallback=|| view! { <></> }>
-                    <p class="hint" role="status">
-                        {move || tr("common.loading")}
-                    </p>
-                </Show>
-                <Show when=move || picker_error.get().is_some() fallback=|| view! { <></> }>
-                    <div class="list-error">
-                        <p class="error" role="alert">
-                            {move || {
-                                picker_error
-                                    .get()
-                                    .map(|err| err.message())
-                                    .unwrap_or_default()
-                            }}
-                        </p>
-                        <button
-                            type="button"
-                            class="btn btn-small"
-                            on:click=move |_| search_files.run(query.get())
-                        >
-                            {move || tr("common.retry")}
-                        </button>
-                    </div>
-                </Show>
-                <Show
-                    when=move || {
-                        !picker_loading.get()
-                            && picker_error.get().is_none()
-                            && results.get().is_empty()
-                    }
-                    fallback=|| view! { <></> }
-                >
-                    <p class="hint">{move || tr("post.attach_no_results")}</p>
-                </Show>
-                <ul class="composer-picker-results">
-                    <For each=move || results.get() key=|file| file.id.clone() let:file>
-                        {
-                            let candidate = StoredValue::new(file.clone());
-                            let candidate_id = file.id.clone();
-                            view! {
-                                <li>
-                                    <button
-                                        type="button"
-                                        class="composer-picker-item"
-                                        data-testid="composer-attachment-option"
-                                        disabled=move || {
-                                            publishing.get()
-                                                || selected.get().len() >= POST_ATTACHMENTS_MAX
-                                                || selected
-                                                    .get()
-                                                    .iter()
-                                                    .any(|chosen| chosen.id == candidate_id)
-                                        }
-                                        on:click=move |_| {
-                                            selected.update(|files| {
-                                                if files.len() < POST_ATTACHMENTS_MAX
-                                                    && !files.iter().any(|chosen| {
-                                                        chosen.id == candidate.get_value().id
-                                                    })
-                                                {
-                                                    files.push(candidate.get_value());
-                                                }
-                                            })
-                                        }
-                                    >
-                                        <Icon kind=file_icon_kind(&file.name) />
-                                        <span dir="auto">{file.name.clone()}</span>
-                                        <span class="feed-meta">
-                                            {format_size(file.size_bytes)}
-                                        </span>
-                                    </button>
-                                </li>
-                            }
-                        }
-                    </For>
-                </ul>
-                <Show when=move || picker_truncated.get() fallback=|| view! { <></> }>
-                    <p class="feed-meta">{move || tr("post.attach_truncated")}</p>
-                </Show>
-            </div>
+            <AttachmentPicker
+                selected=selected
+                query=query
+                results=results
+                picker_loading=picker_loading
+                picker_error=picker_error
+                picker_truncated=picker_truncated
+                publishing=publishing
+                search_files=search_files
+            />
 
             <div class="row-actions">
                 <button
@@ -1600,6 +1436,174 @@ pub fn PostComposer(
                 </p>
             </Show>
         </div>
+    }
+}
+
+/// Selected-attachment preview (own component: view-type depth).
+#[component]
+fn SelectedAttachments(
+    selected: RwSignal<Vec<FileItem>>,
+    publishing: RwSignal<bool>,
+) -> impl IntoView {
+    view! {
+    <Show when=move || !selected.get().is_empty() fallback=|| view! { <></> }>
+        <div class="composer-attachments" data-testid="composer-attachments">
+            <p class="feed-meta">{move || tr("post.attach_selected")}</p>
+            <For
+                each=move || selected.get()
+                key=|file| file.id.clone()
+                let:file
+            >
+                {
+                    let remove_id = StoredValue::new(file.id.clone());
+                    view! {
+                        <div class="feed-attachment">
+                            <span class="attachment-badge" aria-hidden="true">
+                                <Icon kind=file_icon_kind(&file.name) />
+                                <span>{file_type_badge(&file.name)}</span>
+                            </span>
+                            <span class="attachment-main">
+                                <span class="attachment-name" dir="auto">
+                                    {file.name.clone()}
+                                </span>
+                                <span class="feed-meta">
+                                    {format_size(file.size_bytes)}
+                                </span>
+                            </span>
+                            <button
+                                type="button"
+                                class="btn btn-small"
+                                data-testid="composer-attachment-remove"
+                                aria-label=move || tr("post.attach_remove")
+                                disabled=move || publishing.get()
+                                on:click=move |_| {
+                                    selected.update(|files| {
+                                        files.retain(|candidate| {
+                                            candidate.id != remove_id.get_value()
+                                        })
+                                    })
+                                }
+                            >
+                                {move || tr("post.attach_remove")}
+                            </button>
+                        </div>
+                    }
+                }
+            </For>
+        </div>
+    </Show>
+    }
+}
+
+/// Searchable attachment picker (own component: view-type depth).
+#[component]
+fn AttachmentPicker(
+    selected: RwSignal<Vec<FileItem>>,
+    query: RwSignal<String>,
+    results: RwSignal<Vec<FileItem>>,
+    picker_loading: RwSignal<bool>,
+    picker_error: RwSignal<Option<ApiError>>,
+    picker_truncated: RwSignal<bool>,
+    publishing: RwSignal<bool>,
+    #[prop(into)] search_files: Callback<String>,
+) -> impl IntoView {
+    view! {
+    <div class="composer-picker">
+        <label>
+            {move || tr("post.attach_file")}
+            <input
+                type="search"
+                data-testid="post-composer-attachment-search"
+                placeholder=move || tr("post.attach_search_placeholder")
+                prop:value=move || query.get()
+                on:input=move |ev| {
+                    let value = event_target_value(&ev);
+                    query.set(value.clone());
+                    search_files.run(value);
+                }
+            />
+        </label>
+        <p class="feed-meta">{move || tr("post.attach_hint")}</p>
+        <Show when=move || picker_loading.get() fallback=|| view! { <></> }>
+            <p class="hint" role="status">
+                {move || tr("common.loading")}
+            </p>
+        </Show>
+        <Show when=move || picker_error.get().is_some() fallback=|| view! { <></> }>
+            <div class="list-error">
+                <p class="error" role="alert">
+                    {move || {
+                        picker_error
+                            .get()
+                            .map(|err| err.message())
+                            .unwrap_or_default()
+                    }}
+                </p>
+                <button
+                    type="button"
+                    class="btn btn-small"
+                    on:click=move |_| search_files.run(query.get())
+                >
+                    {move || tr("common.retry")}
+                </button>
+            </div>
+        </Show>
+        <Show
+            when=move || {
+                !picker_loading.get()
+                    && picker_error.get().is_none()
+                    && results.get().is_empty()
+            }
+            fallback=|| view! { <></> }
+        >
+            <p class="hint">{move || tr("post.attach_no_results")}</p>
+        </Show>
+        <ul class="composer-picker-results">
+            <For each=move || results.get() key=|file| file.id.clone() let:file>
+                {
+                    let candidate = StoredValue::new(file.clone());
+                    let candidate_id = file.id.clone();
+                    view! {
+                        <li>
+                            <button
+                                type="button"
+                                class="composer-picker-item"
+                                data-testid="composer-attachment-option"
+                                disabled=move || {
+                                    publishing.get()
+                                        || selected.get().len() >= POST_ATTACHMENTS_MAX
+                                        || selected
+                                            .get()
+                                            .iter()
+                                            .any(|chosen| chosen.id == candidate_id)
+                                }
+                                on:click=move |_| {
+                                    selected.update(|files| {
+                                        if files.len() < POST_ATTACHMENTS_MAX
+                                            && !files.iter().any(|chosen| {
+                                                chosen.id == candidate.get_value().id
+                                            })
+                                        {
+                                            files.push(candidate.get_value());
+                                        }
+                                    })
+                                }
+                            >
+                                <Icon kind=file_icon_kind(&file.name) />
+                                <span dir="auto">{file.name.clone()}</span>
+                                <span class="feed-meta">
+                                    {format_size(file.size_bytes)}
+                                </span>
+                            </button>
+                        </li>
+                    }
+                }
+            </For>
+        </ul>
+        <Show when=move || picker_truncated.get() fallback=|| view! { <></> }>
+            <p class="feed-meta">{move || tr("post.attach_truncated")}</p>
+        </Show>
+    </div>
     }
 }
 
