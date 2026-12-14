@@ -581,15 +581,15 @@ async fn filter_visible(
         if let Some(library_id) = &row.library_id {
             library_ids.push(library_id.clone());
         }
-        if row.target_kind.as_deref() == Some("post") {
-            if let Some(post_id) = &row.target_id {
-                post_ids.push(post_id.clone());
-            }
+        if row.target_kind.as_deref() == Some("post")
+            && let Some(post_id) = &row.target_id
+        {
+            post_ids.push(post_id.clone());
         }
-        if row.target_kind.as_deref() == Some("library") {
-            if let Some(library_id) = &row.target_id {
-                library_ids.push(library_id.clone());
-            }
+        if row.target_kind.as_deref() == Some("library")
+            && let Some(library_id) = &row.target_id
+        {
+            library_ids.push(library_id.clone());
         }
     }
 
@@ -688,10 +688,10 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
     // Users: actors + follow targets.
     let mut user_ids: Vec<String> = rows.iter().map(|row| row.actor_id.clone()).collect();
     for row in &rows {
-        if row.target_kind.as_deref() == Some("user") {
-            if let Some(id) = &row.target_id {
-                user_ids.push(id.clone());
-            }
+        if row.target_kind.as_deref() == Some("user")
+            && let Some(id) = &row.target_id
+        {
+            user_ids.push(id.clone());
         }
     }
     let user_names = load_user_names(db, &user_ids).await?;
