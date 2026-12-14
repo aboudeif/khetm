@@ -34,3 +34,12 @@ oracle for restricted content.
   every endpoint, and attachments the caller cannot read are
   omitted from views.
 - Edit/delete: author or admin; deletes are soft.
+- UI (gap closure): post composer on Home (standalone, optional
+  attachment from recent files) and on library walls (associated
+  posts); personal wall on profiles, library wall on library
+  pages; followers (`/users/:id/followers`) and following
+  (`/me/following`) pages. `/` lands on the Home feed for
+  authenticated users; the file browser stays at `/files`
+  ("My Files" nav) — one route line to revert.
+- A block in either direction hides the profile (404), like
+  suspension; admins and the user themself are excepted.
