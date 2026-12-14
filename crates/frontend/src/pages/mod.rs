@@ -11,4 +11,5 @@ pub mod music;
 pub mod settings;
 pub mod share_preview;
 pub mod shares_page;
+pub mod social_lists;
 pub mod videos;

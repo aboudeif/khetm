@@ -3564,7 +3564,21 @@ pub struct ContributionItem {
     #[serde(default)]
     pub source_note: String,
     #[serde(default)]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub attachment: Option<AttachmentItem>,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub is_author: bool,
+    #[serde(default)]
     pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -3899,4 +3913,109 @@ pub async fn set_rights(
         Some(&body.to_string()),
     )
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Live / debate / contribution listings (Phase UI-1)
+//
+// Minimal typed list wrappers so the primary navigation destinations
+// (`/live`, `/debates`, `/contributions`) are real pages backed by the
+// existing list endpoints, not placeholders. Detail and mutation
+// wrappers belong to Phase UI-5 (see docs/implementation/ui-audit.md).
+// The list endpoints accept `limit` only (no cursor), so these return
+// the first page exactly as the server orders it; visibility is
+// re-evaluated server-side on every read.
+// ---------------------------------------------------------------------------
+
+/// One live session (`GET /api/v1/live-sessions`). Transport is the
+/// external-join-URL seam only: `transport_kind` is `none` or
+/// `external`, and `join_url` is present only for viewers who may see
+/// the session. Nothing here implies in-platform streaming.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LiveSessionItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_id: String,
+    /// `scheduled` | `live` | `ended` | `cancelled`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub scheduled_at: Option<i64>,
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    #[serde(default)]
+    pub transport_kind: String,
+    #[serde(default)]
+    pub join_url: Option<String>,
+    #[serde(default)]
+    pub viewer_count: i64,
+    #[serde(default)]
+    pub is_host: bool,
+    #[serde(default)]
+    pub is_participant: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+pub async fn list_live_sessions() -> Result<Vec<LiveSessionItem>, ApiError> {
+    let response: ItemsResponse<LiveSessionItem> =
+        fetch_json("GET", &format!("{API_BASE}/live-sessions?limit=50"), None).await?;
+    Ok(response.items)
+}
+
+/// One debate (`GET /api/v1/debates`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct DebateItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub creator_id: String,
+    #[serde(default)]
+    pub creator_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_id: String,
+    /// `open` | `closed`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub participant_count: i64,
+    #[serde(default)]
+    pub argument_count: i64,
+    #[serde(default)]
+    pub is_creator: bool,
+    #[serde(default)]
+    pub is_participant: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+pub async fn list_debates() -> Result<Vec<DebateItem>, ApiError> {
+    let response: ItemsResponse<DebateItem> =
+        fetch_json("GET", &format!("{API_BASE}/debates?limit=50"), None).await?;
+    Ok(response.items)
+}
+
+/// Contributions visible to the caller, newest first
+/// (`GET /api/v1/contributions` without a node filter).
+pub async fn list_contributions() -> Result<Vec<ContributionItem>, ApiError> {
+    let response: ContributionListResponse =
+        fetch_json("GET", &format!("{API_BASE}/contributions?limit=50"), None).await?;
+    Ok(response.items)
 }
