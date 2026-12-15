@@ -23,7 +23,6 @@ use crate::api::{
     set_reaction, unfollow_target, update_post_comment, use_session,
 };
 use crate::components::icons::Icon;
-use crate::components::search::item_destination;
 use crate::format::{format_datetime_ms, format_relative_now_ms, format_size, split_file_name};
 use crate::i18n::{tr, tr_params};
 
@@ -237,28 +236,14 @@ pub fn file_type_badge(name: &str) -> String {
     }
 }
 
-/// Category guess for safe navigation only (which existing file
-/// view opens the attachment); never rendered as metadata.
-fn navigation_category(name: &str) -> Option<&'static str> {
-    match file_icon_kind(name) {
-        "image" => Some("image"),
-        "audio" => Some("audio"),
-        "video" => Some("video"),
-        _ => None,
-    }
-}
-
 /// One post attachment as a content preview card: type badge,
 /// name, localized sharing mode, safe navigation to the file's
-/// existing view. Only DTO fields are shown.
+/// content page (Phase UI-4; the page itself answers not-found
+/// for content the caller may not read, so no metadata leaks
+/// through the link). Only DTO fields are shown.
 #[component]
 pub fn AttachmentPreview(attachment: AttachmentItem) -> impl IntoView {
-    let href = item_destination(
-        "file",
-        navigation_category(&attachment.name),
-        &attachment.file_id,
-        "",
-    );
+    let href = format!("/content/{}", crate::api::url_encode(&attachment.file_id));
     let badge = file_type_badge(&attachment.name);
     let icon = file_icon_kind(&attachment.name);
     let sharing = sharing_mode_label(&attachment.sharing_mode);
@@ -280,10 +265,11 @@ pub fn AttachmentPreview(attachment: AttachmentItem) -> impl IntoView {
 
 /// One file/folder activity target as a preview card: icon, name,
 /// localized sharing mode and (for files, when returned) the
-/// formatted size. Navigation uses the existing file views.
+/// formatted size. Navigation goes to the node's content page
+/// (Phase UI-4), which re-checks read access server-side.
 #[component]
 pub fn NodePreview(node: NodeSummaryItem) -> impl IntoView {
-    let href = item_destination(&node.kind, node.category.as_deref(), &node.id, "");
+    let href = format!("/content/{}", crate::api::url_encode(&node.id));
     let icon = if node.kind == "folder" {
         "folder"
     } else {

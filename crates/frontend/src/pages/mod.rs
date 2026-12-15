@@ -2,6 +2,7 @@
 
 pub mod activity_page;
 pub mod auth;
+pub mod content;
 pub mod dashboard;
 pub mod feed;
 pub mod files;

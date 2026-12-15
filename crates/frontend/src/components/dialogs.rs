@@ -765,8 +765,8 @@ pub fn DocumentPreview(file: FileItem) -> impl IntoView {
     let kind = preview_kind(&file);
     let url = file.content_url("original");
     let download_href = file.download_url("original");
-    let download_href_failed = download_href.clone();
-    let download_href_unavailable = download_href.clone();
+    let download_href_failed = StoredValue::new(download_href.clone());
+    let download_href_unavailable = StoredValue::new(download_href);
     let text: RwSignal<Option<String>> = RwSignal::new(None);
     let truncated: RwSignal<bool> = RwSignal::new(false);
     let failed: RwSignal<Option<ApiError>> = RwSignal::new(None);
@@ -794,6 +794,11 @@ pub fn DocumentPreview(file: FileItem) -> impl IntoView {
     }
 
     let name = file.name.clone();
+    // Phase UI-4: the download fallback is offered only when the
+    // server-reported capabilities allow it — a Public/library
+    // reader without the Download capability must not be sent to
+    // a 403.
+    let can_download = file.capabilities.can_download;
     view! {
         <div class="doc-preview" data-testid="document-preview">
             <Show when=move || loading.get() fallback=|| view! { <></> }>
@@ -803,7 +808,9 @@ pub fn DocumentPreview(file: FileItem) -> impl IntoView {
                 <p class="error" role="alert">
                     {move || failed.get().map(|err| err.message()).unwrap_or_default()}
                 </p>
-                <a class="btn" href=download_href_failed.clone() download>{move || tr("files.download")}</a>
+                <Show when=move || can_download fallback=|| view! { <></> }>
+                    <a class="btn" href=move || download_href_failed.get_value() download>{move || tr("files.download")}</a>
+                </Show>
             </Show>
             <Show when=move || kind == PreviewKind::Pdf && failed.get().is_none() fallback=|| view! { <></> }>
                 <iframe
@@ -821,22 +828,23 @@ pub fn DocumentPreview(file: FileItem) -> impl IntoView {
             </Show>
             <Show when=move || kind == PreviewKind::Unavailable fallback=|| view! { <></> }>
                 <p class="hint">{move || tr("preview.unavailable")}</p>
-                <a class="btn" href=download_href_unavailable.clone() download>{move || tr("files.download")}</a>
+                <Show when=move || can_download fallback=|| view! { <></> }>
+                    <a class="btn" href=move || download_href_unavailable.get_value() download>{move || tr("files.download")}</a>
+                </Show>
             </Show>
         </div>
     }
 }
 
-/// Reusable Details + Activity + Comments inspector for any node (used
-/// by the Details modal and the right-hand preview panels).
+/// Metadata grid for one node (type, dates, size, dimensions,
+/// duration, codec, camera, location, checksum). Extracted in
+/// Phase UI-4 so the content page and the inspector tabs render
+/// the exact same details from the same DTO fields.
 #[component]
-pub fn NodeInspectorTabs(file: FileItem) -> impl IntoView {
-    let tab: RwSignal<&'static str> = RwSignal::new("details");
+pub fn NodeDetailsGrid(file: FileItem) -> impl IntoView {
     let location_path: RwSignal<Option<String>> = RwSignal::new(None);
-    let file_id = file.id.clone();
-
     {
-        let file_id = file_id.clone();
+        let file_id = file.id.clone();
         spawn_local(async move {
             if let Ok(segments) = get_node_path(&file_id).await {
                 let mut names: Vec<String> = segments.into_iter().map(|seg| seg.name).collect();
@@ -849,7 +857,6 @@ pub fn NodeInspectorTabs(file: FileItem) -> impl IntoView {
             }
         });
     }
-
     let type_label = friendly_type_label(&file);
     let size_label = format_size(file.size_bytes);
     let modified_label = format_datetime_ms(file.updated_at);
@@ -870,11 +877,104 @@ pub fn NodeInspectorTabs(file: FileItem) -> impl IntoView {
     // Review-fix round item 4b: the checksum is hidden by default
     // and revealed only on click.
     let checksum_shown: RwSignal<bool> = RwSignal::new(false);
+    view! {
+        <dl class="inspector-grid">
+            <div>
+                <dt>{move || tr("inspector.type")}</dt>
+                <dd>{type_label.clone()}</dd>
+            </div>
+            <div>
+                <dt>{move || tr("files.modified")}</dt>
+                <dd>{modified_label.clone()}</dd>
+            </div>
+            {dimensions.clone().map(|dim| view! {
+                <div>
+                    <dt>{move || tr("inspector.dimensions")}</dt>
+                    <dd>{dim}</dd>
+                </div>
+            })}
+            <div>
+                <dt>{move || tr("inspector.created")}</dt>
+                <dd>{created_label.clone()}</dd>
+            </div>
+            <div>
+                <dt>{move || tr("files.size")}</dt>
+                <dd>{size_label.clone()}</dd>
+            </div>
+            {duration.clone().map(|dur| view! {
+                <div>
+                    <dt>{move || tr("video.duration")}</dt>
+                    <dd>{dur}</dd>
+                </div>
+            })}
+            {codec.clone().map(|c| view! {
+                <div>
+                    <dt>{move || tr("inspector.codec")}</dt>
+                    <dd>{c}</dd>
+                </div>
+            })}
+            {camera.clone().map(|cam| view! {
+                <div>
+                    <dt>{move || tr("inspector.camera")}</dt>
+                    <dd>{cam}</dd>
+                </div>
+            })}
+            <Show when=move || location_path.get().is_some() fallback=|| view! { <></> }>
+                <div>
+                    <dt>{move || tr("inspector.location")}</dt>
+                    <dd dir="auto">{move || location_path.get().unwrap_or_default()}</dd>
+                </div>
+            </Show>
+            {checksum.clone().map(|sum| view! {
+                <div class="inspector-wide">
+                    <dt>{move || tr("inspector.checksum")}</dt>
+                    // Review-fix round item 4b: the checksum is
+                    // hidden by default and revealed only when
+                    // the user clicks to show it.
+                    <dd>
+                        <Show when=move || checksum_shown.get() fallback=move || view! {
+                            <button
+                                type="button"
+                                class="btn btn-link"
+                                data-testid="inspector-show-checksum"
+                                on:click=move |_| checksum_shown.set(true)
+                            >
+                                {move || tr("inspector.show_checksum")}
+                            </button>
+                        }>
+                            <span class="mono-text">{sum.clone()}</span>
+                            <button
+                                type="button"
+                                class="btn btn-link"
+                                data-testid="inspector-hide-checksum"
+                                on:click=move |_| checksum_shown.set(false)
+                            >
+                                {move || tr("inspector.hide_checksum")}
+                            </button>
+                        </Show>
+                    </dd>
+                </div>
+            })}
+        </dl>
+    }
+}
+
+/// Reusable Details + Activity + Comments inspector for any node (used
+/// by the Details modal and the right-hand preview panels). The
+/// details tab links to the Phase UI-4 content page, where the
+/// node's social context (related posts, contributions, live
+/// sessions, debates) lives; the file-management surfaces stay
+/// exactly as they were.
+#[component]
+pub fn NodeInspectorTabs(file: FileItem) -> impl IntoView {
+    let tab: RwSignal<&'static str> = RwSignal::new("details");
     let is_folder = file.is_folder();
     // FL-04: documents get an inline preview above the details
     // grid; media has its own viewers, folders have no content.
     let is_document = !is_folder && !file.is_image() && !file.is_video() && !file.is_audio();
     let preview_file = StoredValue::new(file.clone());
+    let details_file = StoredValue::new(file.clone());
+    let content_href = format!("/content/{}", crate::api::url_encode(&file.id));
     let file_id_for_activity = file.id.clone();
     let file_id_for_comments = file.id.clone();
 
@@ -921,84 +1021,12 @@ pub fn NodeInspectorTabs(file: FileItem) -> impl IntoView {
             <Show when=move || is_document fallback=|| view! { <></> }>
                 <DocumentPreview file=preview_file.get_value() />
             </Show>
-            <dl class="inspector-grid">
-                <div>
-                    <dt>{move || tr("inspector.type")}</dt>
-                    <dd>{type_label.clone()}</dd>
-                </div>
-                <div>
-                    <dt>{move || tr("files.modified")}</dt>
-                    <dd>{modified_label.clone()}</dd>
-                </div>
-                {dimensions.clone().map(|dim| view! {
-                    <div>
-                        <dt>{move || tr("inspector.dimensions")}</dt>
-                        <dd>{dim}</dd>
-                    </div>
-                })}
-                <div>
-                    <dt>{move || tr("inspector.created")}</dt>
-                    <dd>{created_label.clone()}</dd>
-                </div>
-                <div>
-                    <dt>{move || tr("files.size")}</dt>
-                    <dd>{size_label.clone()}</dd>
-                </div>
-                {duration.clone().map(|dur| view! {
-                    <div>
-                        <dt>{move || tr("video.duration")}</dt>
-                        <dd>{dur}</dd>
-                    </div>
-                })}
-                {codec.clone().map(|c| view! {
-                    <div>
-                        <dt>{move || tr("inspector.codec")}</dt>
-                        <dd>{c}</dd>
-                    </div>
-                })}
-                {camera.clone().map(|cam| view! {
-                    <div>
-                        <dt>{move || tr("inspector.camera")}</dt>
-                        <dd>{cam}</dd>
-                    </div>
-                })}
-                <Show when=move || location_path.get().is_some() fallback=|| view! { <></> }>
-                    <div>
-                        <dt>{move || tr("inspector.location")}</dt>
-                        <dd dir="auto">{move || location_path.get().unwrap_or_default()}</dd>
-                    </div>
-                </Show>
-                {checksum.clone().map(|sum| view! {
-                    <div class="inspector-wide">
-                        <dt>{move || tr("inspector.checksum")}</dt>
-                        // Review-fix round item 4b: the checksum is
-                        // hidden by default and revealed only when
-                        // the user clicks to show it.
-                        <dd>
-                            <Show when=move || checksum_shown.get() fallback=move || view! {
-                                <button
-                                    type="button"
-                                    class="btn btn-link"
-                                    data-testid="inspector-show-checksum"
-                                    on:click=move |_| checksum_shown.set(true)
-                                >
-                                    {move || tr("inspector.show_checksum")}
-                                </button>
-                            }>
-                                <span class="mono-text">{sum.clone()}</span>
-                                <button
-                                    type="button"
-                                    class="btn btn-link"
-                                    data-testid="inspector-hide-checksum"
-                                    on:click=move |_| checksum_shown.set(false)
-                                >
-                                    {move || tr("inspector.hide_checksum")}
-                                </button>
-                            </Show>
-                        </dd>
-                    </div>
-                })}
-            </dl>
+            <NodeDetailsGrid file=details_file.get_value() />
+            <p class="inspector-content-link">
+                <a class="btn btn-small" data-testid="inspector-open-content" href=content_href.clone()>
+                    {move || tr("content.open_page")}
+                </a>
+            </p>
         </Show>
 
         <Show when=move || tab.get() == "activity" fallback=|| view! { <></> }>
@@ -1341,6 +1369,7 @@ pub fn DetailsDialog(file: FileItem, #[prop(into)] on_close: Callback<()>) -> An
             <RightsSection
                 node_kind=if file.is_folder() { "folder" } else { "file" }.to_string()
                 node_id=file.id.clone()
+                editable=file.capabilities.can_share
             />
             <NodeInspectorTabs file=file />
         </Dialog>

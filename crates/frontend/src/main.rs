@@ -38,6 +38,7 @@ use crate::i18n::{provide_locale, tr, use_locale};
 use crate::theme::{provide_theme, use_theme};
 use pages::activity_page::ActivityPage;
 use pages::auth::{LoginPage, RegisterPage};
+use pages::content::ContentPage;
 use pages::dashboard::DashboardPage;
 use pages::feed::{HomePage, PostPage, SearchPage};
 use pages::files::{
@@ -131,6 +132,7 @@ fn App() -> impl IntoView {
                     <Route path=path!("home") view=HomePage />
                     <Route path=path!("search") view=SearchPage />
                     <Route path=path!("posts/:id") view=PostPage />
+                    <Route path=path!("content/:id") view=ContentPage />
                     <Route path=path!("libraries") view=LibrariesPage />
                     <Route path=path!("libraries/:id") view=LibraryPage />
                     <Route path=path!("users/:id") view=ProfilePage />

@@ -268,6 +268,19 @@ pub struct FileItem {
     pub is_favorite: bool,
     /// The actions the caller may take on this node.
     pub capabilities: Capabilities,
+    /// Owner's user id (Phase UI-4: the server DTO has always
+    /// returned it; the frontend dropped it). The owner's display
+    /// name is not on the node DTO — it comes from the public
+    /// profile endpoint, never guessed.
+    #[serde(default)]
+    pub owner_id: String,
+    /// Sharing mode (`private` | `selected` | `public`), as the
+    /// server reports it. A label only: read/download access is
+    /// never inferred from it — `capabilities` and the server's
+    /// permission engine decide. Empty on DTOs that predate the
+    /// field (rendered as unknown, never as private).
+    #[serde(default)]
+    pub sharing_mode: String,
     /// Number of live direct children (folders only; `0` for a
     /// single-row fetch, where the count is not computed).
     pub child_count: u64,
@@ -4578,6 +4591,51 @@ pub async fn list_live_sessions() -> Result<Vec<LiveSessionItem>, ApiError> {
     Ok(response.items)
 }
 
+/// Live sessions associated with one node (Phase UI-4): the list
+/// endpoint's `node_kind` + `node_id` filter. Visibility follows
+/// the associated content server-side; sessions the caller may
+/// not see are omitted, never hinted at.
+pub async fn list_node_live_sessions(
+    node_kind: &str,
+    node_id: &str,
+) -> Result<Vec<LiveSessionItem>, ApiError> {
+    let response: ItemsResponse<LiveSessionItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/live-sessions?node_kind={}&node_id={}&limit=50",
+            url_encode(node_kind),
+            url_encode(node_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+/// Create a live session around a node (Phase UI-4 entry point;
+/// detail/host controls are Phase UI-5). Transport stays `none`:
+/// no join URL is invented here, and nothing implies in-platform
+/// streaming. The server enforces who may host around the node.
+pub async fn create_live_session(
+    node_kind: &str,
+    node_id: &str,
+    title: &str,
+    description: &str,
+) -> Result<LiveSessionItem, ApiError> {
+    let payload = serde_json::json!({
+        "title": title,
+        "description": description,
+        "node_kind": node_kind,
+        "node_id": node_id,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/live-sessions"),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
 /// One debate (`GET /api/v1/debates`).
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct DebateItem {
@@ -4616,10 +4674,82 @@ pub async fn list_debates() -> Result<Vec<DebateItem>, ApiError> {
     Ok(response.items)
 }
 
+/// Debates associated with one node (Phase UI-4): the list
+/// endpoint's `node_kind` + `node_id` filter, visibility-filtered
+/// server-side exactly like [`list_node_live_sessions`].
+pub async fn list_node_debates(
+    node_kind: &str,
+    node_id: &str,
+) -> Result<Vec<DebateItem>, ApiError> {
+    let response: ItemsResponse<DebateItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/debates?node_kind={}&node_id={}&limit=50",
+            url_encode(node_kind),
+            url_encode(node_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+/// Create an open debate around a node (Phase UI-4 entry point;
+/// sides/arguments/detail are Phase UI-5). The server enforces
+/// who may start a debate around the node.
+pub async fn create_debate(
+    node_kind: &str,
+    node_id: &str,
+    title: &str,
+    description: &str,
+) -> Result<DebateItem, ApiError> {
+    let payload = serde_json::json!({
+        "title": title,
+        "description": description,
+        "node_kind": node_kind,
+        "node_id": node_id,
+        "sides": [],
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/debates"),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
 /// Contributions visible to the caller, newest first
 /// (`GET /api/v1/contributions` without a node filter).
 pub async fn list_contributions() -> Result<Vec<ContributionItem>, ApiError> {
     let response: ContributionListResponse =
         fetch_json("GET", &format!("{API_BASE}/contributions?limit=50"), None).await?;
+    Ok(response.items)
+}
+
+// ---------------------------------------------------------------------------
+// Content-centric experiences (Phase UI-4)
+// ---------------------------------------------------------------------------
+
+/// Posts associated with one node (`GET /posts?node_kind=&node_id=`).
+/// The backend filter matches the post's association only: a
+/// standalone post that merely attaches the file is not returned
+/// (documented contract gap in docs/implementation/ui-4-content.md).
+/// Visibility is re-evaluated server-side per post; the list
+/// endpoint takes `limit` only (no cursor), so this returns the
+/// newest 50 exactly as ordered.
+pub async fn list_node_posts(
+    node_kind: &str,
+    node_id: &str,
+) -> Result<Vec<PostDetailItem>, ApiError> {
+    let response: ItemsResponse<PostDetailItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/posts?node_kind={}&node_id={}&limit=50",
+            url_encode(node_kind),
+            url_encode(node_id)
+        ),
+        None,
+    )
+    .await?;
     Ok(response.items)
 }

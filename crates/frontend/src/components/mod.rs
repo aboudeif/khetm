@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod comments;
+pub mod content_social;
 pub mod date_picker;
 pub mod dialogs;
 pub mod file_browser;
