@@ -45,6 +45,7 @@ use crate::api::{
     respond_invitation, revoke_library_invitation, transfer_ownership, update_library,
     update_library_section, upload_library_cover, use_session,
 };
+use crate::components::contributions::{ContributionCard, ContributionForm, ContributionFormMode};
 use crate::components::icons::Icon;
 use crate::components::social::{
     FollowButton, NodePreview, PersonIdentity, ReportButton, file_icon_kind, file_type_badge,
@@ -1149,7 +1150,7 @@ fn LibraryHomeBody(
             <WallList path=wall_path reload_key=wall_reload />
         </section>
 
-        <ContributionsSection contributions=contributions />
+        <ContributionsSection contributions=contributions library_id=library.id.clone() />
 
         <MembersSection
             library=library.clone()
@@ -1920,12 +1921,56 @@ fn AddContentPicker(
     }
 }
 
-/// Contributions list (full workflows are Phase UI-5).
+/// Contributions associated with the library (Phase UI-5):
+/// shared cards linking to detail pages, plus the shared
+/// create form with this library preset as the association.
+/// Creating reloads the list from the server.
 #[component]
-fn ContributionsSection(contributions: RwSignal<Vec<ContributionItem>>) -> impl IntoView {
+fn ContributionsSection(
+    contributions: RwSignal<Vec<ContributionItem>>,
+    library_id: String,
+) -> impl IntoView {
+    let creating: RwSignal<bool> = RwSignal::new(false);
+    let reload_id = library_id.clone();
+    let reload: Callback<()> = Callback::new(move |()| {
+        let id = reload_id.clone();
+        spawn_local(async move {
+            if let Ok(items) = fetch_contributions("library", &id).await {
+                contributions.set(items);
+            }
+        });
+    });
     view! {
         <section class="library-home-section" data-testid="library-contributions">
-            <h2>{move || tr("libraries.contributions")}</h2>
+            <div class="content-section-header">
+                <h2>{move || tr("libraries.contributions")}</h2>
+                <button
+                    type="button"
+                    class="btn btn-small"
+                    data-testid="library-contribution-create-open"
+                    aria-expanded=move || creating.get().to_string()
+                    on:click=move |_| creating.update(|open| *open = !*open)
+                >
+                    {move || tr("contributions.create")}
+                </button>
+            </div>
+            <Show when=move || creating.get() fallback=|| view! { <></> }>
+                <ContributionForm
+                    mode=ContributionFormMode::Create {
+                        preset: Some((
+                            "library".to_string(),
+                            library_id.clone(),
+                            String::new(),
+                        )),
+                    }
+                    test_prefix="library-contribution-create"
+                    on_saved=Callback::new(move |_: ContributionItem| {
+                        creating.set(false);
+                        reload.run(());
+                    })
+                    on_cancel=Callback::new(move |()| creating.set(false))
+                />
+            </Show>
             <Show
                 when=move || contributions.get().is_empty()
                 fallback=|| view! { <></> }
@@ -1933,55 +1978,13 @@ fn ContributionsSection(contributions: RwSignal<Vec<ContributionItem>>) -> impl 
                 <p class="hint">{move || tr("libraries.contributions_empty")}</p>
             </Show>
             <div class="feed-list">
-                {move || {
-                    contributions
-                        .get()
-                        .into_iter()
-                        .map(|item| {
-                            let kind_key = format!("contributions.kind.{}", item.kind);
-                            let original_author = item.original_author.clone();
-                            view! {
-                                <article class="feed-card" data-testid="contribution-card">
-                                    <p class="feed-card-title">
-                                        <span class="contribution-chip">
-                                            {move || tr("feed.contribution_chip")}
-                                        </span>
-                                        <span class="feed-kind-chip">
-                                            {move || tr(&kind_key)}
-                                        </span>
-                                        <strong dir="auto">{item.title.clone()}</strong>
-                                    </p>
-                                    {(!item.body.is_empty()).then(|| {
-                                        view! {
-                                            <p class="feed-meta" dir="auto">
-                                                {item.body.clone()}
-                                            </p>
-                                        }
-                                    })}
-                                    <div class="library-content-meta">
-                                        <PersonIdentity
-                                            user_id=item.author_id.clone()
-                                            name=item.author_name.clone()
-                                        />
-                                        {(!original_author.is_empty()).then(|| {
-                                            view! {
-                                                <span class="feed-meta" dir="auto">
-                                                    {tr_params(
-                                                        "feed.original_author",
-                                                        &[(
-                                                            "name",
-                                                            original_author.as_str(),
-                                                        )],
-                                                    )}
-                                                </span>
-                                            }
-                                        })}
-                                    </div>
-                                </article>
-                            }
-                        })
-                        .collect_view()
-                }}
+                <For
+                    each=move || contributions.get()
+                    key=|item| item.id.clone()
+                    let:item
+                >
+                    <ContributionCard item=item />
+                </For>
             </div>
         </section>
     }

@@ -3,7 +3,8 @@
 //! Routes (doc 03 §5, D4 = Leptos):
 //! `/` and `/home` home feed (landing page for authenticated
 //! users; easily reversible), `/files` file browser (My Files), `/trash`, `/images`, `/music`,
-//! `/videos`, `/activity`, `/settings`, `/live`, `/debates`, `/contributions`,
+//! `/videos`, `/activity`, `/settings`, `/live` (+ `/:id`), `/debates` (+ `/:id`),
+//! `/contributions` (+ `/:id`),
 //! `/login`, `/register`,
 //! `/s/{token}` share preview. Search is a box embedded on every
 //! files page, not a route. The authenticated shell fetches the
@@ -39,19 +40,21 @@ use crate::theme::{provide_theme, use_theme};
 use pages::activity_page::ActivityPage;
 use pages::auth::{LoginPage, RegisterPage};
 use pages::content::ContentPage;
+use pages::contributions::{ContributionDetailPage, ContributionsPage};
 use pages::dashboard::DashboardPage;
+use pages::debates::{DebateDetailPage, DebatesPage};
 use pages::feed::{HomePage, PostPage, SearchPage};
 use pages::files::{
     DocumentsPage, FavoritesPage, FilesPage, FolderPage, RecentPage, SharedPage, TrashPage,
 };
 use pages::images::ImagesPage;
 use pages::libraries::{LibrariesPage, LibraryPage};
+use pages::live::{LiveDetailPage, LivePage};
 use pages::music::MusicPage;
 use pages::profile::{FollowersPage, FollowingPage, ProfilePage};
 use pages::settings::SettingsPage;
 use pages::share_preview::SharePreviewPage;
 use pages::shares_page::SharesPage;
-use pages::social_lists::{ContributionsPage, DebatesPage, LivePage};
 use pages::videos::VideosPage;
 
 /// Authenticated shell: nav + outlet. Anonymous users are sent to
@@ -139,8 +142,11 @@ fn App() -> impl IntoView {
                     <Route path=path!("users/:id/followers") view=FollowersPage />
                     <Route path=path!("me/following") view=FollowingPage />
                     <Route path=path!("live") view=LivePage />
+                    <Route path=path!("live/:id") view=LiveDetailPage />
                     <Route path=path!("debates") view=DebatesPage />
+                    <Route path=path!("debates/:id") view=DebateDetailPage />
                     <Route path=path!("contributions") view=ContributionsPage />
+                    <Route path=path!("contributions/:id") view=ContributionDetailPage />
                 </ParentRoute>
                 <Route path=path!("login") view=LoginPage />
                 <Route path=path!("register") view=RegisterPage />
