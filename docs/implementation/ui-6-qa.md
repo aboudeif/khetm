@@ -132,6 +132,14 @@ Static audit + runtime assertions:
    `Dialog` shell focuses its close button on mount (lightbox
    pattern). The file-comments and activity-history dialogs
    gained the `aria-label` they were missing.
+7. **Settings General tab content never mounted** (found by
+   the new settings regression test: neither the tab chip nor
+   the `?tab=general` deep link ever rendered the language/
+   theme cards). The `Show` children were eagerly evaluated
+   (`{general_cards()}`, same for the storage card) instead of
+   the closure form the Compression tab uses; both now use
+   `{move || …}`. Tab chips and the language select also
+   gained `data-testid`s.
 
 ## 4. Interaction / regression QA (plan §10)
 

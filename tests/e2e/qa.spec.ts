@@ -355,14 +355,17 @@ test('settings regression: language, theme, notifications and security tabs', as
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await loginAsNewUser(page);
-  await page.goto('/settings?tab=general');
+  await page.goto('/settings');
   await expect(page.getByTestId('settings-page')).toBeVisible();
   await expect(page.locator('main h1')).toHaveCount(1);
   await expectNoHorizontalOverflow(page);
 
-  // Language select switches direction and back (General tab
-  // via its ?tab= deep link; the default tab is Compression).
-  const languageSelect = page.locator('#general select');
+  // Language select switches direction and back. The default
+  // tab is Compression; the General tab chip must switch to it.
+  await page.getByTestId('settings-tab-general').click();
+  await expect(page.getByTestId('settings-tab-general')).toHaveClass(/chip-active/);
+  const languageSelect = page.getByTestId('settings-language-select');
+  await expect(languageSelect).toBeVisible();
   await languageSelect.selectOption('ar');
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
   await languageSelect.selectOption('en');
@@ -378,7 +381,7 @@ test('settings regression: language, theme, notifications and security tabs', as
 
   // Notifications tab renders server-driven toggles; flipping one
   // persists (checked state flips and stays).
-  await page.goto('/settings?tab=notifications');
+  await page.getByTestId('settings-tab-notifications').click();
   const notifications = page.locator('#notifications');
   await expect(notifications).toBeVisible();
   const toggle = notifications.locator('input[type="checkbox"]').first();
@@ -388,7 +391,7 @@ test('settings regression: language, theme, notifications and security tabs', as
   await expect(toggle).toBeChecked({ checked: !wasChecked });
 
   // Security tab: password fields are labelled, submit present.
-  await page.goto('/settings?tab=security');
+  await page.getByTestId('settings-tab-security').click();
   await expect(page.getByTestId('current-password')).toBeVisible();
   await expect(page.getByTestId('new-password')).toBeVisible();
   await expect(page.getByTestId('change-password-submit')).toBeVisible();
