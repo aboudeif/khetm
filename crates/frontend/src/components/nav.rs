@@ -964,7 +964,7 @@ pub fn Nav() -> AnyView {
                 >
                     <div class="dialog-header-row">
                         <h2>{move || tr("help.title")}</h2>
-                        <button type="button" class="btn btn-icon" aria-label=move || tr("common.close") on:click=move |_| help_open.set(false)>
+                        <button type="button" class="btn btn-icon" autofocus aria-label=move || tr("common.close") on:click=move |_| help_open.set(false)>
                             <Icon kind="close" />
                         </button>
                     </div>

@@ -66,7 +66,7 @@ pub fn Dialog(
             >
                 <div class="dialog-header-row">
                     <h2>{move || tr(title_key)}</h2>
-                    <button type="button" class="btn btn-icon" aria-label=move || tr("common.close") on:click=move |_| close.run(())>
+                    <button type="button" class="btn btn-icon" autofocus aria-label=move || tr("common.close") on:click=move |_| close.run(())>
                         <Icon kind="close" />
                     </button>
                 </div>
@@ -1334,10 +1334,10 @@ pub fn NodeDialogs(
             <Show when=move || modals.comments_target.get().is_some() fallback=|| view! { <></> }>
                 {move || modals.comments_target.get().map(|file| view! {
                     <div class="dialog-overlay" on:click=move |_| modals.comments_target.set(None)>
-                        <div class="dialog comments-dialog" role="dialog" aria-modal="true" on:click=move |ev| ev.stop_propagation()>
+                        <div class="dialog comments-dialog" role="dialog" aria-modal="true" aria-label=file.name.clone() on:click=move |ev| ev.stop_propagation()>
                             <div class="dialog-header-row">
                                 <h2 dir="auto">{file.name.clone()}</h2>
-                                <button type="button" class="btn btn-icon" aria-label=move || tr("common.close") on:click=move |_| modals.comments_target.set(None)>
+                                <button type="button" class="btn btn-icon" autofocus aria-label=move || tr("common.close") on:click=move |_| modals.comments_target.set(None)>
                                     <Icon kind="close" />
                                 </button>
                             </div>

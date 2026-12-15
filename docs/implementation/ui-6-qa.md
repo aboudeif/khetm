@@ -122,6 +122,13 @@ Static audit + runtime assertions:
    correct. (Real tablists in the inspector/share dialogs use
    `role="tab"` + `aria-selected` and were left alone.)
 5. **49 locale keys missing × 7 locales** — backfilled, see §2.
+6. **Dialogs never received focus, so Escape did not close
+   them** (found by the new e2e test: the keydown handler sits
+   on the dialog element, but focus stayed on the opener).
+   The help dialog, the generic `Dialog` shell, the file
+   comments dialog and the activity-history dialog now focus
+   their close button on open; the latter two also gained the
+   `aria-label` they were missing.
 
 ## 4. Interaction / regression QA (plan §10)
 

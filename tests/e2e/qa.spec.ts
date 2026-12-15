@@ -360,7 +360,9 @@ test('settings regression: language, theme, notifications and security tabs', as
   await expect(page.locator('main h1')).toHaveCount(1);
   await expectNoHorizontalOverflow(page);
 
-  // Language select switches direction and back.
+  // Language select switches direction and back. The default
+  // settings tab is Compression, so open General first.
+  await page.locator('.settings .chip').nth(0).click();
   const languageSelect = page.locator('#general select');
   await languageSelect.selectOption('ar');
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
