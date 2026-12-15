@@ -79,8 +79,9 @@ test('live session lifecycle, join, messages and external link', async ({ page }
   const detailUrl = page.url();
 
   // A reader can join but gets no host controls and cannot post
-  // before the session is live.
-  await loginAsNewUser(page);
+  // before the session is live. The same reader returns later,
+  // so keep their credentials.
+  const reader = await registerViaApi(page.request, 'live-reader');
   await page.goto(detailUrl);
   await expect(page.getByTestId('live-start')).toHaveCount(0);
   await expect(page.getByTestId('live-messages-readonly')).toBeVisible();
@@ -100,7 +101,7 @@ test('live session lifecycle, join, messages and external link', async ({ page }
     page.getByTestId('live-message').filter({ hasText: hostMessage }),
   ).toBeVisible();
 
-  await loginAsNewUser(page);
+  await loginViaApi(page.request, reader);
   await page.goto(detailUrl);
   await expect(
     page.getByTestId('live-message').filter({ hasText: hostMessage }),
@@ -264,17 +265,22 @@ test('debate creation with sides through the UI', async ({ page }) => {
   );
   await page.goto('/debates');
   await page.getByTestId('debate-create-open').click();
-  await page
+  const pickerOption = page
     .getByTestId('debate-create-picker-option')
-    .filter({ hasText: file.name })
-    .click();
+    .filter({ hasText: file.name });
+  await expect(pickerOption).toBeVisible();
+  await pickerOption.click();
   const title = marker('created-debate');
   await page.getByTestId('debate-create-title').fill(title);
   await page.getByTestId('debate-side-add').click();
   await page.getByTestId('debate-side-add').click();
   const sideInputs = page.getByTestId('debate-side-input');
+  await expect(sideInputs).toHaveCount(2);
   await sideInputs.nth(0).fill('Alpha');
   await sideInputs.nth(1).fill('Beta');
+  await expect(sideInputs.nth(0)).toHaveValue('Alpha');
+  await expect(sideInputs.nth(1)).toHaveValue('Beta');
+  await expect(page.getByTestId('debate-create-submit')).toBeEnabled();
   await page.getByTestId('debate-create-submit').click();
   const card = page.getByTestId('debate-card').filter({ hasText: title });
   await expect(card).toBeVisible();
@@ -426,7 +432,9 @@ test('unified search navigates every kind and filters by type', async ({ page })
 
   // Empty state for a query with no matches.
   await page.goto('/search');
-  await page.getByTestId('unified-search-input').fill(marker('no-match'));
+  await page
+    .getByTestId('unified-search-input')
+    .fill(`zqxnomatch${Date.now()}${Math.floor(Math.random() * 1_000_000)}`);
   await page.getByTestId('unified-search-submit').click();
   await expect(page.getByTestId('search-empty')).toBeVisible();
 });

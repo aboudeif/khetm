@@ -313,9 +313,6 @@ fn SideInputs(sides: RwSignal<Vec<String>>) -> impl IntoView {
                                     type="text"
                                     dir="auto"
                                     data-testid="debate-side-input"
-                                    prop:value=move || {
-                                        sides.get().get(index).cloned().unwrap_or_default()
-                                    }
                                     on:input=move |ev| {
                                         let value = event_target_value(&ev);
                                         sides.update(|labels| {
