@@ -365,7 +365,10 @@ test('settings regression: language, theme, notifications and security tabs', as
   await page.getByTestId('settings-tab-general').click();
   await expect(page.getByTestId('settings-tab-general')).toHaveClass(/chip-active/);
   const languageSelect = page.getByTestId('settings-language-select');
-  await expect(languageSelect).toBeVisible();
+  const domSnapshot = await page.evaluate(
+    () => document.querySelector('.settings-main-col')?.innerHTML.slice(0, 1500) ?? 'no main col',
+  );
+  await expect(languageSelect, `main column DOM: ${domSnapshot}`).toBeVisible();
   await languageSelect.selectOption('ar');
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
   await languageSelect.selectOption('en');

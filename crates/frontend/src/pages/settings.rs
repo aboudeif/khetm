@@ -633,99 +633,6 @@ pub fn SettingsPage() -> AnyView {
 
     // Language + Appearance cards (review-fix round item 11): the
     // General tab's main column.
-    let general_cards = move || {
-        view! {
-        <div class="settings-general-group">
-                        <article class="settings-card" id="general">
-                            <div class="settings-card-header">
-                                <span class="settings-card-icon"><Icon kind="language" /></span>
-                                <div>
-                                    <h2>{move || tr("settings.language")}</h2>
-                                    <p class="hint">{move || tr("settings.language_hint")}</p>
-                                </div>
-                            </div>
-                            <label class="form-field">
-                                <span class="visually-hidden">{move || tr("settings.language")}</span>
-                                <select
-                                    data-testid="settings-language-select"
-                                    prop:value=move || locale.get().code()
-                                    on:change=move |ev| {
-                                        let code = event_target_value(&ev);
-                                        let choice = Locale::from_code(&code);
-                                        set_locale(locale, choice);
-                                        persist_preferences(Some(choice), None);
-                                    }
-                                >
-                                    <For each=move || available_locales().to_vec() key=|item| item.code() let:choice>
-                                        <option value=choice.code()>{move || tr(&choice.label_key())}</option>
-                                    </For>
-                                </select>
-                            </label>
-                        </article>
-
-                        <article class="settings-card">
-                            <div class="settings-card-header">
-                                <span class="settings-card-icon"><Icon kind="sun" /></span>
-                                <div>
-                                    <h2>{move || tr("settings.theme")}</h2>
-                                    <p class="hint">{move || tr("settings.theme_hint")}</p>
-                                </div>
-                            </div>
-                            <div class="appearance-cards" role="group" aria-label=move || tr("settings.theme")>
-                                <button
-                                    type="button"
-                                    class="appearance-card"
-                                    class:active=move || theme.get() == Theme::Light
-                                    aria-pressed=move || (theme.get() == Theme::Light).to_string()
-                                    on:click=move |_| {
-                                        set_theme(theme, Theme::Light);
-                                        persist_preferences(None, Some(Theme::Light));
-                                    }
-                                >
-                                    <Show when=move || theme.get() == Theme::Light fallback=|| view! { <></> }>
-                                        <span class="appearance-check" aria-hidden="true"><Icon kind="check" /></span>
-                                    </Show>
-                                    <Icon kind="sun" />
-                                    <span>{move || tr("settings.theme_light")}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class="appearance-card"
-                                    class:active=move || theme.get() == Theme::Dark
-                                    aria-pressed=move || (theme.get() == Theme::Dark).to_string()
-                                    on:click=move |_| {
-                                        set_theme(theme, Theme::Dark);
-                                        persist_preferences(None, Some(Theme::Dark));
-                                    }
-                                >
-                                    <Show when=move || theme.get() == Theme::Dark fallback=|| view! { <></> }>
-                                        <span class="appearance-check" aria-hidden="true"><Icon kind="check" /></span>
-                                    </Show>
-                                    <Icon kind="moon" />
-                                    <span>{move || tr("settings.theme_dark")}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class="appearance-card"
-                                    class:active=move || theme.get() == Theme::System
-                                    aria-pressed=move || (theme.get() == Theme::System).to_string()
-                                    on:click=move |_| {
-                                        set_theme(theme, Theme::System);
-                                        persist_preferences(None, Some(Theme::System));
-                                    }
-                                >
-                                    <Show when=move || theme.get() == Theme::System fallback=|| view! { <></> }>
-                                        <span class="appearance-check" aria-hidden="true"><Icon kind="check" /></span>
-                                    </Show>
-                                    <Icon kind="monitor" />
-                                    <span>{move || tr("settings.theme_system")}</span>
-                                </button>
-                            </div>
-                        </article>
-                        </div>
-        }
-    };
-
     let storage_card = move |card_id: &'static str| {
         view! {
         <article class="settings-card" id=card_id>
@@ -1024,7 +931,96 @@ pub fn SettingsPage() -> AnyView {
                     // switches per tab; the side column (Storage
                     // card) stays always visible.
                     <Show when=show_general fallback=|| view! { <></> }>
-                        {move || general_cards()}
+                        {move || view! {
+        <div class="settings-general-group">
+                        <article class="settings-card" id="general">
+                            <div class="settings-card-header">
+                                <span class="settings-card-icon"><Icon kind="language" /></span>
+                                <div>
+                                    <h2>{move || tr("settings.language")}</h2>
+                                    <p class="hint">{move || tr("settings.language_hint")}</p>
+                                </div>
+                            </div>
+                            <label class="form-field">
+                                <span class="visually-hidden">{move || tr("settings.language")}</span>
+                                <select
+                                    data-testid="settings-language-select"
+                                    prop:value=move || locale.get().code()
+                                    on:change=move |ev| {
+                                        let code = event_target_value(&ev);
+                                        let choice = Locale::from_code(&code);
+                                        set_locale(locale, choice);
+                                        persist_preferences(Some(choice), None);
+                                    }
+                                >
+                                    <For each=move || available_locales().to_vec() key=|item| item.code() let:choice>
+                                        <option value=choice.code()>{move || tr(&choice.label_key())}</option>
+                                    </For>
+                                </select>
+                            </label>
+                        </article>
+
+                        <article class="settings-card">
+                            <div class="settings-card-header">
+                                <span class="settings-card-icon"><Icon kind="sun" /></span>
+                                <div>
+                                    <h2>{move || tr("settings.theme")}</h2>
+                                    <p class="hint">{move || tr("settings.theme_hint")}</p>
+                                </div>
+                            </div>
+                            <div class="appearance-cards" role="group" aria-label=move || tr("settings.theme")>
+                                <button
+                                    type="button"
+                                    class="appearance-card"
+                                    class:active=move || theme.get() == Theme::Light
+                                    aria-pressed=move || (theme.get() == Theme::Light).to_string()
+                                    on:click=move |_| {
+                                        set_theme(theme, Theme::Light);
+                                        persist_preferences(None, Some(Theme::Light));
+                                    }
+                                >
+                                    <Show when=move || theme.get() == Theme::Light fallback=|| view! { <></> }>
+                                        <span class="appearance-check" aria-hidden="true"><Icon kind="check" /></span>
+                                    </Show>
+                                    <Icon kind="sun" />
+                                    <span>{move || tr("settings.theme_light")}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="appearance-card"
+                                    class:active=move || theme.get() == Theme::Dark
+                                    aria-pressed=move || (theme.get() == Theme::Dark).to_string()
+                                    on:click=move |_| {
+                                        set_theme(theme, Theme::Dark);
+                                        persist_preferences(None, Some(Theme::Dark));
+                                    }
+                                >
+                                    <Show when=move || theme.get() == Theme::Dark fallback=|| view! { <></> }>
+                                        <span class="appearance-check" aria-hidden="true"><Icon kind="check" /></span>
+                                    </Show>
+                                    <Icon kind="moon" />
+                                    <span>{move || tr("settings.theme_dark")}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="appearance-card"
+                                    class:active=move || theme.get() == Theme::System
+                                    aria-pressed=move || (theme.get() == Theme::System).to_string()
+                                    on:click=move |_| {
+                                        set_theme(theme, Theme::System);
+                                        persist_preferences(None, Some(Theme::System));
+                                    }
+                                >
+                                    <Show when=move || theme.get() == Theme::System fallback=|| view! { <></> }>
+                                        <span class="appearance-check" aria-hidden="true"><Icon kind="check" /></span>
+                                    </Show>
+                                    <Icon kind="monitor" />
+                                    <span>{move || tr("settings.theme_system")}</span>
+                                </button>
+                            </div>
+                        </article>
+                        </div>
+        }}
                     </Show>
 
                     <Show when=show_storage fallback=|| view! { <></> }>
