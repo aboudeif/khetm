@@ -3769,6 +3769,8 @@ pub struct UnifiedHitItem {
     #[serde(default)]
     pub subtitle: String,
     #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
     pub library: Option<LibrarySummaryItem>,
     #[serde(default)]
     pub node: Option<NodeSummaryItem>,
@@ -4533,7 +4535,7 @@ pub async fn set_rights(
 }
 
 // ---------------------------------------------------------------------------
-// Live / debate / contribution listings (Phase UI-1)
+// Live / debate / contribution listings (Phase UI-1, completed UI-5)
 //
 // Minimal typed list wrappers so the primary navigation destinations
 // (`/live`, `/debates`, `/contributions`) are real pages backed by the
@@ -4572,9 +4574,17 @@ pub struct LiveSessionItem {
     #[serde(default)]
     pub started_at: Option<i64>,
     #[serde(default)]
+    pub ended_at: Option<i64>,
+    #[serde(default)]
     pub transport_kind: String,
     #[serde(default)]
     pub join_url: Option<String>,
+    /// Presented page/portion range (presentation metadata only;
+    /// never an access grant).
+    #[serde(default)]
+    pub presented_from: Option<i64>,
+    #[serde(default)]
+    pub presented_to: Option<i64>,
     #[serde(default)]
     pub viewer_count: i64,
     #[serde(default)]
@@ -4583,12 +4593,8 @@ pub struct LiveSessionItem {
     pub is_participant: bool,
     #[serde(default)]
     pub created_at: i64,
-}
-
-pub async fn list_live_sessions() -> Result<Vec<LiveSessionItem>, ApiError> {
-    let response: ItemsResponse<LiveSessionItem> =
-        fetch_json("GET", &format!("{API_BASE}/live-sessions?limit=50"), None).await?;
-    Ok(response.items)
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 /// Live sessions associated with one node (Phase UI-4): the list
@@ -4657,6 +4663,8 @@ pub struct DebateItem {
     #[serde(default)]
     pub status: String,
     #[serde(default)]
+    pub sides: Vec<DebateSideItem>,
+    #[serde(default)]
     pub participant_count: i64,
     #[serde(default)]
     pub argument_count: i64,
@@ -4665,13 +4673,28 @@ pub struct DebateItem {
     #[serde(default)]
     pub is_participant: bool,
     #[serde(default)]
+    pub my_side_id: Option<String>,
+    #[serde(default)]
+    pub reactions: Vec<ReactionCountItem>,
+    #[serde(default)]
+    pub my_reaction: Option<String>,
+    #[serde(default)]
     pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
-pub async fn list_debates() -> Result<Vec<DebateItem>, ApiError> {
-    let response: ItemsResponse<DebateItem> =
-        fetch_json("GET", &format!("{API_BASE}/debates?limit=50"), None).await?;
-    Ok(response.items)
+/// One structured position in a debate.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct DebateSideItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub participant_count: i64,
 }
 
 /// Debates associated with one node (Phase UI-4): the list
@@ -4718,14 +4741,6 @@ pub async fn create_debate(
     .await
 }
 
-/// Contributions visible to the caller, newest first
-/// (`GET /api/v1/contributions` without a node filter).
-pub async fn list_contributions() -> Result<Vec<ContributionItem>, ApiError> {
-    let response: ContributionListResponse =
-        fetch_json("GET", &format!("{API_BASE}/contributions?limit=50"), None).await?;
-    Ok(response.items)
-}
-
 // ---------------------------------------------------------------------------
 // Content-centric experiences (Phase UI-4)
 // ---------------------------------------------------------------------------
@@ -4752,4 +4767,497 @@ pub async fn list_node_posts(
     )
     .await?;
     Ok(response.items)
+}
+
+// ---------------------------------------------------------------------------
+// Live, debates, contributions detail workflows (Phase UI-5)
+//
+// Typed wrappers for the existing `routes/live.rs`,
+// `routes/debates.rs` and `routes/contributions.rs` endpoints only.
+// Authorization is the server's: invisible records answer
+// `not_found`, host/creator/author-or-admin mutations answer
+// `forbidden` for everyone else, and the UI renders controls from
+// the returned `is_host` / `is_creator` / `is_author` flags plus the
+// session role for admins. List endpoints take `limit` only (no
+// cursor — documented contract gap), so lists return the newest 50
+// exactly as ordered.
+// ---------------------------------------------------------------------------
+
+/// Live sessions, optionally filtered by lifecycle status
+/// (`scheduled` | `live` | `ended` | `cancelled`; the backend
+/// validates it and visibility-filters every row).
+pub async fn list_live_sessions_by_status(
+    status: Option<&str>,
+) -> Result<Vec<LiveSessionItem>, ApiError> {
+    let mut url = format!("{API_BASE}/live-sessions?limit=50");
+    if let Some(status) = status {
+        url.push_str(&format!("&status={}", url_encode(status)));
+    }
+    let response: ItemsResponse<LiveSessionItem> = fetch_json("GET", &url, None).await?;
+    Ok(response.items)
+}
+
+/// One live session the caller may see (`GET /live-sessions/{id}`).
+pub async fn get_live_session(session_id: &str) -> Result<LiveSessionItem, ApiError> {
+    fetch_json(
+        "GET",
+        &format!("{API_BASE}/live-sessions/{}", url_encode(session_id)),
+        None,
+    )
+    .await
+}
+
+/// Create a live session with the full backend contract: optional
+/// schedule, optional external transport (https join URL — the
+/// only transport that exists; nothing streams in-platform) and an
+/// optional presented page/portion range.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_live_session_full(
+    node_kind: &str,
+    node_id: &str,
+    title: &str,
+    description: &str,
+    scheduled_at: Option<i64>,
+    join_url: Option<&str>,
+    presented_from: Option<i64>,
+    presented_to: Option<i64>,
+) -> Result<LiveSessionItem, ApiError> {
+    let payload = serde_json::json!({
+        "title": title,
+        "description": description,
+        "node_kind": node_kind,
+        "node_id": node_id,
+        "scheduled_at": scheduled_at,
+        "transport_kind": if join_url.is_some() { "external" } else { "none" },
+        "join_url": join_url,
+        "presented_from": presented_from,
+        "presented_to": presented_to,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/live-sessions"),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Update a scheduled session (host/admin; the server enforces
+/// both). `join_url: None` clears the external transport. The
+/// PATCH contract cannot clear `scheduled_at` or the presented
+/// range (absent/null means "unchanged"), so those are only sent
+/// when set — documented in `docs/implementation/ui-5-*.md`.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_live_session(
+    session_id: &str,
+    title: &str,
+    description: &str,
+    scheduled_at: Option<i64>,
+    join_url: Option<&str>,
+    presented_from: Option<i64>,
+    presented_to: Option<i64>,
+) -> Result<LiveSessionItem, ApiError> {
+    let payload = serde_json::json!({
+        "title": title,
+        "description": description,
+        "scheduled_at": scheduled_at,
+        "transport_kind": if join_url.is_some() { "external" } else { "none" },
+        "join_url": join_url,
+        "presented_from": presented_from,
+        "presented_to": presented_to,
+    });
+    fetch_json(
+        "PATCH",
+        &format!("{API_BASE}/live-sessions/{}", url_encode(session_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Lifecycle transition: `start` (scheduled→live), `end`
+/// (live→ended) or `cancel` (scheduled→cancelled). Host/admin
+/// only; the server validates the current state.
+pub async fn transition_live_session(
+    session_id: &str,
+    action: &str,
+) -> Result<LiveSessionItem, ApiError> {
+    fetch_json(
+        "POST",
+        &format!(
+            "{API_BASE}/live-sessions/{}/{}",
+            url_encode(session_id),
+            url_encode(action)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Delete a session (host/admin; soft-delete server-side).
+pub async fn delete_live_session(session_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/live-sessions/{}", url_encode(session_id)),
+        None,
+    )
+    .await
+}
+
+/// Join a scheduled or live session as a viewer (idempotent;
+/// grants no content access).
+pub async fn join_live_session(session_id: &str) -> Result<LiveSessionItem, ApiError> {
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/live-sessions/{}/join", url_encode(session_id)),
+        None,
+    )
+    .await
+}
+
+/// Leave a session (the host ends it instead; server enforces).
+pub async fn leave_live_session(session_id: &str) -> Result<LiveSessionItem, ApiError> {
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/live-sessions/{}/leave", url_encode(session_id)),
+        None,
+    )
+    .await
+}
+
+/// One session discussion message.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LiveMessageItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// Session messages, oldest first. Anyone who may view the
+/// session may read them; the endpoint takes `limit` only.
+pub async fn list_live_messages(session_id: &str) -> Result<Vec<LiveMessageItem>, ApiError> {
+    let response: ItemsResponse<LiveMessageItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/live-sessions/{}/messages?limit=200",
+            url_encode(session_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+/// Post a session message (live sessions, current participants
+/// only — the server enforces both).
+pub async fn create_live_message(
+    session_id: &str,
+    body: &str,
+) -> Result<LiveMessageItem, ApiError> {
+    let payload = serde_json::json!({ "body": body });
+    fetch_json(
+        "POST",
+        &format!(
+            "{API_BASE}/live-sessions/{}/messages",
+            url_encode(session_id)
+        ),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Delete a session message (author or admin).
+pub async fn delete_live_message(session_id: &str, message_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/live-sessions/{}/messages/{}",
+            url_encode(session_id),
+            url_encode(message_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Debates, optionally filtered by status (`open` | `closed`).
+pub async fn list_debates_by_status(status: Option<&str>) -> Result<Vec<DebateItem>, ApiError> {
+    let mut url = format!("{API_BASE}/debates?limit=50");
+    if let Some(status) = status {
+        url.push_str(&format!("&status={}", url_encode(status)));
+    }
+    let response: ItemsResponse<DebateItem> = fetch_json("GET", &url, None).await?;
+    Ok(response.items)
+}
+
+/// One debate the caller may see (`GET /debates/{id}`), with
+/// sides, reaction breakdown and the caller's participation.
+pub async fn get_debate(debate_id: &str) -> Result<DebateItem, ApiError> {
+    fetch_json(
+        "GET",
+        &format!("{API_BASE}/debates/{}", url_encode(debate_id)),
+        None,
+    )
+    .await
+}
+
+/// Create a debate with optional structured sides (empty = open
+/// discussion; otherwise 2–6 labels, server-validated).
+pub async fn create_debate_full(
+    node_kind: &str,
+    node_id: &str,
+    title: &str,
+    description: &str,
+    sides: &[String],
+) -> Result<DebateItem, ApiError> {
+    let payload = serde_json::json!({
+        "title": title,
+        "description": description,
+        "node_kind": node_kind,
+        "node_id": node_id,
+        "sides": sides,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/debates"),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Update a debate's title/description (creator/admin; sides are
+/// fixed at creation — the PATCH contract has no side editing).
+pub async fn update_debate(
+    debate_id: &str,
+    title: &str,
+    description: &str,
+) -> Result<DebateItem, ApiError> {
+    let payload = serde_json::json!({ "title": title, "description": description });
+    fetch_json(
+        "PATCH",
+        &format!("{API_BASE}/debates/{}", url_encode(debate_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Delete a debate (creator/admin; soft-delete server-side).
+pub async fn delete_debate(debate_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/debates/{}", url_encode(debate_id)),
+        None,
+    )
+    .await
+}
+
+/// Close or reopen a debate (creator/admin). `action` is `close`
+/// or `reopen`.
+pub async fn set_debate_status(debate_id: &str, action: &str) -> Result<DebateItem, ApiError> {
+    fetch_json(
+        "POST",
+        &format!(
+            "{API_BASE}/debates/{}/{}",
+            url_encode(debate_id),
+            url_encode(action)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Join a debate, optionally on a side (rejoining with another
+/// side switches affiliation; closed debates refuse).
+pub async fn join_debate(debate_id: &str, side_id: Option<&str>) -> Result<DebateItem, ApiError> {
+    let payload = serde_json::json!({ "side_id": side_id });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/debates/{}/join", url_encode(debate_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Leave a debate (the creator closes it instead).
+pub async fn leave_debate(debate_id: &str) -> Result<DebateItem, ApiError> {
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/debates/{}/leave", url_encode(debate_id)),
+        None,
+    )
+    .await
+}
+
+/// One argument in a debate (one reply level via
+/// `parent_argument_id`), with its reaction breakdown.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct DebateArgumentItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub debate_id: String,
+    #[serde(default)]
+    pub side_id: Option<String>,
+    #[serde(default)]
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub parent_argument_id: Option<String>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub reactions: Vec<ReactionCountItem>,
+    #[serde(default)]
+    pub my_reaction: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Debate arguments in posting order (`limit` only, no cursor).
+pub async fn list_debate_arguments(debate_id: &str) -> Result<Vec<DebateArgumentItem>, ApiError> {
+    let response: ItemsResponse<DebateArgumentItem> = fetch_json(
+        "GET",
+        &format!(
+            "{API_BASE}/debates/{}/arguments?limit=200",
+            url_encode(debate_id)
+        ),
+        None,
+    )
+    .await?;
+    Ok(response.items)
+}
+
+/// Post an argument (open debates only; posting joins the debate
+/// implicitly). `parent_argument_id` makes it a one-level reply.
+pub async fn create_debate_argument(
+    debate_id: &str,
+    body: &str,
+    side_id: Option<&str>,
+    parent_argument_id: Option<&str>,
+) -> Result<DebateArgumentItem, ApiError> {
+    let payload = serde_json::json!({
+        "body": body,
+        "side_id": side_id,
+        "parent_argument_id": parent_argument_id,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/debates/{}/arguments", url_encode(debate_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Delete an argument (author or admin).
+pub async fn delete_debate_argument(debate_id: &str, argument_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!(
+            "{API_BASE}/debates/{}/arguments/{}",
+            url_encode(debate_id),
+            url_encode(argument_id)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Contributions visible to the caller, optionally filtered by
+/// kind (the backend validates the kind catalog).
+pub async fn list_contributions_by_kind(
+    kind: Option<&str>,
+) -> Result<Vec<ContributionItem>, ApiError> {
+    let mut url = format!("{API_BASE}/contributions?limit=50");
+    if let Some(kind) = kind {
+        url.push_str(&format!("&kind={}", url_encode(kind)));
+    }
+    let response: ContributionListResponse = fetch_json("GET", &url, None).await?;
+    Ok(response.items)
+}
+
+/// One contribution the caller may see (`GET /contributions/{id}`).
+pub async fn get_contribution(contribution_id: &str) -> Result<ContributionItem, ApiError> {
+    fetch_json(
+        "GET",
+        &format!("{API_BASE}/contributions/{}", url_encode(contribution_id)),
+        None,
+    )
+    .await
+}
+
+/// Create a contribution around a file/folder/library. The
+/// optional attachment is a reference to the contributor's own or
+/// a Public file (never a copy, never an ownership transfer); the
+/// server enforces that and the association's visibility.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_contribution(
+    kind: &str,
+    title: &str,
+    body: &str,
+    node_kind: &str,
+    node_id: &str,
+    attachment_file_id: Option<&str>,
+    original_author: &str,
+    source_note: &str,
+) -> Result<ContributionItem, ApiError> {
+    let payload = serde_json::json!({
+        "kind": kind,
+        "title": title,
+        "body": body,
+        "node_kind": node_kind,
+        "node_id": node_id,
+        "attachment_file_id": attachment_file_id,
+        "original_author": original_author,
+        "source_note": source_note,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/contributions"),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Update a contribution (author/admin, published only). Kind,
+/// association and attachment are fixed at creation — the PATCH
+/// contract carries title/body/provenance only.
+pub async fn update_contribution(
+    contribution_id: &str,
+    title: &str,
+    body: &str,
+    original_author: &str,
+    source_note: &str,
+) -> Result<ContributionItem, ApiError> {
+    let payload = serde_json::json!({
+        "title": title,
+        "body": body,
+        "original_author": original_author,
+        "source_note": source_note,
+    });
+    fetch_json(
+        "PATCH",
+        &format!("{API_BASE}/contributions/{}", url_encode(contribution_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+/// Delete a contribution (author/admin; soft-delete server-side).
+pub async fn delete_contribution(contribution_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/contributions/{}", url_encode(contribution_id)),
+        None,
+    )
+    .await
 }

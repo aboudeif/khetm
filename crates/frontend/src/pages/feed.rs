@@ -17,7 +17,7 @@
 //! adopts the server's response.
 
 use leptos::prelude::*;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_location, use_params_map};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
@@ -25,10 +25,13 @@ use crate::api::{
     LibrarySummaryItem, LiveSummaryItem, PostDetailItem, PostSummaryItem, UnifiedHitItem,
     create_post, fetch_discovery, fetch_feed, fetch_wall, get_post, list_files_all, unified_search,
 };
+use crate::components::content_social::{
+    contribution_kind_key, debate_status_key, live_status_key,
+};
 use crate::components::icons::Icon;
 use crate::components::social::{
     AttachmentPreview, FollowButton, NodePreview, PersonIdentity, PostComments, ReactionControl,
-    ReportButton, comment_count_label, file_icon_kind, file_type_badge,
+    ReportButton, comment_count_label, file_icon_kind, file_type_badge, sharing_mode_label,
 };
 use crate::format::{format_datetime_ms, format_relative_now_ms, format_size};
 use crate::i18n::{tr, tr_params};
@@ -366,7 +369,11 @@ fn LiveCardSection(live: LiveSummaryItem) -> impl IntoView {
                 })}
             </p>
             <div class="feed-card-actions">
-                <a class="btn btn-small" href="/live">
+                <a
+                    class="btn btn-small"
+                    data-testid="feed-live-open"
+                    href=format!("/live/{}", crate::api::url_encode(&live.id))
+                >
                     {move || tr("feed.open_live")}
                 </a>
             </div>
@@ -428,7 +435,11 @@ fn DebateCardSection(debate: DebateSummaryItem) -> impl IntoView {
                 }
             </p>
             <div class="feed-card-actions">
-                <a class="btn btn-small" href="/debates">
+                <a
+                    class="btn btn-small"
+                    data-testid="feed-debate-open"
+                    href=format!("/debates/{}", crate::api::url_encode(&debate.id))
+                >
                     {move || tr("feed.open_debates")}
                 </a>
             </div>
@@ -486,7 +497,14 @@ fn ContributionCardSection(contribution: ContributionSummaryItem) -> impl IntoVi
                 })}
             </p>
             <div class="feed-card-actions">
-                <a class="btn btn-small" href="/contributions">
+                <a
+                    class="btn btn-small"
+                    data-testid="feed-contribution-open"
+                    href=format!(
+                        "/contributions/{}",
+                        crate::api::url_encode(&contribution.id)
+                    )
+                >
                     {move || tr("feed.open_contributions")}
                 </a>
             </div>
@@ -504,17 +522,24 @@ pub fn HomePage() -> impl IntoView {
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let discovery: RwSignal<Option<DiscoveryResponse>> = RwSignal::new(None);
     let discovery_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    // Generation guard (not a loading guard): switching wall or
+    // category while a load is in flight must start a fresh load
+    // and ignore the stale response, never drop the switch.
+    let generation: RwSignal<u64> = RwSignal::new(0);
 
     let load: Callback<bool> = Callback::new(move |append: bool| {
-        if loading.get() {
-            return;
-        }
+        generation.update(|value| *value += 1);
+        let mine = generation.get();
         loading.set(true);
         let wall_value = wall.get();
         let category_value = category.get();
         let cursor = if append { next_cursor.get() } else { None };
         spawn_local(async move {
-            match fetch_feed(&wall_value, &category_value, cursor.as_deref()).await {
+            let result = fetch_feed(&wall_value, &category_value, cursor.as_deref()).await;
+            if generation.get() != mine {
+                return;
+            }
+            match result {
                 Ok(page) => {
                     error.set(None);
                     next_cursor.set(page.next_cursor);
@@ -725,10 +750,20 @@ fn DiscoveryRail(
 
 #[component]
 fn RailLibraries(libraries: Vec<LibrarySummaryItem>) -> impl IntoView {
+    let libraries = StoredValue::new(libraries);
     view! {
+        <Show
+            when=move || !libraries.get_value().is_empty()
+            fallback=|| view! { <></> }
+        >
         <div class="feed-rail-card">
-            <h2>{move || tr("feed.recommended_libraries")}</h2>
-            <For each=move || libraries.clone() key=|library| library.id.clone() let:library>
+            <div class="feed-rail-header">
+                <h2>{move || tr("feed.recommended_libraries")}</h2>
+                <a class="btn btn-small" href="/libraries">
+                    {move || tr("content.see_all")}
+                </a>
+            </div>
+            <For each=move || libraries.get_value() key=|library| library.id.clone() let:library>
                 {
                     let href = format!("/libraries/{}", library.id);
                     let members = library.member_count.to_string();
@@ -758,6 +793,7 @@ fn RailLibraries(libraries: Vec<LibrarySummaryItem>) -> impl IntoView {
                 }
             </For>
         </div>
+        </Show>
     }
 }
 
@@ -767,16 +803,27 @@ fn RailLive(sessions: Vec<LiveSummaryItem>) -> impl IntoView {
     view! {
         <Show when=move || !sessions.get_value().is_empty() fallback=|| view! { <></> }>
             <div class="feed-rail-card">
-                <h2>{move || tr("feed.live_now")}</h2>
+                <div class="feed-rail-header">
+                    <h2>{move || tr("feed.live_now")}</h2>
+                    <a class="btn btn-small" href="/live">
+                        {move || tr("content.see_all")}
+                    </a>
+                </div>
                 <For each=move || sessions.get_value() key=|session| session.id.clone() let:session>
                     {
                         let viewers = session.viewer_count.to_string();
+                        let href = format!(
+                            "/live/{}",
+                            crate::api::url_encode(&session.id)
+                        );
+                        let host_name = session.host_name.clone();
                         view! {
                             <div class="feed-rail-row">
                                 <span class="live-badge">{move || tr("feed.live_badge")}</span>
-                                <a href="/live" dir="auto">
+                                <a href=href dir="auto" data-testid="rail-live-open">
                                     {session.title.clone()}
                                 </a>
+                                <span class="feed-meta" dir="auto">{host_name}</span>
                                 <span class="feed-meta">
                                     {move || {
                                         tr_params(
@@ -800,17 +847,28 @@ fn RailDebates(debates: Vec<DebateSummaryItem>) -> impl IntoView {
     view! {
         <Show when=move || !debates.get_value().is_empty() fallback=|| view! { <></> }>
             <div class="feed-rail-card">
-                <h2>{move || tr("feed.active_debates")}</h2>
+                <div class="feed-rail-header">
+                    <h2>{move || tr("feed.active_debates")}</h2>
+                    <a class="btn btn-small" href="/debates">
+                        {move || tr("content.see_all")}
+                    </a>
+                </div>
                 <For each=move || debates.get_value() key=|debate| debate.id.clone() let:debate>
                     {
                         let participants = debate.participant_count.to_string();
                         let arguments = debate.argument_count.to_string();
+                        let href = format!(
+                            "/debates/{}",
+                            crate::api::url_encode(&debate.id)
+                        );
+                        let creator_name = debate.creator_name.clone();
                         view! {
                             <div class="feed-rail-row">
                                 <span class="debate-chip">{move || tr("feed.debate_chip")}</span>
-                                <a href="/debates" dir="auto">
+                                <a href=href dir="auto" data-testid="rail-debate-open">
                                     {debate.title.clone()}
                                 </a>
+                                <span class="feed-meta" dir="auto">{creator_name}</span>
                                 <span class="feed-meta">
                                     {move || {
                                         tr_params(
@@ -833,22 +891,37 @@ fn RailDebates(debates: Vec<DebateSummaryItem>) -> impl IntoView {
 
 #[component]
 fn RailFiles(files: Vec<crate::api::NodeSummaryItem>) -> impl IntoView {
+    let files = StoredValue::new(files);
     view! {
-        <div class="feed-rail-card">
-            <h2>{move || tr("feed.trending_files")}</h2>
-            <For each=move || files.clone() key=|file| file.id.clone() let:file>
-                <NodePreview node=file />
-            </For>
-        </div>
+        <Show when=move || !files.get_value().is_empty() fallback=|| view! { <></> }>
+            <div class="feed-rail-card">
+                <div class="feed-rail-header">
+                    <h2>{move || tr("feed.trending_files")}</h2>
+                    <a class="btn btn-small" href="/search?type=files">
+                        {move || tr("content.see_all")}
+                    </a>
+                </div>
+                <For each=move || files.get_value() key=|file| file.id.clone() let:file>
+                    <NodePreview node=file />
+                </For>
+            </div>
+        </Show>
     }
 }
 
 #[component]
 fn RailPeople(people: Vec<crate::api::SuggestedPersonItem>) -> impl IntoView {
+    let people = StoredValue::new(people);
     view! {
+        <Show when=move || !people.get_value().is_empty() fallback=|| view! { <></> }>
         <div class="feed-rail-card">
-            <h2>{move || tr("feed.suggested_people")}</h2>
-            <For each=move || people.clone() key=|person| person.id.clone() let:person>
+            <div class="feed-rail-header">
+                <h2>{move || tr("feed.suggested_people")}</h2>
+                <a class="btn btn-small" href="/search?type=people">
+                    {move || tr("content.see_all")}
+                </a>
+            </div>
+            <For each=move || people.get_value() key=|person| person.id.clone() let:person>
                 {
                     let followers = person.follower_count.to_string();
                     view! {
@@ -877,6 +950,7 @@ fn RailPeople(people: Vec<crate::api::SuggestedPersonItem>) -> impl IntoView {
                 }
             </For>
         </div>
+        </Show>
     }
 }
 
@@ -1039,24 +1113,123 @@ const SEARCH_TYPES: [&str; 9] = [
     "contributions",
 ];
 
+/// Destination for every kind the backend's unified search
+/// actually returns (`UnifiedType`/`UnifiedHit` in
+/// `services/discovery.rs`): file, folder, library, user, post,
+/// live_session, debate, contribution. Unknown kinds get no
+/// link rather than a guessed destination. Each destination
+/// re-checks visibility server-side.
+pub fn search_hit_href(kind: &str, id: &str) -> Option<String> {
+    let id = crate::api::url_encode(id);
+    match kind {
+        "file" | "folder" => Some(format!("/content/{id}")),
+        "library" => Some(format!("/libraries/{id}")),
+        "user" => Some(format!("/users/{id}")),
+        "post" => Some(format!("/posts/{id}")),
+        "live_session" => Some(format!("/live/{id}")),
+        "debate" => Some(format!("/debates/{id}")),
+        "contribution" => Some(format!("/contributions/{id}")),
+        _ => None,
+    }
+}
+
+/// Localized chip key for a search hit kind; unknown kinds never
+/// render raw.
+pub fn search_hit_kind_key(kind: &str) -> &'static str {
+    match kind {
+        "file" => "search.type.file",
+        "folder" => "search.type.folder",
+        "library" => "search.type.library",
+        "user" => "search.type.user",
+        "post" => "search.type.post",
+        "live_session" => "search.type.live_session",
+        "debate" => "search.type.debate",
+        "contribution" => "search.type.contribution",
+        _ => "search.type.unknown",
+    }
+}
+
+/// Split a hit subtitle into an optional localized prefix key
+/// plus the remaining free text. The backend's thin hits encode
+/// `"{status} · {host}"` (live), `"{status} · {creator}"`
+/// (debate), `"{kind} · {author}"` (contribution) and
+/// `"{count} followers"` (people without a bio) — documented
+/// thin-hit gaps; the structured prefix is localized here and
+/// the person's name/bio/description renders as returned. File
+/// subtitles carry a raw category and are not rendered (the
+/// node summary's sharing mode/size render instead).
+pub fn search_hit_subtitle(hit: &UnifiedHitItem) -> (Option<&'static str>, String) {
+    match hit.kind.as_str() {
+        "live_session" => split_status_subtitle(&hit.subtitle, live_status_key),
+        "debate" => split_status_subtitle(&hit.subtitle, debate_status_key),
+        "contribution" => split_status_subtitle(&hit.subtitle, contribution_kind_key),
+        "user" => match hit.subtitle.strip_suffix(" followers") {
+            Some(count) if count.chars().all(|ch| ch.is_ascii_digit()) => {
+                (Some("social.followers_count"), count.to_string())
+            }
+            _ => (None, hit.subtitle.clone()),
+        },
+        "file" | "folder" => (None, String::new()),
+        _ => (None, hit.subtitle.clone()),
+    }
+}
+
+fn split_status_subtitle(
+    subtitle: &str,
+    key_of: fn(&str) -> &'static str,
+) -> (Option<&'static str>, String) {
+    match subtitle.split_once(" · ") {
+        Some((prefix, rest)) => (Some(key_of(prefix)), rest.to_string()),
+        None => (None, subtitle.to_string()),
+    }
+}
+
+/// Unified search (`/search`, also the Discover destination):
+/// type filters over the backend `UnifiedType` catalog, cursor
+/// pagination, typed navigable results for every returned kind,
+/// and loading/empty/error states. Access filtering is entirely
+/// server-side; no private snippet can render here because the
+/// endpoint never returns one.
 #[component]
 pub fn SearchPage() -> impl IntoView {
+    // The discovery rail's "see all" links preset the type
+    // filter (`/search?type=people`); unknown values fall back
+    // to all types.
+    let location = use_location();
+    let initial_type = location
+        .search
+        .get_untracked()
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("type="))
+        .filter(|value| SEARCH_TYPES.contains(value))
+        .unwrap_or("all")
+        .to_string();
     let query: RwSignal<String> = RwSignal::new(String::new());
-    let ty: RwSignal<String> = RwSignal::new("all".to_string());
+    let ty: RwSignal<String> = RwSignal::new(initial_type);
     let hits: RwSignal<Vec<UnifiedHitItem>> = RwSignal::new(Vec::new());
     let next_cursor: RwSignal<Option<String>> = RwSignal::new(None);
     let searched: RwSignal<bool> = RwSignal::new(false);
+    let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let generation: RwSignal<u64> = RwSignal::new(0);
 
     let run_search: Callback<bool> = Callback::new(move |append: bool| {
         let q = query.get();
-        if q.trim().is_empty() {
+        if q.trim().is_empty() || loading.get() {
             return;
         }
+        generation.update(|value| *value += 1);
+        let mine = generation.get();
         let ty_value = ty.get();
         let cursor = if append { next_cursor.get() } else { None };
+        loading.set(true);
         spawn_local(async move {
-            match unified_search(q.trim(), &ty_value, cursor.as_deref()).await {
+            let result = unified_search(q.trim(), &ty_value, cursor.as_deref()).await;
+            if generation.get() != mine {
+                return;
+            }
+            match result {
                 Ok(page) => {
                     error.set(None);
                     searched.set(true);
@@ -1069,16 +1242,19 @@ pub fn SearchPage() -> impl IntoView {
                 }
                 Err(err) => error.set(Some(err)),
             }
+            loading.set(false);
         });
     });
 
     view! {
         <section class="search-page" data-testid="search-page">
             <h1>{move || tr("search.title")}</h1>
+            <p class="page-subtitle">{move || tr("search.subtitle")}</p>
             <div class="library-create">
                 <input
                     type="search"
                     data-testid="unified-search-input"
+                    aria-label=move || tr("search.unified_placeholder")
                     placeholder=move || tr("search.unified_placeholder")
                     prop:value=move || query.get()
                     on:input=move |ev| query.set(event_target_value(&ev))
@@ -1092,9 +1268,16 @@ pub fn SearchPage() -> impl IntoView {
                     type="button"
                     class="btn btn-primary"
                     data-testid="unified-search-submit"
+                    disabled=move || loading.get() || query.get().trim().is_empty()
                     on:click=move |_| run_search.run(false)
                 >
-                    {move || tr("search.title")}
+                    {move || {
+                        tr(if loading.get() {
+                            "search.searching"
+                        } else {
+                            "search.title"
+                        })
+                    }}
                 </button>
             </div>
             <div class="feed-tabs" role="tablist">
@@ -1102,32 +1285,58 @@ pub fn SearchPage() -> impl IntoView {
                     {
                         let kind_value = kind.to_string();
                         let kind_for_click = kind_value.clone();
+                        let kind_for_active = kind_value.clone();
                         view! {
                             <button
                                 type="button"
                                 class="feed-tab"
-                                class:active=move || ty.get() == kind_value
+                                class:active=move || ty.get() == kind_for_active
+                                data-testid=format!("search-filter-{kind}")
+                                aria-pressed=move || {
+                                    (ty.get() == kind_value).to_string()
+                                }
                                 on:click=move |_| {
                                     ty.set(kind_for_click.clone());
                                     run_search.run(false);
                                 }
                             >
-                                {tr(&format!("search.type.{kind}"))}
+                                {move || tr(&format!("search.type.{kind}"))}
                             </button>
                         }
                     }
                 </For>
             </div>
+            <Show when=move || loading.get() fallback=|| view! { <></> }>
+                <p class="hint" role="status">{move || tr("search.searching")}</p>
+            </Show>
             <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                <p class="error" role="alert">
-                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
-                </p>
+                <div class="list-error">
+                    <p class="error" role="alert">
+                        {move || {
+                            error.get().map(|err| err.message()).unwrap_or_default()
+                        }}
+                    </p>
+                    <button
+                        type="button"
+                        class="btn btn-small"
+                        on:click=move |_| run_search.run(false)
+                    >
+                        {move || tr("common.retry")}
+                    </button>
+                </div>
             </Show>
             <Show
-                when=move || searched.get() && hits.get().is_empty()
+                when=move || {
+                    searched.get()
+                        && !loading.get()
+                        && error.get().is_none()
+                        && hits.get().is_empty()
+                }
                 fallback=|| view! { <></> }
             >
-                <p class="hint">{move || tr("search.no_results")}</p>
+                <div class="empty-state-card" data-testid="search-empty">
+                    <p>{move || tr("search.no_results")}</p>
+                </div>
             </Show>
             <div class="feed-list">
                 <For
@@ -1135,49 +1344,116 @@ pub fn SearchPage() -> impl IntoView {
                     key=|hit| format!("{}-{}", hit.kind, hit.id)
                     let:hit
                 >
-                    {
-                        // Phase UI-4: file/folder hits open the
-                        // content page (read access re-checked
-                        // server-side there). Other kinds keep
-                        // their Phase UI-5 destinations.
-                        let href = match hit.kind.as_str() {
-                            "library" => Some(format!("/libraries/{}", hit.id)),
-                            "user" => Some(format!("/users/{}", hit.id)),
-                            "file" | "folder" => {
-                                Some(format!("/content/{}", hit.id))
-                            }
-                            _ => None,
-                        };
-                        view! {
-                            <article class="feed-card" data-testid="search-hit">
-                                <p class="feed-card-line">
-                                    <span class="feed-kind-chip">
-                                        {tr(&format!("search.type.{}", hit.kind))}
-                                    </span>
-                                    {match href {
-                                        Some(href) => {
-                                            view! { <a href=href>{hit.title.clone()}</a> }
-                                                .into_any()
-                                        }
-                                        None => view! { <span>{hit.title.clone()}</span> }.into_any(),
-                                    }}
-                                </p>
-                                <p class="feed-meta" dir="auto">{hit.subtitle.clone()}</p>
-                            </article>
-                        }
-                    }
+                    <SearchHitCard hit=hit />
                 </For>
             </div>
             <Show when=move || next_cursor.get().is_some() fallback=|| view! { <></> }>
                 <button
                     type="button"
                     class="btn"
+                    data-testid="search-load-more"
+                    disabled=move || loading.get()
                     on:click=move |_| run_search.run(true)
                 >
                     {move || tr("feed.load_more")}
                 </button>
             </Show>
         </section>
+    }
+}
+
+/// One typed search result: kind chip, navigable title, and the
+/// metadata the thin hit actually carries (localized status/
+/// kind prefix + name for live/debate/contribution, sharing
+/// mode + size for nodes, members for libraries, bio/followers
+/// for people, author for posts) plus the creation time.
+#[component]
+fn SearchHitCard(hit: UnifiedHitItem) -> impl IntoView {
+    let href = search_hit_href(&hit.kind, &hit.id);
+    let kind_key = search_hit_kind_key(&hit.kind);
+    let (prefix_key, subtitle) = search_hit_subtitle(&hit);
+    let node_meta = hit.node.as_ref().map(|node| {
+        let sharing = sharing_mode_label(&node.sharing_mode);
+        let size = node
+            .size_bytes
+            .filter(|size| *size >= 0)
+            .map(|size| format_size(size as u64));
+        (sharing, size)
+    });
+    let library_members = hit
+        .library
+        .as_ref()
+        .map(|library| library.member_count.to_string());
+    let created_at = hit.created_at;
+    view! {
+        <article class="feed-card" data-testid="search-hit">
+            <p class="feed-card-title">
+                <span class="feed-kind-chip">{move || tr(kind_key)}</span>
+                {match href {
+                    Some(href) => view! {
+                        <a href=href dir="auto" data-testid="search-hit-link">
+                            {hit.title.clone()}
+                        </a>
+                    }
+                        .into_any(),
+                    None => view! {
+                        <span dir="auto">{hit.title.clone()}</span>
+                    }
+                        .into_any(),
+                }}
+            </p>
+            {(!subtitle.is_empty() || prefix_key.is_some()).then(|| view! {
+                <p class="feed-meta" dir="auto">
+                    {match prefix_key {
+                        Some("social.followers_count") => {
+                            let count = subtitle.clone();
+                            view! {
+                                {move || {
+                                    tr_params(
+                                        "social.followers_count",
+                                        &[("count", count.as_str())],
+                                    )
+                                }}
+                            }
+                                .into_any()
+                        }
+                        Some(key) => {
+                            let rest = subtitle.clone();
+                            view! {
+                                {move || tr(key)}
+                                {" · "}
+                                <span>{rest}</span>
+                            }
+                                .into_any()
+                        }
+                        None => view! { <span>{subtitle.clone()}</span> }.into_any(),
+                    }}
+                </p>
+            })}
+            {node_meta.map(|(sharing, size)| view! {
+                <p class="feed-meta">
+                    {sharing}
+                    {size.map(|size| view! { {" · "} {size} })}
+                </p>
+            })}
+            {library_members.map(|members| view! {
+                <p class="feed-meta">
+                    {move || {
+                        tr_params(
+                            "libraries.members_count",
+                            &[("count", members.as_str())],
+                        )
+                    }}
+                </p>
+            })}
+            {(created_at > 0).then(|| view! {
+                <p class="feed-meta">
+                    <time title=format_datetime_ms(created_at)>
+                        {format_relative_now_ms(created_at)}
+                    </time>
+                </p>
+            })}
+        </article>
     }
 }
 
@@ -1630,5 +1906,78 @@ pub fn WallList(path: String, #[prop(optional)] reload_key: RwSignal<u64>) -> im
                 </button>
             </Show>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(kind: &str, subtitle: &str) -> UnifiedHitItem {
+        UnifiedHitItem {
+            kind: kind.to_string(),
+            id: "x1".to_string(),
+            title: "Title".to_string(),
+            subtitle: subtitle.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_backend_search_kind_is_navigable() {
+        assert_eq!(search_hit_href("file", "a").as_deref(), Some("/content/a"));
+        assert_eq!(
+            search_hit_href("folder", "a").as_deref(),
+            Some("/content/a")
+        );
+        assert_eq!(
+            search_hit_href("library", "a").as_deref(),
+            Some("/libraries/a")
+        );
+        assert_eq!(search_hit_href("user", "a").as_deref(), Some("/users/a"));
+        assert_eq!(search_hit_href("post", "a").as_deref(), Some("/posts/a"));
+        assert_eq!(
+            search_hit_href("live_session", "a").as_deref(),
+            Some("/live/a")
+        );
+        assert_eq!(
+            search_hit_href("debate", "a").as_deref(),
+            Some("/debates/a")
+        );
+        assert_eq!(
+            search_hit_href("contribution", "a").as_deref(),
+            Some("/contributions/a")
+        );
+        assert_eq!(search_hit_href("bogus", "a"), None);
+        assert_eq!(search_hit_kind_key("bogus"), "search.type.unknown");
+    }
+
+    #[test]
+    fn thin_hit_subtitles_localize_their_structured_prefix() {
+        assert_eq!(
+            search_hit_subtitle(&hit("live_session", "live · Host Name")),
+            (Some("live.status.live"), "Host Name".to_string())
+        );
+        assert_eq!(
+            search_hit_subtitle(&hit("debate", "closed · Creator")),
+            (Some("debates.status.closed"), "Creator".to_string())
+        );
+        assert_eq!(
+            search_hit_subtitle(&hit("contribution", "correction · Author")),
+            (Some("contributions.kind.correction"), "Author".to_string())
+        );
+        assert_eq!(
+            search_hit_subtitle(&hit("user", "12 followers")),
+            (Some("social.followers_count"), "12".to_string())
+        );
+        assert_eq!(
+            search_hit_subtitle(&hit("user", "A bio")),
+            (None, "A bio".to_string())
+        );
+        // Raw file categories never render.
+        assert_eq!(
+            search_hit_subtitle(&hit("file", "document")),
+            (None, String::new())
+        );
     }
 }

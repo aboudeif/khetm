@@ -5,11 +5,12 @@
 //! Every list is the backend's node-filtered endpoint
 //! (`node_kind` + `node_id`); visibility is re-evaluated
 //! server-side on each read, so a section only ever renders what
-//! the caller may see. Contribution create/edit/detail and
-//! live/debate detail remain Phase UI-5 — these sections list
-//! with attribution and link to the existing listing pages, plus
-//! a minimal create entry point for live sessions and debates
-//! (the backend association is clean: title, description, node).
+//! the caller may see. Phase UI-5 completed the destinations:
+//! rows link to the live/debate/contribution detail pages, and
+//! contributions gain the shared create form with this node as
+//! the preset association (live/debate keep their minimal
+//! create entry points; full forms live on their listing
+//! pages).
 //! Components stay small and split (UI-2 view-type-depth lesson).
 
 use leptos::prelude::*;
@@ -20,6 +21,7 @@ use crate::api::{
     create_debate, create_live_session, fetch_contributions, list_node_debates,
     list_node_live_sessions, list_node_posts,
 };
+use crate::components::contributions::{ContributionForm, ContributionFormMode};
 use crate::components::icons::Icon;
 use crate::components::social::{
     AttachmentPreview, PersonIdentity, ReactionControl, ReportButton, comment_count_label,
@@ -222,7 +224,16 @@ fn ContributionRow(item: ContributionItem) -> impl IntoView {
         <article class="feed-card" data-testid="content-contribution">
             <p class="feed-card-line">
                 <span class="contribution-chip">{move || tr(kind_key)}</span>
-                <strong dir="auto">{item.title.clone()}</strong>
+                <a
+                    href=format!(
+                        "/contributions/{}",
+                        crate::api::url_encode(&item.id)
+                    )
+                    dir="auto"
+                    data-testid="content-contribution-open"
+                >
+                    {item.title.clone()}
+                </a>
             </p>
             {(!item.body.is_empty()).then(|| view! {
                 <p class="feed-meta" dir="auto">{item.body.clone()}</p>
@@ -258,16 +269,19 @@ fn ContributionRow(item: ContributionItem) -> impl IntoView {
     }
 }
 
-/// Contributions associated with the node (list + link only;
-/// create/edit/detail are Phase UI-5).
+/// Contributions associated with the node: list linking to
+/// detail pages, plus the shared create form with this node
+/// preset as the association.
 #[component]
 pub fn ContributionsSection(node_kind: String, node_id: String) -> impl IntoView {
     let items: RwSignal<Vec<ContributionItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let load_kind = node_kind.clone();
+    let load_id = node_id.clone();
     let load: Callback<()> = Callback::new(move |()| {
-        let kind = node_kind.clone();
-        let id = node_id.clone();
+        let kind = load_kind.clone();
+        let id = load_id.clone();
         loading.set(true);
         spawn_local(async move {
             match fetch_contributions(&kind, &id).await {
@@ -281,12 +295,41 @@ pub fn ContributionsSection(node_kind: String, node_id: String) -> impl IntoView
         });
     });
     load.run(());
+    let creating: RwSignal<bool> = RwSignal::new(false);
+    let preset_kind = node_kind.clone();
+    let preset_id = node_id.clone();
     view! {
         <section class="content-section" data-testid="content-contributions">
             <SectionHeader
                 title_key="contributions.title"
                 see_all_href="/contributions"
             />
+            <button
+                type="button"
+                class="btn btn-small"
+                data-testid="content-contribution-create-open"
+                aria-expanded=move || creating.get().to_string()
+                on:click=move |_| creating.update(|open| *open = !*open)
+            >
+                {move || tr("contributions.create")}
+            </button>
+            <Show when=move || creating.get() fallback=|| view! { <></> }>
+                <ContributionForm
+                    mode=ContributionFormMode::Create {
+                        preset: Some((
+                            preset_kind.clone(),
+                            preset_id.clone(),
+                            String::new(),
+                        )),
+                    }
+                    test_prefix="content-contribution-create"
+                    on_saved=Callback::new(move |_: ContributionItem| {
+                        creating.set(false);
+                        load.run(());
+                    })
+                    on_cancel=Callback::new(move |()| creating.set(false))
+                />
+            </Show>
             <SectionStates
                 loading=loading
                 error=error
@@ -455,7 +498,13 @@ fn LiveRow(item: LiveSessionItem) -> impl IntoView {
                 })}
             </p>
             <div class="feed-card-actions">
-                <a class="btn btn-small" href="/live">{move || tr("feed.open_live")}</a>
+                <a
+                    class="btn btn-small"
+                    data-testid="content-live-open"
+                    href=format!("/live/{}", crate::api::url_encode(&item.id))
+                >
+                    {move || tr("feed.open_live")}
+                </a>
                 {join_url.map(|url| view! {
                     <a
                         class="btn btn-small"
@@ -569,7 +618,11 @@ fn DebateRow(item: DebateItem) -> impl IntoView {
                 )}
             </p>
             <div class="feed-card-actions">
-                <a class="btn btn-small" href="/debates">
+                <a
+                    class="btn btn-small"
+                    data-testid="content-debate-open"
+                    href=format!("/debates/{}", crate::api::url_encode(&item.id))
+                >
                     {move || tr("feed.open_debates")}
                 </a>
             </div>
