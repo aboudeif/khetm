@@ -257,6 +257,9 @@ test('debate participation, arguments, reactions and close', async ({ page }) =>
 });
 
 test('debate creation with sides through the UI', async ({ page }) => {
+  // Bounded action timeouts so a hang names the step instead of
+  // eating the whole test timeout.
+  const act = { timeout: 15_000 };
   await loginAsNewUser(page);
   const file = await uploadViaApi(
     page.request,
@@ -264,27 +267,27 @@ test('debate creation with sides through the UI', async ({ page }) => {
     Buffer.from('x'),
   );
   await page.goto('/debates');
-  await page.getByTestId('debate-create-open').click();
+  await page.getByTestId('debate-create-open').click(act);
   const pickerOption = page
     .getByTestId('debate-create-picker-option')
     .filter({ hasText: file.name });
   await expect(pickerOption).toBeVisible();
-  await pickerOption.click();
+  await pickerOption.click(act);
   const title = marker('created-debate');
-  await page.getByTestId('debate-create-title').fill(title);
-  await page.getByTestId('debate-side-add').click();
-  await page.getByTestId('debate-side-add').click();
+  await page.getByTestId('debate-create-title').fill(title, act);
+  await page.getByTestId('debate-side-add').click(act);
+  await page.getByTestId('debate-side-add').click(act);
   const sideInputs = page.getByTestId('debate-side-input');
   await expect(sideInputs).toHaveCount(2);
-  await sideInputs.nth(0).fill('Alpha');
-  await sideInputs.nth(1).fill('Beta');
+  await sideInputs.nth(0).fill('Alpha', act);
+  await sideInputs.nth(1).fill('Beta', act);
   await expect(sideInputs.nth(0)).toHaveValue('Alpha');
   await expect(sideInputs.nth(1)).toHaveValue('Beta');
   await expect(page.getByTestId('debate-create-submit')).toBeEnabled();
-  await page.getByTestId('debate-create-submit').click();
+  await page.getByTestId('debate-create-submit').click(act);
   const card = page.getByTestId('debate-card').filter({ hasText: title });
   await expect(card).toBeVisible();
-  await card.getByTestId('debate-open').click();
+  await card.getByTestId('debate-open').click(act);
   await expect(page.getByTestId('debate-side')).toHaveCount(2);
   await expect(page.getByTestId('debate-sides')).toContainText('Alpha');
 });

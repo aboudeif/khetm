@@ -522,17 +522,24 @@ pub fn HomePage() -> impl IntoView {
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let discovery: RwSignal<Option<DiscoveryResponse>> = RwSignal::new(None);
     let discovery_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    // Generation guard (not a loading guard): switching wall or
+    // category while a load is in flight must start a fresh load
+    // and ignore the stale response, never drop the switch.
+    let generation: RwSignal<u64> = RwSignal::new(0);
 
     let load: Callback<bool> = Callback::new(move |append: bool| {
-        if loading.get() {
-            return;
-        }
+        generation.update(|value| *value += 1);
+        let mine = generation.get();
         loading.set(true);
         let wall_value = wall.get();
         let category_value = category.get();
         let cursor = if append { next_cursor.get() } else { None };
         spawn_local(async move {
-            match fetch_feed(&wall_value, &category_value, cursor.as_deref()).await {
+            let result = fetch_feed(&wall_value, &category_value, cursor.as_deref()).await;
+            if generation.get() != mine {
+                return;
+            }
+            match result {
                 Ok(page) => {
                     error.set(None);
                     next_cursor.set(page.next_cursor);
