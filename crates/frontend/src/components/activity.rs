@@ -487,7 +487,7 @@ pub fn ActivityTimeline(file_id: Option<String>) -> AnyView {
                         <div class="dialog comments-dialog" role="dialog" aria-modal="true" aria-label=move || tr("activity.view_history") on:click=move |ev| ev.stop_propagation()>
                             <div class="dialog-header-row">
                                 <h2>{move || tr("activity.view_history")}</h2>
-                                <button type="button" class="btn btn-icon" autofocus aria-label=move || tr("common.close") on:click=move |_| history_modal_file.set(None)>
+                                <button type="button" class="btn btn-icon" aria-label=move || tr("common.close") on:click=move |_| history_modal_file.set(None)>
                                     <Icon kind="close" />
                                 </button>
                             </div>

@@ -124,11 +124,14 @@ Static audit + runtime assertions:
 5. **49 locale keys missing × 7 locales** — backfilled, see §2.
 6. **Dialogs never received focus, so Escape did not close
    them** (found by the new e2e test: the keydown handler sits
-   on the dialog element, but focus stayed on the opener).
-   The help dialog, the generic `Dialog` shell, the file
-   comments dialog and the activity-history dialog now focus
-   their close button on open; the latter two also gained the
-   `aria-label` they were missing.
+   on the dialog element, but focus stayed on the opener; the
+   `autofocus` attribute does not fire for dynamically
+   inserted elements). The help dialog now closes on a global
+   Escape listener (same pattern as the mobile drawer) and
+   moves focus to its close button on open; the generic
+   `Dialog` shell focuses its close button on mount (lightbox
+   pattern). The file-comments and activity-history dialogs
+   gained the `aria-label` they were missing.
 
 ## 4. Interaction / regression QA (plan §10)
 

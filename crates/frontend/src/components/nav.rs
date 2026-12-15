@@ -27,6 +27,7 @@ use crate::click_outside::use_click_outside;
 use crate::components::icons::{Icon, Logo};
 use crate::components::search::SearchBox;
 use crate::constants::PERCENT_SCALE;
+use crate::dom::focus_element_by_id;
 use crate::format::{format_short_date_ms, format_size};
 use crate::i18n::{available_locales, set_locale, tr, tr_params, use_locale};
 use crate::theme::{Theme, set_theme, use_theme};
@@ -125,6 +126,17 @@ pub fn Nav() -> AnyView {
     let menu_open: RwSignal<bool> = RwSignal::new(false);
     let notif_open: RwSignal<bool> = RwSignal::new(false);
     let help_open: RwSignal<bool> = RwSignal::new(false);
+    // UI-6: move focus into the help dialog when it opens (the
+    // autofocus attribute does not fire for dynamically inserted
+    // elements). Deferred a tick so the dialog is in the DOM.
+    Effect::new(move |_| {
+        if help_open.get() {
+            spawn_local(async move {
+                crate::api::sleep_ms(0).await;
+                focus_element_by_id("help-dialog-close");
+            });
+        }
+    });
     let mobile_nav_open: RwSignal<bool> = RwSignal::new(false);
     // Review-fix round item 14: the header grid icon opens
     // the apps launcher (3×3 grid) — the FL-50 Recent menu is
@@ -184,6 +196,10 @@ pub fn Nav() -> AnyView {
                 move |ev: web_sys::KeyboardEvent| {
                     if ev.key() == "Escape" {
                         mobile_nav_open.set(false);
+                        // UI-6: same for the help dialog — focus
+                        // stays on the opener button, so the
+                        // dialog's own keydown never sees Escape.
+                        help_open.set(false);
                     }
                 },
             );
@@ -964,7 +980,7 @@ pub fn Nav() -> AnyView {
                 >
                     <div class="dialog-header-row">
                         <h2>{move || tr("help.title")}</h2>
-                        <button type="button" class="btn btn-icon" autofocus aria-label=move || tr("common.close") on:click=move |_| help_open.set(false)>
+                        <button type="button" class="btn btn-icon" id="help-dialog-close" aria-label=move || tr("common.close") on:click=move |_| help_open.set(false)>
                             <Icon kind="close" />
                         </button>
                     </div>

@@ -47,6 +47,11 @@ pub fn Dialog(
     children: Children,
 ) -> impl IntoView {
     let close = on_close;
+    // UI-6: focus moves into the dialog on open so Escape and
+    // Tab land here, not on the opener behind the overlay.
+    Effect::new(move |_| {
+        focus_element_by_id("dialog-close-btn");
+    });
     view! {
         <div
             class="dialog-overlay"
@@ -66,7 +71,7 @@ pub fn Dialog(
             >
                 <div class="dialog-header-row">
                     <h2>{move || tr(title_key)}</h2>
-                    <button type="button" class="btn btn-icon" autofocus aria-label=move || tr("common.close") on:click=move |_| close.run(())>
+                    <button type="button" class="btn btn-icon" id="dialog-close-btn" aria-label=move || tr("common.close") on:click=move |_| close.run(())>
                         <Icon kind="close" />
                     </button>
                 </div>
@@ -1337,7 +1342,7 @@ pub fn NodeDialogs(
                         <div class="dialog comments-dialog" role="dialog" aria-modal="true" aria-label=file.name.clone() on:click=move |ev| ev.stop_propagation()>
                             <div class="dialog-header-row">
                                 <h2 dir="auto">{file.name.clone()}</h2>
-                                <button type="button" class="btn btn-icon" autofocus aria-label=move || tr("common.close") on:click=move |_| modals.comments_target.set(None)>
+                                <button type="button" class="btn btn-icon" aria-label=move || tr("common.close") on:click=move |_| modals.comments_target.set(None)>
                                     <Icon kind="close" />
                                 </button>
                             </div>
