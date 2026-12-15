@@ -345,7 +345,7 @@ fn SideInputs(sides: RwSignal<Vec<String>>) -> impl IntoView {
                 type="button"
                 class="btn btn-small"
                 data-testid="debate-side-add"
-                disabled=move || sides.get().len() >= 6
+                disabled={move || sides.get().len() >= 6}
                 on:click=move |_| sides.update(|labels| labels.push(String::new()))
             >
                 {move || tr("debates.side_add")}
