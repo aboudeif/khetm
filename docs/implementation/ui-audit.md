@@ -501,28 +501,32 @@ the corresponding UI phase; the frontend must not invent the data.
 
 ### UI-1 — Design system and application shell
 
-- [ ] Consolidate tokens in `styles.css` (semantic color, type,
+Done (PR #27; evidence `tests/e2e/shell.spec.ts`). Live/Debates/
+Contributions nav entries shipped with real listing pages in
+UI-5; no placeholder controls were ever added.
+
+- [x] Consolidate tokens in `styles.css` (semantic color, type,
       spacing, radius, shadow, focus, layout widths; documented
       breakpoint scale); remove hardcoded colors from shell and
       Stage 2–4 CSS where a token fits; remove violet chips/tiles;
       keep gold accent, light primary, dark theme functional.
-- [ ] Reorganize sidebar: primary Home, Discover (`/search`),
+- [x] Reorganize sidebar: primary Home, Discover (`/search`),
       Libraries, My Files, Live, Debates, Contributions; secondary
       Activity, Favorites, Shared with me, Recent, Documents,
       Images, Music, Videos, Trash, Settings. Brand → `/home`.
       Preserve search, notifications, launcher, account/language/
       theme, upload panel, storage summary (de-emphasized).
-- [ ] Live/Debates/Contributions have no pages yet: either real
+- [x] Live/Debates/Contributions have no pages yet: either real
       listing pages on the existing list endpoints, or defer the
       nav entries to UI-5. No placeholder/decorative controls.
       (Decision recorded in the UI-1 PR.)
-- [ ] Responsive: desktop sidebar+content(+rail), tablet compact
+- [x] Responsive: desktop sidebar+content(+rail), tablet compact
       rail with accessible names, mobile one column + bottom nav
       (primary) + drawer (secondary), no horizontal overflow,
       ≥44px touch targets, logical properties, RTL/LTR,
       reduced motion, visible focus.
-- [ ] New strings in all 9 locale files, key sets synchronized.
-- [ ] Playwright: desktop nav, mobile bottom nav, drawer, no
+- [x] New strings in all 9 locale files, key sets synchronized.
+- [x] Playwright: desktop nav, mobile bottom nav, drawer, no
       horizontal overflow, Arabic RTL, English LTR, keyboard focus.
 
 ### UI-2 — Feed and social interactions
@@ -564,7 +568,9 @@ record, decisions, and remaining contract gaps).
 
 ### UI-4 — Content-centric experiences
 
-- [ ] File preview/details connected to social layer: owner/
+Done (see `docs/implementation/ui-4-content.md`).
+
+- [x] File preview/details connected to social layer: owner/
       attribution, sharing mode + capabilities, related posts
       (`GET /posts?node_kind&node_id`), activity, comments,
       contributions, follow file, related live/debates
@@ -573,19 +579,24 @@ record, decisions, and remaining contract gaps).
 
 ### UI-5 — Live, debates, search, discover
 
-- [ ] Wrappers for all live/debate/contribution endpoints;
+Done (see `docs/implementation/ui-5-live-debates-search.md`).
+
+- [x] Wrappers for all live/debate/contribution endpoints;
       `/live`, `/live/:id`, `/debates`, `/debates/:id` pages
       (status, host/creator, participants, join/leave, messages/
       arguments, create/start/end/cancel, close/reopen; external
       join URL labelled external; no fake video).
-- [ ] Contribution list/detail/create/edit with provenance and
+- [x] Contribution list/detail/create/edit with provenance and
       rights; never imply upload proves ownership.
-- [ ] Unified search: typed renderers + navigation for all 8 hit
+- [x] Unified search: typed renderers + navigation for all 8 hit
       kinds; filters; loading state. Discovery rail links.
 
 ### UI-6 — Quality assurance
 
-- [ ] Desktop/tablet/mobile + ar RTL/en LTR visual review;
+Done (see `docs/implementation/ui-6-qa.md`; assertions, not
+screenshots — no local browser in that environment).
+
+- [x] Desktop/tablet/mobile + ar RTL/en LTR visual review;
       accessibility checks; regression coverage for upload/
       download, preview, sharing, file comments, favorites, trash,
       search, account/settings. Keep all existing tests.

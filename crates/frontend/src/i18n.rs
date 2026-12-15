@@ -482,6 +482,78 @@ mod tests {
         );
     }
 
+    /// Phase UI-6 localization QA: every locale's effective table
+    /// (base file + redesign additions, exactly what `tables()`
+    /// merges) must carry the same key set as English, with the
+    /// same `{placeholder}` names per key and no empty values.
+    /// This is the CI gate that keeps the nine locales
+    /// synchronized (plan §8); a new key added to one locale
+    /// only fails here.
+    #[test]
+    fn all_locales_have_identical_key_sets_and_placeholders() {
+        fn placeholders(value: &str) -> Vec<String> {
+            let mut names = Vec::new();
+            let mut rest = value;
+            while let Some(open) = rest.find('{') {
+                rest = &rest[open + 1..];
+                match rest.find('}') {
+                    Some(close) => {
+                        names.push(rest[..close].to_string());
+                        rest = &rest[close + 1..];
+                    }
+                    None => break,
+                }
+            }
+            names.sort();
+            names
+        }
+
+        let tables = tables();
+        let english = tables.get("en").expect("english table");
+        assert!(!english.is_empty());
+        for locale in available_locales() {
+            let table = tables
+                .get(locale.code())
+                .unwrap_or_else(|| panic!("missing table for {}", locale.code()));
+            let missing: Vec<&String> = english
+                .keys()
+                .filter(|key| !table.contains_key(*key))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{} is missing {} keys, e.g. {:?}",
+                locale.code(),
+                missing.len(),
+                &missing[..missing.len().min(5)]
+            );
+            let extra: Vec<&String> = table
+                .keys()
+                .filter(|key| !english.contains_key(*key))
+                .collect();
+            assert!(
+                extra.is_empty(),
+                "{} has {} keys English does not, e.g. {:?}",
+                locale.code(),
+                extra.len(),
+                &extra[..extra.len().min(5)]
+            );
+            for (key, english_value) in english {
+                let value = &table[key];
+                assert!(
+                    !value.trim().is_empty(),
+                    "{} has an empty value for {key}",
+                    locale.code()
+                );
+                assert_eq!(
+                    placeholders(value),
+                    placeholders(english_value),
+                    "{} placeholder mismatch for {key}",
+                    locale.code()
+                );
+            }
+        }
+    }
+
     #[test]
     fn params_leave_unknown_placeholders_untouched() {
         assert_eq!(

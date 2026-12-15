@@ -2207,11 +2207,20 @@ html[dir="rtl"] .selection-toolbar-floating { transform: translateX(50%); }
     inset-inline-start: 0;
     width: min(300px, 88vw);
     transform: translateX(-105%);
-    transition: transform 0.2s ease;
+    /* UI-6 a11y: a closed drawer must leave the tab order and the
+       accessibility tree, not just slide off-canvas. Visibility
+       flips after the slide-out so the close animation still
+       shows; opening restores it immediately. */
+    visibility: hidden;
+    transition: transform 0.2s ease, visibility 0s linear 0.2s;
     align-items: stretch;
   }
   html[dir="rtl"] .app-sidebar { transform: translateX(105%); }
-  .app-sidebar.mobile-open { transform: translateX(0); }
+  .app-sidebar.mobile-open {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform 0.2s ease;
+  }
   .app-sidebar.mobile-open .brand span,
   .app-sidebar.mobile-open .nav-links span,
   .app-sidebar.mobile-open .nav-section-heading,

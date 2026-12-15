@@ -580,9 +580,10 @@ pub fn HomePage() -> impl IntoView {
 
     view! {
         <section class="home-page" data-testid="home-page">
+            <h1 class="visually-hidden">{move || tr("nav.home")}</h1>
             <div class="feed-layout">
                 <div class="feed-main">
-                    <div class="feed-toggle" role="tablist">
+                    <div class="feed-toggle">
                         <button
                             type="button"
                             class="feed-toggle-btn"
@@ -604,7 +605,7 @@ pub fn HomePage() -> impl IntoView {
                             {move || tr("feed.following")}
                         </button>
                     </div>
-                    <div class="feed-tabs" role="tablist">
+                    <div class="feed-tabs">
                         <For each=move || CATEGORIES.to_vec() key=|c| c.to_string() let:cat>
                             {
                                 let cat_value = cat.to_string();
@@ -1280,7 +1281,7 @@ pub fn SearchPage() -> impl IntoView {
                     }}
                 </button>
             </div>
-            <div class="feed-tabs" role="tablist">
+            <div class="feed-tabs">
                 <For each=move || SEARCH_TYPES.to_vec() key=|t| t.to_string() let:kind>
                     {
                         let kind_value = kind.to_string();
