@@ -508,7 +508,6 @@ pub fn SettingsPage() -> AnyView {
     // tab-gating bug); Sync and Advanced are real tabs with real
     // content. The predicates are exact matches — each tab shows
     // its own main column, never a blend.
-    let show_general = move || active_tab.get() == "general";
     let show_compression = move || active_tab.get() == "compression";
     let show_storage = move || active_tab.get() == "storage";
     let show_sync = move || active_tab.get() == "sync";
@@ -930,8 +929,7 @@ pub fn SettingsPage() -> AnyView {
                     // Review-fix round item 11: the main column
                     // switches per tab; the side column (Storage
                     // card) stays always visible.
-                    <Show when=show_general fallback=|| view! { <></> }>
-                        {move || view! {
+                    {move || if active_tab.get() == "general" { view! {
         <div class="settings-general-group">
                         <article class="settings-card" id="general">
                             <div class="settings-card-header">
@@ -1020,8 +1018,7 @@ pub fn SettingsPage() -> AnyView {
                             </div>
                         </article>
                         </div>
-        }}
-                    </Show>
+        }.into_any() } else { ().into_any() }}
 
                     <Show when=show_storage fallback=|| view! { <></> }>
                         {move || storage_card("storage-main")}
