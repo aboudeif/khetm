@@ -929,8 +929,12 @@ pub fn SettingsPage() -> AnyView {
                     // Review-fix round item 11: the main column
                     // switches per tab; the side column (Storage
                     // card) stays always visible.
-                    {move || if active_tab.get() == "general" { view! {
-        <div class="settings-general-group">
+                    <div
+                        class="settings-general-group"
+                        style:display=move || {
+                            if active_tab.get() == "general" { "flex" } else { "none" }
+                        }
+                    >
                         <article class="settings-card" id="general">
                             <div class="settings-card-header">
                                 <span class="settings-card-icon"><Icon kind="language" /></span>
@@ -1017,8 +1021,7 @@ pub fn SettingsPage() -> AnyView {
                                 </button>
                             </div>
                         </article>
-                        </div>
-        }.into_any() } else { ().into_any() }}
+                    </div>
 
                     <Show when=show_storage fallback=|| view! { <></> }>
                         {move || storage_card("storage-main")}

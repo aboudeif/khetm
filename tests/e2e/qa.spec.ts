@@ -354,6 +354,11 @@ test('settings regression: language, theme, notifications and security tabs', as
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(String(error)));
   await loginAsNewUser(page);
   await page.goto('/settings');
   await expect(page.getByTestId('settings-page')).toBeVisible();
@@ -368,7 +373,10 @@ test('settings regression: language, theme, notifications and security tabs', as
   const domSnapshot = await page.evaluate(
     () => document.querySelector('.settings-main-col')?.innerHTML.slice(0, 1500) ?? 'no main col',
   );
-  await expect(languageSelect, `main column DOM: ${domSnapshot}`).toBeVisible();
+  await expect(
+    languageSelect,
+    `main column DOM: ${domSnapshot} console: ${consoleErrors.join(' | ')}`,
+  ).toBeVisible();
   await languageSelect.selectOption('ar');
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
   await languageSelect.selectOption('en');
