@@ -55,6 +55,8 @@ pub struct Stream4App {
     pub dir: PathBuf,
 }
 
+static TEST_DIR_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Build a fresh app + database in a unique temp directory, with the
 /// Stream 4 routes merged and the test-only auth middleware mounted.
 pub async fn stream4_app() -> Stream4App {
@@ -62,7 +64,11 @@ pub async fn stream4_app() -> Stream4App {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("open-drive-stream4-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!(
+        "open-drive-stream4-test-{}-{nanos}-{}",
+        std::process::id(),
+        TEST_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();

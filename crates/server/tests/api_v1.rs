@@ -49,12 +49,18 @@ struct ApiV1App {
     dir: PathBuf,
 }
 
+static TEST_DIR_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 async fn test_app() -> ApiV1App {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("open-drive-api-v1-test-{nanos}"));
+    let dir = std::env::temp_dir().join(format!(
+        "open-drive-api-v1-test-{}-{nanos}-{}",
+        std::process::id(),
+        TEST_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let db_path = dir.join("test.db");
     let mut vars = HashMap::new();
