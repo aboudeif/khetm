@@ -18,14 +18,15 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
     ApiError, ContributionItem, DebateItem, LiveSessionItem, PostDetailItem, ReactionCountItem,
-    create_debate, create_live_session, fetch_contributions, list_node_debates,
-    list_node_live_sessions, list_node_posts,
+    create_debate, create_live_session, list_contributions_page, list_node_debates_page,
+    list_node_live_sessions_page, list_posts_page, use_session, use_session_resolved,
 };
 use crate::components::contributions::{ContributionForm, ContributionFormMode};
 use crate::components::icons::Icon;
 use crate::components::social::{
     AttachmentPreview, PersonIdentity, ReactionControl, ReportButton, comment_count_label,
 };
+use crate::components::states::{EmptyState, ErrorState, LoadMore, LoadingState, SignInPrompt};
 use crate::format::{format_datetime_ms, format_relative_now_ms};
 use crate::i18n::{tr, tr_params};
 use crate::pages::feed::PostComposer;
@@ -74,24 +75,19 @@ fn SectionStates(
     #[prop(into)] on_retry: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <Show when=move || loading.get() fallback=|| view! { <></> }>
-            <p class="hint" role="status">{move || tr("common.loading")}</p>
+        <Show when=move || loading.get() && is_empty.get() fallback=|| view! { <></> }>
+            <LoadingState />
         </Show>
-        <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-            <div class="list-error">
-                <p class="error" role="alert">
-                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
-                </p>
-                <button type="button" class="btn btn-small" on:click=move |_| on_retry.run(())>
-                    {move || tr("common.retry")}
-                </button>
-            </div>
-        </Show>
+        {move || {
+            error.get().map(|err| {
+                view! { <ErrorState error=err on_retry=on_retry /> }
+            })
+        }}
         <Show
             when=move || !loading.get() && error.get().is_none() && is_empty.get()
             fallback=|| view! { <></> }
         >
-            <p class="hint">{move || tr(empty_key)}</p>
+            <EmptyState message_key=empty_key />
         </Show>
     }
 }
@@ -126,10 +122,23 @@ fn RelatedPostCard(post: PostDetailItem) -> impl IntoView {
     view! {
         <article class="feed-card" data-testid="related-post">
             <header class="feed-card-header">
-                <PersonIdentity
-                    user_id=post.author_id.clone()
-                    name=post.author_name.clone()
-                />
+                {match post.author_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity
+                            user_id=post.author_id.clone()
+                            name=post.author_name.clone()
+                            avatar_url=url
+                        />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <PersonIdentity
+                            user_id=post.author_id.clone()
+                            name=post.author_name.clone()
+                        />
+                    }
+                    .into_any(),
+                }}
                 <p class="feed-meta">
                     <time title=format_datetime_ms(post.created_at)>
                         {format_relative_now_ms(post.created_at)}
@@ -170,44 +179,80 @@ pub fn RelatedPostsSection(node_kind: String, node_id: String) -> impl IntoView 
     let items: RwSignal<Vec<PostDetailItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let load_kind = node_kind.clone();
     let load_id = node_id.clone();
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
         let kind = load_kind.clone();
         let id = load_id.clone();
         loading.set(true);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match list_node_posts(&kind, &id).await {
-                Ok(found) => {
+            match list_posts_page(Some(&kind), Some(&id), token.as_deref()).await {
+                Ok(page) => {
                     error.set(None);
-                    items.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
     view! {
         <section class="content-section" data-testid="content-posts">
             <SectionHeader title_key="content.related_posts" />
-            <PostComposer
-                node_kind=node_kind.clone()
-                node_id=node_id.clone()
-                on_published=Callback::new(move |()| load.run(()))
-            />
+            <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                <SignInPrompt message_key="auth.sign_in_to_post" />
+            </Show>
+            <Show when=move || !anonymous.get() fallback=|| view! { <></> }>
+                <PostComposer
+                    node_kind=node_kind.clone()
+                    node_id=node_id.clone()
+                    on_published=Callback::new(move |()| load.run(false))
+                />
+            </Show>
             <SectionStates
                 loading=loading
                 error=error
                 is_empty=Signal::derive(move || items.get().is_empty())
                 empty_key="content.posts_empty"
-                on_retry=load
+                on_retry=reload
             />
             <div class="feed-list">
                 <For each=move || items.get() key=|post| post.id.clone() let:post>
                     <RelatedPostCard post=post />
                 </For>
             </div>
+            <LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="content-posts-load-more"
+            />
         </section>
     }
 }
@@ -239,10 +284,23 @@ fn ContributionRow(item: ContributionItem) -> impl IntoView {
                 <p class="feed-meta" dir="auto">{item.body.clone()}</p>
             })}
             <p class="feed-meta">
-                <PersonIdentity
-                    user_id=item.author_id.clone()
-                    name=item.author_name.clone()
-                />
+                {match item.author_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity
+                            user_id=item.author_id.clone()
+                            name=item.author_name.clone()
+                            avatar_url=url
+                        />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <PersonIdentity
+                            user_id=item.author_id.clone()
+                            name=item.author_name.clone()
+                        />
+                    }
+                    .into_any(),
+                }}
                 {" · "}
                 <time title=format_datetime_ms(item.created_at)>
                     {format_relative_now_ms(item.created_at)}
@@ -277,33 +335,61 @@ pub fn ContributionsSection(node_kind: String, node_id: String) -> impl IntoView
     let items: RwSignal<Vec<ContributionItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let load_kind = node_kind.clone();
     let load_id = node_id.clone();
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
         let kind = load_kind.clone();
         let id = load_id.clone();
         loading.set(true);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match fetch_contributions(&kind, &id).await {
-                Ok(found) => {
+            match list_contributions_page(None, Some(&kind), Some(&id), token.as_deref()).await {
+                Ok(page) => {
                     error.set(None);
-                    items.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
     let creating: RwSignal<bool> = RwSignal::new(false);
-    let preset_kind = node_kind.clone();
-    let preset_id = node_id.clone();
+    let preset_kind = StoredValue::new(node_kind.clone());
+    let preset_id = StoredValue::new(node_id.clone());
     view! {
         <section class="content-section" data-testid="content-contributions">
             <SectionHeader
                 title_key="contributions.title"
                 see_all_href="/contributions"
             />
+            <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                <SignInPrompt message_key="auth.sign_in_to_contribute" />
+            </Show>
+            <Show when=move || !anonymous.get() fallback=|| view! { <></> }>
             <button
                 type="button"
                 class="btn btn-small"
@@ -317,31 +403,39 @@ pub fn ContributionsSection(node_kind: String, node_id: String) -> impl IntoView
                 <ContributionForm
                     mode=ContributionFormMode::Create {
                         preset: Some((
-                            preset_kind.clone(),
-                            preset_id.clone(),
+                            preset_kind.get_value(),
+                            preset_id.get_value(),
                             String::new(),
                         )),
                     }
                     test_prefix="content-contribution-create"
                     on_saved=Callback::new(move |_: ContributionItem| {
                         creating.set(false);
-                        load.run(());
+                        load.run(false);
                     })
                     on_cancel=Callback::new(move |()| creating.set(false))
                 />
+            </Show>
             </Show>
             <SectionStates
                 loading=loading
                 error=error
                 is_empty=Signal::derive(move || items.get().is_empty())
                 empty_key="content.contributions_empty"
-                on_retry=load
+                on_retry=reload
             />
             <div class="feed-list">
                 <For each=move || items.get() key=|item| item.id.clone() let:item>
                     <ContributionRow item=item />
                 </For>
             </div>
+            <LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="content-contributions-load-more"
+            />
         </section>
     }
 }
@@ -486,10 +580,23 @@ fn LiveRow(item: LiveSessionItem) -> impl IntoView {
                 <p class="feed-meta" dir="auto">{item.description.clone()}</p>
             })}
             <p class="feed-meta">
-                <PersonIdentity
-                    user_id=item.host_id.clone()
-                    name=item.host_name.clone()
-                />
+                {match item.host_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity
+                            user_id=item.host_id.clone()
+                            name=item.host_name.clone()
+                            avatar_url=url
+                        />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <PersonIdentity
+                            user_id=item.host_id.clone()
+                            name=item.host_name.clone()
+                        />
+                    }
+                    .into_any(),
+                }}
                 {" · "}
                 {move || tr_params("live.viewers_count", &[("count", viewers.as_str())])}
                 {scheduled.map(|when| view! {
@@ -524,28 +631,56 @@ fn LiveRow(item: LiveSessionItem) -> impl IntoView {
 
 /// Live sessions associated with the node + create entry point.
 #[component]
-pub fn LiveSection(node_kind: String, node_id: String) -> impl IntoView {
+pub fn LiveSection(
+    node_kind: String,
+    node_id: String,
+    #[prop(optional)] can_create: bool,
+) -> impl IntoView {
     let items: RwSignal<Vec<LiveSessionItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let load_kind = node_kind.clone();
     let load_id = node_id.clone();
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
         let kind = load_kind.clone();
         let id = load_id.clone();
         loading.set(true);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match list_node_live_sessions(&kind, &id).await {
-                Ok(found) => {
+            match list_node_live_sessions_page(&kind, &id, token.as_deref()).await {
+                Ok(page) => {
                     error.set(None);
-                    items.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
     let create_kind = node_kind.clone();
     let create_id = node_id.clone();
     let on_submit = Callback::new(
@@ -557,7 +692,7 @@ pub fn LiveSection(node_kind: String, node_id: String) -> impl IntoView {
                     .await
                     .map(|_| ());
                 if result.is_ok() {
-                    load.run(());
+                    load.run(false);
                 }
                 done.run(result);
             });
@@ -566,24 +701,41 @@ pub fn LiveSection(node_kind: String, node_id: String) -> impl IntoView {
     view! {
         <section class="content-section" data-testid="content-live">
             <SectionHeader title_key="live.title" see_all_href="/live" />
-            <CreateEntryForm
-                test_prefix="content-live-create"
-                title_key="content.live_create"
-                submit_key="content.live_create_submit"
-                on_submit=on_submit
-            />
+            <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                <SignInPrompt message_key="auth.sign_in_to_broadcast" />
+            </Show>
+            <Show when=move || !anonymous.get() && !can_create fallback=|| view! { <></> }>
+                <p class="hint" data-testid="content-live-unavailable">
+                    {move || tr("content.broadcast_unavailable")}
+                </p>
+            </Show>
+            <Show when=move || !anonymous.get() && can_create fallback=|| view! { <></> }>
+                <CreateEntryForm
+                    test_prefix="content-live-create"
+                    title_key="content.live_create"
+                    submit_key="content.live_create_submit"
+                    on_submit=on_submit
+                />
+            </Show>
             <SectionStates
                 loading=loading
                 error=error
                 is_empty=Signal::derive(move || items.get().is_empty())
                 empty_key="content.live_empty"
-                on_retry=load
+                on_retry=reload
             />
             <div class="feed-list">
                 <For each=move || items.get() key=|item| item.id.clone() let:item>
                     <LiveRow item=item />
                 </For>
             </div>
+            <LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="content-live-load-more"
+            />
         </section>
     }
 }
@@ -604,10 +756,23 @@ fn DebateRow(item: DebateItem) -> impl IntoView {
                 <p class="feed-meta" dir="auto">{item.description.clone()}</p>
             })}
             <p class="feed-meta">
-                <PersonIdentity
-                    user_id=item.creator_id.clone()
-                    name=item.creator_name.clone()
-                />
+                {match item.creator_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity
+                            user_id=item.creator_id.clone()
+                            name=item.creator_name.clone()
+                            avatar_url=url
+                        />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <PersonIdentity
+                            user_id=item.creator_id.clone()
+                            name=item.creator_name.clone()
+                        />
+                    }
+                    .into_any(),
+                }}
                 {" · "}
                 {move || tr_params(
                     "debates.meta",
@@ -632,28 +797,56 @@ fn DebateRow(item: DebateItem) -> impl IntoView {
 
 /// Debates associated with the node + create entry point.
 #[component]
-pub fn DebatesSection(node_kind: String, node_id: String) -> impl IntoView {
+pub fn DebatesSection(
+    node_kind: String,
+    node_id: String,
+    #[prop(optional)] can_create: bool,
+) -> impl IntoView {
     let items: RwSignal<Vec<DebateItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let load_kind = node_kind.clone();
     let load_id = node_id.clone();
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
         let kind = load_kind.clone();
         let id = load_id.clone();
         loading.set(true);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match list_node_debates(&kind, &id).await {
-                Ok(found) => {
+            match list_node_debates_page(&kind, &id, token.as_deref()).await {
+                Ok(page) => {
                     error.set(None);
-                    items.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
     let create_kind = node_kind.clone();
     let create_id = node_id.clone();
     let on_submit = Callback::new(
@@ -665,7 +858,7 @@ pub fn DebatesSection(node_kind: String, node_id: String) -> impl IntoView {
                     .await
                     .map(|_| ());
                 if result.is_ok() {
-                    load.run(());
+                    load.run(false);
                 }
                 done.run(result);
             });
@@ -674,24 +867,41 @@ pub fn DebatesSection(node_kind: String, node_id: String) -> impl IntoView {
     view! {
         <section class="content-section" data-testid="content-debates">
             <SectionHeader title_key="debates.title" see_all_href="/debates" />
-            <CreateEntryForm
-                test_prefix="content-debate-create"
-                title_key="content.debate_create"
-                submit_key="content.debate_create_submit"
-                on_submit=on_submit
-            />
+            <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                <SignInPrompt message_key="auth.sign_in_to_debate" />
+            </Show>
+            <Show when=move || !anonymous.get() && !can_create fallback=|| view! { <></> }>
+                <p class="hint" data-testid="content-debate-unavailable">
+                    {move || tr("content.debate_unavailable")}
+                </p>
+            </Show>
+            <Show when=move || !anonymous.get() && can_create fallback=|| view! { <></> }>
+                <CreateEntryForm
+                    test_prefix="content-debate-create"
+                    title_key="content.debate_create"
+                    submit_key="content.debate_create_submit"
+                    on_submit=on_submit
+                />
+            </Show>
             <SectionStates
                 loading=loading
                 error=error
                 is_empty=Signal::derive(move || items.get().is_empty())
                 empty_key="content.debates_empty"
-                on_retry=load
+                on_retry=reload
             />
             <div class="feed-list">
                 <For each=move || items.get() key=|item| item.id.clone() let:item>
                     <DebateRow item=item />
                 </For>
             </div>
+            <LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="content-debates-load-more"
+            />
         </section>
     }
 }

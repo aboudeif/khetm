@@ -17,7 +17,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
     ApiError, ContributionItem, delete_contribution, get_contribution, get_file,
-    list_contributions_by_kind, use_session,
+    list_contributions_page, use_session,
 };
 use crate::components::content_social::contribution_kind_key;
 use crate::components::contributions::{
@@ -41,29 +41,50 @@ pub fn ContributionsPage() -> impl IntoView {
     let kind: RwSignal<String> = RwSignal::new("all".to_string());
     let creating: RwSignal<bool> = RwSignal::new(false);
     let generation: RwSignal<u64> = RwSignal::new(0);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
 
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
         generation.update(|value| *value += 1);
         let mine = generation.get();
-        let kind_value = kind.get();
+        let filter_value = kind.get();
+        let token = if append { next_token.get() } else { None };
         loading.set(true);
         spawn_local(async move {
-            let filter = (kind_value != "all").then_some(kind_value.as_str());
-            let result = list_contributions_by_kind(filter).await;
+            let filter = (filter_value != "all").then_some(filter_value.as_str());
+            let result = list_contributions_page(filter, None, None, token.as_deref()).await;
             if generation.get() != mine {
                 return;
             }
             match result {
-                Ok(found) => {
+                Ok(page) => {
                     error.set(None);
-                    items.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
 
     let filters: Vec<(&'static str, &'static str)> = std::iter::once(("all", "feed.category.all"))
         .chain(
@@ -91,6 +112,8 @@ pub fn ContributionsPage() -> impl IntoView {
                     type="button"
                     class="btn btn-primary"
                     data-testid="contribution-create-open"
+                    disabled=move || anonymous.get()
+                    title=move || if anonymous.get() { tr("auth.sign_in_to_contribute") } else { String::new() }
                     aria-expanded=move || creating.get().to_string()
                     on:click=move |_| creating.update(|open| *open = !*open)
                 >
@@ -103,7 +126,7 @@ pub fn ContributionsPage() -> impl IntoView {
                     test_prefix="contribution-create"
                     on_saved=Callback::new(move |_: ContributionItem| {
                         creating.set(false);
-                        load.run(());
+                        load.run(false);
                     })
                     on_cancel=Callback::new(move |()| creating.set(false))
                 />
@@ -112,20 +135,30 @@ pub fn ContributionsPage() -> impl IntoView {
                 options=filters
                 value=kind
                 test_prefix="contribution-filter"
-                on_change=Callback::new(move |_| load.run(()))
+                on_change=Callback::new(move |_| load.run(false))
             />
             <ListStates
                 loading=loading
                 error=error
                 is_empty=Signal::derive(move || items.get().is_empty())
                 empty_key="contributions.empty"
-                on_retry=load
+                on_retry=reload
             />
+            <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                <crate::components::states::SignInPrompt message_key="auth.sign_in_to_contribute" />
+            </Show>
             <div class="feed-list">
                 <For each=move || items.get() key=|item| item.id.clone() let:item>
                     <ContributionCard item=item />
                 </For>
             </div>
+            <crate::components::states::LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="contributions-load-more"
+            />
         </section>
     }
 }
@@ -234,10 +267,23 @@ fn ContributionDetailBody(
                 <div>
                     <dt>{move || tr("contributions.contributor")}</dt>
                     <dd>
-                        <PersonIdentity
-                            user_id=item.author_id.clone()
-                            name=item.author_name.clone()
-                        />
+                        {match item.author_avatar_url.clone() {
+                            Some(url) => view! {
+                                <PersonIdentity
+                                    user_id=item.author_id.clone()
+                                    name=item.author_name.clone()
+                                    avatar_url=url
+                                />
+                            }
+                            .into_any(),
+                            None => view! {
+                                <PersonIdentity
+                                    user_id=item.author_id.clone()
+                                    name=item.author_name.clone()
+                                />
+                            }
+                            .into_any(),
+                        }}
                     </dd>
                 </div>
                 <div>
@@ -284,6 +330,7 @@ fn ContributionDetailBody(
                 </div>
             </dl>
             <p class="feed-meta">{move || tr("contributions.ownership_note")}</p>
+            <p class="hint">{move || tr("rights.declaration_not_proof")}</p>
             {attachment.map(|attachment| view! {
                 <AttachmentPreview attachment=attachment />
             })}

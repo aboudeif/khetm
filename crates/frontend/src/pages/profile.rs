@@ -25,8 +25,9 @@ use leptos_router::hooks::use_params_map;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
-    ApiError, FollowTargetItem, PublicProfileItem, block_user, get_public_profile, list_followers,
-    list_my_blocks, list_my_following, unblock_user, update_my_profile,
+    ApiError, FollowTargetItem, PublicProfileItem, block_user, get_public_profile,
+    list_followers_page, list_my_blocks, list_my_following_page, unblock_user, update_my_profile,
+    use_session,
 };
 use crate::components::icons::Icon;
 use crate::components::social::{ActorAvatar, FollowButton, PersonIdentity, ReportButton};
@@ -331,7 +332,12 @@ fn BlockButton(
 ) -> impl IntoView {
     let pending: RwSignal<bool> = RwSignal::new(false);
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
+    let user_id = StoredValue::new(user_id);
     view! {
+        <Show when=move || anonymous.get() fallback=move || view! {
         <span class="follow-button-wrap">
             <button
                 type="button"
@@ -347,7 +353,7 @@ fn BlockButton(
                     error.set(None);
                     notice.set(None);
                     let was_blocked = blocked.get();
-                    let user_id = user_id.clone();
+                    let user_id = user_id.get_value();
                     spawn_local(async move {
                         let result = if was_blocked {
                             unblock_user(&user_id).await
@@ -383,6 +389,11 @@ fn BlockButton(
                 </span>
             </Show>
         </span>
+        }>
+            <a class="btn btn-small" href="/login" data-testid="profile-block-sign-in">
+                {move || tr("trust.block")}
+            </a>
+        </Show>
     }
 }
 
@@ -485,7 +496,7 @@ fn ProfileEditForm(
     }
 }
 
-/// Followers of one user (`/users/:id/followers`).
+/// Followers of one user (`/users/:id/followers`), cursor-paginated.
 #[component]
 pub fn FollowersPage() -> impl IntoView {
     let params = use_params_map();
@@ -493,68 +504,95 @@ pub fn FollowersPage() -> impl IntoView {
     let followers: RwSignal<Vec<FollowTargetItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(true);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
-    let followers_generation = Arc::new(AtomicU64::new(0));
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let generation: RwSignal<u64> = RwSignal::new(0);
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        let Some(id) = user_id.get_untracked() else {
+            return;
+        };
+        if append && (loading.get() || next_token.get().is_none()) {
+            return;
+        }
+        generation.update(|v| *v += 1);
+        let mine = generation.get();
+        let token = if append { next_token.get() } else { None };
+        loading.set(true);
+        spawn_local(async move {
+            match list_followers_page(&id, token.as_deref()).await {
+                Ok(page) => {
+                    if generation.get() != mine {
+                        return;
+                    }
+                    error.set(None);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        followers.update(|cur| {
+                            for item in page.items {
+                                if !cur.iter().any(|seen| seen.target_id == item.target_id) {
+                                    cur.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        followers.set(page.items);
+                    }
+                    has_items.set(!followers.get().is_empty());
+                }
+                Err(err) => {
+                    if generation.get() == mine {
+                        error.set(Some(err));
+                    }
+                }
+            }
+            if generation.get() == mine {
+                loading.set(false);
+            }
+        });
+    });
     Effect::new(move |_| {
-        if let Some(id) = user_id.get() {
-            loading.set(true);
-            let generation = followers_generation.clone();
-            let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
-            spawn_local(async move {
-                match list_followers(&id).await {
-                    Ok(items) => {
-                        if generation.load(Ordering::SeqCst) == mine {
-                            error.set(None);
-                            followers.set(items);
-                        }
-                    }
-                    Err(err) => {
-                        if generation.load(Ordering::SeqCst) == mine {
-                            error.set(Some(err));
-                        }
-                    }
-                }
-                if generation.load(Ordering::SeqCst) == mine {
-                    loading.set(false);
-                }
-            });
+        if user_id.get().is_some() {
+            load.run(false);
         }
     });
     view! {
         <section class="profile-page" data-testid="followers-page">
             <h1>{move || tr("social.followers")}</h1>
             <ErrorBanner error=error />
-            <Show when=move || loading.get() fallback=|| view! { <></> }>
-                <p class="hint" role="status">
-                    {move || tr("common.loading")}
-                </p>
+            <Show when=move || loading.get() && followers.get().is_empty() fallback=|| view! { <></> }>
+                <crate::components::states::LoadingState />
             </Show>
             <Show
-                when=move || !loading.get() && followers.get().is_empty()
+                when=move || !loading.get() && followers.get().is_empty() && error.get().is_none()
                 fallback=|| view! { <></> }
             >
-                <div class="empty-state-card">
-                    <Icon kind="library" />
-                    <p>{move || tr("social.followers_empty")}</p>
-                </div>
+                <crate::components::states::EmptyState message_key="social.followers_empty" />
             </Show>
             <div class="feed-list">
                 {move || {
-                    followers
-                        .get()
-                        .into_iter()
-                        .map(|follower| {
-                            view! {
-                                <article class="feed-card" data-testid="follower-row">
-                                    <PersonIdentity
-                                        user_id=follower.target_id.clone()
-                                        name=follower.name.clone()
-                                    />
-                                </article>
-                            }
-                        })
-                        .collect_view()
+                    followers.get().into_iter().map(|follower| {
+                        view! {
+                            <article class="feed-card" data-testid="follower-row">
+                                {match follower.avatar_url.clone() {
+                                    Some(url) => view! {
+                                        <PersonIdentity user_id=follower.target_id.clone() name=follower.name.clone() avatar_url=url />
+                                    }.into_any(),
+                                    None => view! {
+                                        <PersonIdentity user_id=follower.target_id.clone() name=follower.name.clone() />
+                                    }.into_any(),
+                                }}
+                            </article>
+                        }
+                    }).collect_view()
                 }}
             </div>
+            <crate::components::states::LoadMore
+                has_more=has_more loading=loading has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="followers-load-more"
+            />
         </section>
     }
 }
@@ -569,31 +607,59 @@ pub fn FollowingPage() -> impl IntoView {
     let following: RwSignal<Vec<FollowTargetItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(true);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
-    let following_generation = Arc::new(AtomicU64::new(0));
-    Effect::new(move |_| {
-        let kind = filter.get();
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let generation: RwSignal<u64> = RwSignal::new(0);
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if append && (loading.get() || next_token.get().is_none()) {
+            return;
+        }
+        generation.update(|v| *v += 1);
+        let mine = generation.get();
+        let kind = filter.get_untracked();
+        let token = if append { next_token.get() } else { None };
         loading.set(true);
-        let generation = following_generation.clone();
-        let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_local(async move {
             let kind_filter = (kind != "all").then_some(kind.as_str());
-            match list_my_following(kind_filter).await {
-                Ok(items) => {
-                    if generation.load(Ordering::SeqCst) == mine {
-                        error.set(None);
-                        following.set(items);
+            match list_my_following_page(kind_filter, token.as_deref()).await {
+                Ok(page) => {
+                    if generation.get() != mine {
+                        return;
                     }
+                    error.set(None);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        following.update(|cur| {
+                            for item in page.items {
+                                if !cur.iter().any(|seen| {
+                                    seen.target_kind == item.target_kind
+                                        && seen.target_id == item.target_id
+                                }) {
+                                    cur.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        following.set(page.items);
+                    }
+                    has_items.set(!following.get().is_empty());
                 }
                 Err(err) => {
-                    if generation.load(Ordering::SeqCst) == mine {
+                    if generation.get() == mine {
                         error.set(Some(err));
                     }
                 }
             }
-            if generation.load(Ordering::SeqCst) == mine {
+            if generation.get() == mine {
                 loading.set(false);
             }
         });
+    });
+    Effect::new(move |_| {
+        let _ = filter.get();
+        load.run(false);
     });
     view! {
         <section class="profile-page" data-testid="following-page">
@@ -655,6 +721,11 @@ pub fn FollowingPage() -> impl IntoView {
                         .collect_view()
                 }}
             </div>
+            <crate::components::states::LoadMore
+                has_more=has_more loading=loading has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="following-load-more"
+            />
         </section>
     }
 }
@@ -668,13 +739,14 @@ fn FollowingRow(target: FollowTargetItem) -> impl IntoView {
             <span class="feed-kind-chip">{move || tr(&kind_key)}</span>
             {" "}
             {match target.target_kind.as_str() {
-                "user" => view! {
-                    <PersonIdentity
-                        user_id=target.target_id.clone()
-                        name=target.name.clone()
-                    />
+                "user" => match target.avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity user_id=target.target_id.clone() name=target.name.clone() avatar_url=url />
+                    }.into_any(),
+                    None => view! {
+                        <PersonIdentity user_id=target.target_id.clone() name=target.name.clone() />
+                    }.into_any(),
                 }
-                    .into_any(),
                 "library" => view! {
                     <a href=format!("/libraries/{}", target.target_id) dir="auto">
                         {target.name.clone()}

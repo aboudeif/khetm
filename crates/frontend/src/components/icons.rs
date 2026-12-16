@@ -20,6 +20,11 @@ fn icon_paths(kind: &str) -> (&'static str, bool) {
             false,
         ),
         "comments" => ("M4 5h16v11H9l-5 4V5z", false),
+        "flag" => ("M5 21V4m0 1h11l-2.5 3.5L16 12H5", false),
+        "graph" => (
+            "M6 6a2.5 2.5 0 1 0 0-.01M18 8a2.5 2.5 0 1 0 0-.01M12 18a2.5 2.5 0 1 0 0-.01M8 7l7.5.5M7 8.5l3.5 7M16.5 10l-3 5.5",
+            false,
+        ),
         "rename" => ("M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1z", false),
         "move" => (
             "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7zM12 11v6m0 0l-2-2m2 2l2-2",

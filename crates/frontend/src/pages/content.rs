@@ -13,19 +13,21 @@
 //! metadata), capabilities render exactly as reported, and every
 //! section list is visibility-filtered by its endpoint.
 //!
-//! Backend gaps are documented in
-//! `docs/implementation/ui-4-content.md` (no libraries-referencing
-//! endpoint, related posts match association only, no owner name
-//! on the node DTO, folder comments/activity are file-only).
+//! Wave 1 closed the old backend gaps: the node DTO carries
+//! owner identity, follow state and follower count, related
+//! posts include attachment-associated posts, and
+//! `GET /nodes/{kind}/{id}/libraries` powers the In Libraries
+//! section and the relationship map. Folder comments/activity
+//! remain file-only (unresolved product decision).
 
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
-    ApiError, Capabilities, FileItem, PublicProfileItem, add_favorite, add_favorite_folder,
-    get_file, get_public_profile, list_my_following, remove_favorite, remove_favorite_folder,
-    use_session,
+    ApiError, Capabilities, FileItem, LibrarySummaryItem, add_favorite, add_favorite_folder,
+    get_file, list_node_libraries, remove_favorite, remove_favorite_folder, use_session,
+    use_session_resolved,
 };
 use crate::components::activity::ActivityTimeline;
 use crate::components::comments::CommentsPanel;
@@ -34,12 +36,14 @@ use crate::components::content_social::{
 };
 use crate::components::dialogs::{DocumentPreview, NodeDetailsGrid};
 use crate::components::icons::Icon;
+use crate::components::relationship_map::{MapNode, RelationshipMap};
 use crate::components::share_dialog::RightsSection;
 use crate::components::social::{
     FollowButton, PersonIdentity, ReportButton, file_icon_kind, file_type_badge, sharing_mode_label,
 };
+use crate::components::states::{EmptyState, ErrorState, LoadMore, LoadingState};
 use crate::format::format_size;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_params};
 
 /// Locale keys for the capabilities the server reports as
 /// available. Read is always present: the DTO only loads for a
@@ -52,6 +56,15 @@ pub fn capability_keys(capabilities: &Capabilities) -> Vec<&'static str> {
     }
     if capabilities.can_comment {
         keys.push("content.capability.comment");
+    }
+    if capabilities.can_broadcast {
+        keys.push("content.capability.broadcast");
+    }
+    if capabilities.can_debate {
+        keys.push("content.capability.debate");
+    }
+    if capabilities.can_print {
+        keys.push("content.capability.print");
     }
     if capabilities.can_favorite {
         keys.push("content.capability.favorite");
@@ -169,24 +182,187 @@ fn ContentBody(node: FileItem) -> impl IntoView {
     let debates_id = node.id.clone();
     let comments_id = node.id.clone();
     let activity_id = node.id.clone();
+    let libraries_kind = node_kind.clone();
+    let libraries_id = node.id.clone();
+    let map_node = node.clone();
+    let can_broadcast = node.capabilities.can_broadcast;
+    let can_debate = node.capabilities.can_debate;
     view! {
         <ContentHeader node=header_node.get_value() />
         <ContentAbout node=about_node.get_value() />
+        <InLibrariesSection
+            node_kind=libraries_kind
+            node_id=libraries_id
+            map_node=map_node
+        />
+        <h2 class="content-social-heading">{move || tr("content.social_activity")}</h2>
         <RelatedPostsSection node_kind=posts_kind node_id=posts_id />
         <ContributionsSection node_kind=contributions_kind node_id=contributions_id />
-        <LiveSection node_kind=live_kind node_id=live_id />
-        <DebatesSection node_kind=debates_kind node_id=debates_id />
+        <LiveSection node_kind=live_kind node_id=live_id can_create=can_broadcast />
+        <DebatesSection node_kind=debates_kind node_id=debates_id can_create=can_debate />
         <Show when=move || !is_folder fallback=|| view! { <></> }>
             <section class="content-section" data-testid="content-comments">
                 <CommentsPanel file_id=comments_id.clone() />
             </section>
             <section class="content-section" data-testid="content-activity">
                 <div class="content-section-header">
-                    <h2>{move || tr("content.activity")}</h2>
+                    <h2>{move || tr("content.audit_timeline")}</h2>
                 </div>
+                <p class="hint">{move || tr("content.audit_hint")}</p>
                 <ActivityTimeline file_id=Some(activity_id.clone()) />
             </section>
         </Show>
+    }
+}
+
+/// "In Libraries" (§2.7): libraries referencing this node that
+/// the caller may see, cursor-paginated, plus the relationship
+/// map (content ↔ owner ↔ libraries) built from the same data.
+#[component]
+fn InLibrariesSection(node_kind: String, node_id: String, map_node: FileItem) -> impl IntoView {
+    let items: RwSignal<Vec<LibrarySummaryItem>> = RwSignal::new(Vec::new());
+    let loading: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let load_kind = node_kind.clone();
+    let load_id = node_id.clone();
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
+        loading.set(true);
+        let kind = load_kind.clone();
+        let id = load_id.clone();
+        let token = if append { next_token.get() } else { None };
+        spawn_local(async move {
+            match list_node_libraries(&kind, &id, token.as_deref()).await {
+                Ok(page) => {
+                    error.set(None);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            loading.set(false);
+        });
+    });
+    load.run(false);
+    let map_node = StoredValue::new(map_node);
+    view! {
+        <section class="content-section" data-testid="content-in-libraries">
+            <div class="content-section-header">
+                <h2>{move || tr("content.in_libraries")}</h2>
+            </div>
+            <Show when=move || loading.get() && items.get().is_empty() fallback=|| view! { <></> }>
+                <LoadingState />
+            </Show>
+            {move || {
+                error.get().map(|err| {
+                    view! {
+                        <ErrorState
+                            error=err
+                            on_retry=Callback::new(move |()| load.run(false))
+                        />
+                    }
+                })
+            }}
+            <Show
+                when=move || !loading.get() && error.get().is_none() && items.get().is_empty()
+                fallback=|| view! { <></> }
+            >
+                <EmptyState message_key="content.in_libraries_empty" icon="library" />
+            </Show>
+            <div class="feed-list">
+                <For each=move || items.get() key=|item| item.id.clone() let:item>
+                    {
+                        let members = item.member_count.to_string();
+                        let followers = item.follower_count.to_string();
+                        view! {
+                            <article class="feed-card" data-testid="content-library">
+                                {item.cover_url.clone().map(|url| view! {
+                                    <img class="search-hit-cover" src=url alt="" loading="lazy" />
+                                })}
+                                <p class="feed-card-title">
+                                    <Icon kind="library" />
+                                    <a href=format!("/libraries/{}", crate::api::url_encode(&item.id)) dir="auto">
+                                        {item.name.clone()}
+                                    </a>
+                                </p>
+                                {(!item.description.is_empty()).then(|| view! {
+                                    <p dir="auto">{item.description.clone()}</p>
+                                })}
+                                <p class="feed-meta">
+                                    {move || {
+                                        tr_params(
+                                            "libraries.members_count",
+                                            &[("count", members.as_str())],
+                                        )
+                                    }}
+                                    {" · "}
+                                    {move || {
+                                        tr_params(
+                                            "social.followers_count",
+                                            &[("count", followers.as_str())],
+                                        )
+                                    }}
+                                </p>
+                            </article>
+                        }
+                    }
+                </For>
+            </div>
+            <LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="content-libraries-load-more"
+            />
+            {move || {
+                let node = map_node.get_value();
+                let mut nodes = vec![MapNode {
+                    id: node.id.clone(),
+                    kind: "content".to_string(),
+                    label: node.name.clone(),
+                    href: Some(format!("/content/{}", node.id)),
+                }];
+                if !node.owner_id.is_empty() {
+                    nodes.push(MapNode {
+                        id: node.owner_id.clone(),
+                        kind: "person".to_string(),
+                        label: if node.owner_name.is_empty() {
+                            tr("content.owner")
+                        } else {
+                            node.owner_name.clone()
+                        },
+                        href: Some(format!("/users/{}", node.owner_id)),
+                    });
+                }
+                for library in items.get() {
+                    nodes.push(MapNode {
+                        id: library.id.clone(),
+                        kind: "library".to_string(),
+                        label: library.name.clone(),
+                        href: Some(format!("/libraries/{}", library.id)),
+                    });
+                }
+                view! { <RelationshipMap nodes=nodes title_key="map.content_title" /> }
+            }}
+        </section>
     }
 }
 
@@ -309,49 +485,44 @@ fn FavoriteToggle(node: FileItem) -> impl IntoView {
     }
 }
 
-/// Follow-file action. The node DTO carries no follow state, so
-/// it is seeded from `GET /me/following?kind=file` (UI-3 pattern)
-/// before the shared `FollowButton` mounts.
+/// Follow-file action, seeded from the node DTO's follow state
+/// (Wave 1) with the follower count. Following never grants
+/// read access — the hint says so plainly.
 #[component]
-fn FollowFileAction(file_id: String) -> impl IntoView {
-    let seeded: RwSignal<Option<bool>> = RwSignal::new(None);
-    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
-    let seed_id = file_id.clone();
-    let seed: Callback<()> = Callback::new(move |()| {
-        let id = seed_id.clone();
-        error.set(None);
-        spawn_local(async move {
-            match list_my_following(Some("file")).await {
-                Ok(found) => {
-                    seeded.set(Some(found.iter().any(|target| target.target_id == id)));
-                }
-                Err(err) => error.set(Some(err)),
-            }
-        });
-    });
-    seed.run(());
+fn FollowFileAction(
+    file_id: String,
+    initial_following: bool,
+    follower_count: i64,
+) -> impl IntoView {
+    let count: RwSignal<i64> = RwSignal::new(follower_count);
     view! {
         <span class="content-action-wrap" data-testid="content-follow">
-            <Show when=move || seeded.get().is_none() && error.get().is_none() fallback=|| view! { <></> }>
-                <span class="hint" role="status">{move || tr("common.loading")}</span>
-            </Show>
-            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                <span class="error" role="alert">
-                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
-                </span>
-                <button type="button" class="btn btn-small" on:click=move |_| seed.run(())>
-                    {move || tr("common.retry")}
-                </button>
-            </Show>
-            {move || seeded.get().map(|following| view! {
-                <FollowButton
-                    target_kind="file"
-                    target_id=file_id.clone()
-                    initial_following=following
-                    test_id="content-follow-toggle"
-                    primary=true
-                />
-            })}
+            <FollowButton
+                target_kind="file"
+                target_id=file_id
+                initial_following=initial_following
+                test_id="content-follow-toggle"
+                primary=true
+                on_changed=Callback::new(move |following: bool| {
+                    count.update(|value| {
+                        *value = if following {
+                            value.saturating_add(1)
+                        } else {
+                            value.saturating_sub(1).max(0)
+                        }
+                    })
+                })
+            />
+            <span class="feed-meta" data-testid="content-follower-count">
+                {move || {
+                    let value = count.get().to_string();
+                    crate::i18n::tr_params(
+                        "social.followers_count",
+                        &[("count", value.as_str())],
+                    )
+                }}
+            </span>
+            <span class="hint">{move || tr("content.follow_hint")}</span>
         </span>
     }
 }
@@ -388,8 +559,14 @@ fn ContentHeader(node: FileItem) -> impl IntoView {
         Some(format_size(node.size_bytes))
     };
     let can_download = node.capabilities.can_download;
+    let can_print = node.capabilities.can_print;
     let can_favorite = node.capabilities.can_favorite;
     let download_href = node.download_url("original");
+    let print_href = node.print_url();
+    let initial_following = node.is_following;
+    let follower_count = node.follower_count;
+    let resolved = use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let folder_href = format!("/folders/{}", crate::api::url_encode(&node.id));
     let files_href = format!("/files?select={}", crate::api::url_encode(&node.id));
     let preview_node = StoredValue::new(node.clone());
@@ -415,7 +592,25 @@ fn ContentHeader(node: FileItem) -> impl IntoView {
                 </p>
                 <div class="feed-card-actions">
                     <Show when=move || !is_folder fallback=|| view! { <></> }>
-                        <FollowFileAction file_id=follow_id.clone() />
+                        <FollowFileAction
+                            file_id=follow_id.clone()
+                            initial_following=initial_following
+                            follower_count=follower_count
+                        />
+                    </Show>
+                    <span class="feed-kind-chip" data-testid="content-can-read">
+                        {move || tr("content.capability.read")}
+                    </span>
+                    <Show when=move || can_print fallback=|| view! { <></> }>
+                        <a
+                            class="btn btn-small"
+                            data-testid="content-print"
+                            href=print_href.clone()
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            {move || tr("content.capability.print")}
+                        </a>
                     </Show>
                     <Show when=move || can_download fallback=|| view! { <></> }>
                         <a
@@ -429,7 +624,10 @@ fn ContentHeader(node: FileItem) -> impl IntoView {
                             {move || tr("files.download")}
                         </a>
                     </Show>
-                    <Show when=move || can_favorite fallback=|| view! { <></> }>
+                    <Show
+                        when=move || can_favorite && !anonymous.get()
+                        fallback=|| view! { <></> }
+                    >
                         <FavoriteToggle node=favorite_node.get_value() />
                     </Show>
                     {move || {
@@ -458,62 +656,36 @@ fn ContentHeader(node: FileItem) -> impl IntoView {
     }
 }
 
-/// Owner identity from the public profile endpoint (the node DTO
-/// carries only `owner_id`). Failure shows a localized error
-/// with retry — never a guessed name.
+/// Owner identity from the node DTO (Wave 1 owner fields);
+/// no extra request, never a guessed name.
 #[component]
-fn OwnerIdentity(owner_id: String) -> impl IntoView {
-    let profile: RwSignal<Option<PublicProfileItem>> = RwSignal::new(None);
-    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
-    let load_id = owner_id.clone();
-    let load: Callback<()> = Callback::new(move |()| {
-        let id = load_id.clone();
-        error.set(None);
-        spawn_local(async move {
-            match get_public_profile(&id).await {
-                Ok(found) => profile.set(Some(found)),
-                Err(err) => error.set(Some(err)),
-            }
-        });
-    });
+fn OwnerIdentity(
+    owner_id: String,
+    owner_name: String,
+    owner_avatar_url: Option<String>,
+) -> impl IntoView {
     if owner_id.is_empty() {
         return view! {
             <span class="hint">{move || tr("content.owner_unknown")}</span>
         }
         .into_any();
     }
-    load.run(());
+    let name = if owner_name.is_empty() {
+        tr("content.owner")
+    } else {
+        owner_name
+    };
     view! {
         <span data-testid="content-owner">
-            <Show when=move || profile.get().is_none() && error.get().is_none() fallback=|| view! { <></> }>
-                <span class="hint" role="status">{move || tr("common.loading")}</span>
-            </Show>
-            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                <span class="error" role="alert">
-                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
-                </span>
-                <button type="button" class="btn btn-small" on:click=move |_| load.run(())>
-                    {move || tr("common.retry")}
-                </button>
-            </Show>
-            {move || {
-                profile.get().map(|owner| match owner.avatar_url.clone() {
-                    Some(url) => view! {
-                        <PersonIdentity
-                            user_id=owner.id.clone()
-                            name=owner.display_name.clone()
-                            avatar_url=url
-                        />
-                    }
-                    .into_any(),
-                    None => view! {
-                        <PersonIdentity
-                            user_id=owner.id.clone()
-                            name=owner.display_name.clone()
-                        />
-                    }
-                    .into_any(),
-                })
+            {match owner_avatar_url {
+                Some(url) => view! {
+                    <PersonIdentity user_id=owner_id name=name avatar_url=url />
+                }
+                .into_any(),
+                None => view! {
+                    <PersonIdentity user_id=owner_id name=name />
+                }
+                .into_any(),
             }}
         </span>
     }
@@ -546,12 +718,51 @@ fn ContentAbout(node: FileItem) -> impl IntoView {
             <dl class="inspector-grid">
                 <div>
                     <dt>{move || tr("content.owner")}</dt>
-                    <dd><OwnerIdentity owner_id=node.owner_id.clone() /></dd>
+                    <dd>
+                            <OwnerIdentity
+                                owner_id=node.owner_id.clone()
+                                owner_name=node.owner_name.clone()
+                                owner_avatar_url=node.owner_avatar_url.clone()
+                            />
+                        </dd>
                 </div>
                 <div>
                     <dt>{move || tr("content.sharing_mode")}</dt>
                     <dd>{move || sharing_mode_label(&sharing_mode)}</dd>
                 </div>
+                <div>
+                    <dt>{move || tr("content.uploader")}</dt>
+                    <dd>
+                        <OwnerIdentity
+                            owner_id=node.owner_id.clone()
+                            owner_name=node.owner_name.clone()
+                            owner_avatar_url=node.owner_avatar_url.clone()
+                        />
+                        <p class="hint">{move || tr("content.attribution_hint")}</p>
+                    </dd>
+                </div>
+                {node.mime_type.clone().map(|mime| view! {
+                    <div>
+                        <dt>{move || tr("content.file_type")}</dt>
+                        <dd dir="auto">{mime}</dd>
+                    </div>
+                })}
+                {node.page_count.filter(|count| *count > 0).map(|count| {
+                    let count = count.to_string();
+                    view! {
+                        <div>
+                            <dt>{move || tr("content.pages")}</dt>
+                            <dd>
+                                {move || {
+                                    crate::i18n::tr_params(
+                                        "content.page_count",
+                                        &[("count", count.as_str())],
+                                    )
+                                }}
+                            </dd>
+                        </div>
+                    }
+                })}
                 <div class="inspector-wide">
                     <dt>{move || tr("content.capabilities")}</dt>
                     <dd>
@@ -618,6 +829,9 @@ mod tests {
         };
         let keys = capability_keys(&owner);
         assert!(keys.contains(&"content.capability.download"));
+        assert!(keys.contains(&"content.capability.broadcast"));
+        assert!(keys.contains(&"content.capability.debate"));
+        assert!(keys.contains(&"content.capability.print"));
         assert!(keys.contains(&"content.capability.share"));
         assert!(!keys.contains(&"content.capability.restore"));
     }

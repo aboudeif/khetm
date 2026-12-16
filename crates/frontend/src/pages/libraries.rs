@@ -39,11 +39,11 @@ use crate::api::{
     create_library_section, decide_join_request, delete_library, delete_library_cover,
     delete_library_section, fetch_contributions, get_library, invite_member, join_library,
     leave_library, list_join_requests, list_libraries_page, list_library_content,
-    list_library_invitations, list_library_members, list_library_sections, list_my_following,
-    list_responsibilities, lookup_user_by_email, my_invitations, my_join_requests,
-    remove_library_content, remove_library_member, remove_responsible, request_join_library,
-    respond_invitation, revoke_library_invitation, transfer_ownership, update_library,
-    update_library_section, upload_library_cover, use_session,
+    list_library_invitations, list_library_members, list_library_members_page,
+    list_library_sections, list_my_following_page, list_responsibilities, lookup_user_by_email,
+    my_invitations, my_join_requests, remove_library_content, remove_library_member,
+    remove_responsible, request_join_library, respond_invitation, revoke_library_invitation,
+    transfer_ownership, update_library, update_library_section, upload_library_cover, use_session,
 };
 use crate::components::contributions::{ContributionCard, ContributionForm, ContributionFormMode};
 use crate::components::icons::Icon;
@@ -156,6 +156,9 @@ fn NoticeBanner(notice: RwSignal<Option<String>>) -> impl IntoView {
 
 #[component]
 pub fn LibrariesPage() -> impl IntoView {
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let libraries: RwSignal<Vec<LibraryItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
@@ -193,15 +196,20 @@ pub fn LibrariesPage() -> impl IntoView {
                     }
                 }
             }
-            match list_my_following(Some("library")).await {
-                Ok(items) => {
-                    if is_current(&generation, mine_generation) {
-                        followed.set(items.into_iter().map(|item| item.target_id).collect());
+            if session.get_untracked().is_some() {
+                // Seed follow state from the DTO when present; the
+                // following list is only a fallback for older DTOs.
+                match list_my_following_page(Some("library"), None).await {
+                    Ok(page) => {
+                        if is_current(&generation, mine_generation) {
+                            followed
+                                .set(page.items.into_iter().map(|item| item.target_id).collect());
+                        }
                     }
-                }
-                Err(err) => {
-                    if is_current(&generation, mine_generation) {
-                        error.set(Some(err));
+                    Err(err) => {
+                        if is_current(&generation, mine_generation) {
+                            error.set(Some(err));
+                        }
                     }
                 }
             }
@@ -213,6 +221,9 @@ pub fn LibrariesPage() -> impl IntoView {
     load.run(());
     let inbox_generation: Generation = Arc::new(AtomicU64::new(0));
     let load_inbox: Callback<()> = Callback::new(move |()| {
+        if session.get_untracked().is_none() {
+            return;
+        }
         let generation = inbox_generation.clone();
         let mine_generation = next_generation(&generation);
         spawn_local(async move {
@@ -356,9 +367,14 @@ pub fn LibrariesPage() -> impl IntoView {
                 </div>
             </div>
 
-            <InvitationsPanel invitations=invitations pending=pending respond=respond />
-            <MyJoinRequestsPanel requests=my_requests pending=pending act=act />
-            <CreateLibraryForm pending=pending on_create=create />
+            <Show when=move || anonymous.get() fallback=move || view! {
+                <InvitationsPanel invitations=invitations pending=pending respond=respond />
+                <MyJoinRequestsPanel requests=my_requests pending=pending act=act />
+                <CreateLibraryForm pending=pending on_create=create />
+            }>
+                <crate::components::states::SignInPrompt message_key="auth.sign_in_to_create_library" />
+            </Show>
+            <p class="hint">{move || tr("libraries.follow_not_join")}</p>
             <DiscoveryControls query=query filter=filter loading=loading on_search=load />
 
             <NoticeBanner notice=notice />
@@ -702,6 +718,8 @@ fn DiscoveryControls(
                     class="btn btn-small"
                     class:btn-primary=move || filter.get() == "mine"
                     data-testid="library-filter-mine"
+                    disabled=crate::api::is_anonymous
+                    title=move || if crate::api::is_anonymous() { tr("auth.sign_in_to_create_library") } else { String::new() }
                     aria-pressed=move || (filter.get() == "mine").to_string()
                     on:click=move |_| {
                         filter.set("mine".to_string());
@@ -731,6 +749,14 @@ fn MembershipActions(
     let policy = library.membership_policy.clone();
     let request_pending = library.join_request_status.as_deref() == Some("pending");
     let has_invitation = library.has_pending_invitation;
+    if crate::api::is_anonymous() && !is_member {
+        return view! {
+            <a class="btn btn-primary btn-small" href="/login" data-testid="library-join-sign-in">
+                {move || tr("libraries.join")}
+            </a>
+        }
+        .into_any();
+    }
     view! {
         {if is_member {
             view! {
@@ -888,6 +914,23 @@ fn LibraryCard(
                 {move || {
                     tr_params("libraries.content_count", &[("count", content.as_str())])
                 }}
+                {" · "}
+                {move || {
+                    tr_params(
+                        "libraries.followers_count",
+                        &[("count", library.follower_count.to_string().as_str())],
+                    )
+                }}
+            </p>
+            <p class="library-meta">
+                {match library.owner_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity user_id=library.owner_id.clone() name=library.owner_name.clone() avatar_url=url />
+                    }.into_any(),
+                    None => view! {
+                        <PersonIdentity user_id=library.owner_id.clone() name=library.owner_name.clone() />
+                    }.into_any(),
+                }}
             </p>
             <div class="row-actions">
                 <MembershipActions library=library.clone() pending=pending act=act />
@@ -979,15 +1022,17 @@ pub fn LibraryPage() -> impl IntoView {
                     }
                 }
             }
-            match list_my_following(Some("library")).await {
-                Ok(items) => {
-                    if is_current(&generation, mine) {
-                        following.set(items.iter().any(|item| item.target_id == id));
+            if session.get_untracked().is_some() {
+                match list_my_following_page(Some("library"), None).await {
+                    Ok(page) => {
+                        if is_current(&generation, mine) {
+                            following.set(page.items.iter().any(|item| item.target_id == id));
+                        }
                     }
-                }
-                Err(err) => {
-                    if is_current(&generation, mine) {
-                        error.set(Some(err));
+                    Err(err) => {
+                        if is_current(&generation, mine) {
+                            error.set(Some(err));
+                        }
                     }
                 }
             }
@@ -1320,6 +1365,19 @@ fn LibraryHeaderInner(
                                 }
                             })}
                         </p>
+                        <p class="library-meta">
+                            {match library.owner_avatar_url.clone() {
+                                Some(url) => view! {
+                                    <PersonIdentity user_id=library.owner_id.clone() name=library.owner_name.clone() avatar_url=url />
+                                }.into_any(),
+                                None => view! {
+                                    <PersonIdentity user_id=library.owner_id.clone() name=library.owner_name.clone() />
+                                }.into_any(),
+                            }}
+                            {" · "}
+                            {move || tr_params("libraries.followers_count", &[("count", library.follower_count.to_string().as_str())])}
+                        </p>
+                        <p class="hint">{move || tr("libraries.follow_not_join")}</p>
                         <div class="row-actions">
                             <MembershipActions
                                 library=library.clone()
@@ -2035,19 +2093,38 @@ fn MembersSection(
     let members: RwSignal<Vec<LibraryMemberItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
     let members_generation: Generation = Arc::new(AtomicU64::new(0));
-    Effect::new(move |_| {
-        let _ = reload_key.get();
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if append && (loading.get() || next_token.get().is_none()) {
+            return;
+        }
         loading.set(true);
         let library_id = library_id.get_value();
         let generation = members_generation.clone();
         let mine = next_generation(&generation);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match list_library_members(&library_id).await {
-                Ok(items) => {
+            match list_library_members_page(&library_id, token.as_deref()).await {
+                Ok(page) => {
                     if is_current(&generation, mine) {
                         error.set(None);
-                        members.set(items);
+                        has_more.set(page.next_page_token.is_some());
+                        next_token.set(page.next_page_token);
+                        if append {
+                            members.update(|cur| {
+                                for item in page.items {
+                                    if !cur.iter().any(|seen| seen.user_id == item.user_id) {
+                                        cur.push(item);
+                                    }
+                                }
+                            });
+                        } else {
+                            members.set(page.items);
+                        }
+                        has_items.set(!members.get().is_empty());
                     }
                 }
                 Err(err) => {
@@ -2060,6 +2137,10 @@ fn MembersSection(
                 loading.set(false);
             }
         });
+    });
+    Effect::new(move |_| {
+        let _ = reload_key.get();
+        load.run(false);
     });
     view! {
         <section class="library-home-section" data-testid="library-members">
@@ -2107,6 +2188,11 @@ fn MembersSection(
                         .collect_view()
                 }}
             </ul>
+            <crate::components::states::LoadMore
+                has_more=has_more loading=loading has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="library-members-load-more"
+            />
         </section>
     }
 }
@@ -2117,10 +2203,14 @@ fn MemberRow(member: LibraryMemberItem, scope_names: Vec<String>) -> impl IntoVi
     let joined_at = member.joined_at;
     view! {
         <li class="library-member-row" data-testid="library-member">
-            <PersonIdentity
-                user_id=member.user_id.clone()
-                name=member.display_name.clone()
-            />
+            {match member.avatar_url.clone() {
+                Some(url) => view! {
+                    <PersonIdentity user_id=member.user_id.clone() name=member.display_name.clone() avatar_url=url />
+                }.into_any(),
+                None => view! {
+                    <PersonIdentity user_id=member.user_id.clone() name=member.display_name.clone() />
+                }.into_any(),
+            }}
             {member.is_owner.then(|| {
                 view! {
                     <span class="feed-kind-chip">{move || tr("libraries.owner")}</span>

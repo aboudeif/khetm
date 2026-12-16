@@ -6,11 +6,15 @@
 //! `/videos`, `/activity`, `/settings`, `/live` (+ `/:id`), `/debates` (+ `/:id`),
 //! `/contributions` (+ `/:id`),
 //! `/login`, `/register`,
-//! `/s/{token}` share preview. Search is a box embedded on every
-//! files page, not a route. The authenticated shell fetches the
-//! session once (`GET /api/v1/auth/session` + `GET /api/v1/me`) and
-//! redirects anonymous users to `/login`; share preview and auth
-//! pages render without the shell.
+//! `/s/{token}` share preview. The shell fetches the session once
+//! (`GET /api/v1/auth/session` + `GET /api/v1/me`). Anonymous
+//! visitors may browse public content (Wave 1 anonymous Public
+//! read): the Wall, search, posts, content pages, libraries,
+//! profiles, live, debates and contributions render read-only
+//! with sign-in prompts for mutations. Private routes (My Files,
+//! settings, notifications, moderation, …) redirect anonymous
+//! visitors to `/login` once the session probe resolves; share
+//! preview and auth pages render without the shell.
 
 mod api;
 mod click_outside;
@@ -26,7 +30,7 @@ mod upload_manager;
 
 use leptos::prelude::*;
 use leptos_router::components::{Outlet, ParentRoute, Route, Router, Routes};
-use leptos_router::hooks::use_navigate;
+use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::path;
 use wasm_bindgen_futures::spawn_local;
 
@@ -50,41 +54,77 @@ use pages::files::{
 use pages::images::ImagesPage;
 use pages::libraries::{LibrariesPage, LibraryPage};
 use pages::live::{LiveDetailPage, LivePage};
+use pages::moderation::{AppealsPage, ModerationPage, MyReportsPage};
 use pages::music::MusicPage;
+use pages::notifications::NotificationsPage;
 use pages::profile::{FollowersPage, FollowingPage, ProfilePage};
 use pages::settings::SettingsPage;
 use pages::share_preview::SharePreviewPage;
 use pages::shares_page::SharesPage;
 use pages::videos::VideosPage;
 
-/// Authenticated shell: nav + outlet. Anonymous users are sent to
-/// `/login` (the session check is `load_session` — session
-/// introspection, then the typed profile from `/me`; a 401 means
-/// anonymous — the UI never invents auth state). The typed profile
-/// also carries the server locale/theme, which overwrite the
-/// localStorage fallback here (STARTUP-LOAD, decision D-05).
+/// Route prefixes an anonymous visitor may browse read-only
+/// (public content only; the backend enforces visibility).
+const PUBLIC_ROUTE_PREFIXES: [&str; 11] = [
+    "/home",
+    "/search",
+    "/posts/",
+    "/content/",
+    "/libraries",
+    "/users/",
+    "/live",
+    "/debates",
+    "/contributions",
+    "/s/",
+    "/login",
+];
+
+fn is_public_route(path: &str) -> bool {
+    path == "/"
+        || PUBLIC_ROUTE_PREFIXES
+            .iter()
+            .any(|prefix| path == *prefix || path.starts_with(prefix))
+}
+
+/// App shell: nav + outlet. The session probe distinguishes
+/// "unknown yet" from "known anonymous": public routes render
+/// for everyone, private routes redirect only a known-anonymous
+/// visitor to `/login`. The typed profile also carries the
+/// server locale/theme, which overwrite the localStorage
+/// fallback here (STARTUP-LOAD, decision D-05).
 #[component]
 fn Shell() -> impl IntoView {
     let session = crate::api::use_session();
+    let resolved = crate::api::use_session_resolved();
     let locale = use_locale();
     let theme = use_theme();
     let navigate = use_navigate();
+    let location = use_location();
     spawn_local(async move {
         match load_session().await {
             Ok(user) => {
                 apply_server_preferences(locale, theme, &user);
                 session.set(Some(user));
             }
-            Err(err) if err.code == "unauthorized" => {
-                navigate("/login", Default::default());
+            Err(_) => {
+                session.set(None);
             }
-            Err(_) => {}
+        }
+        resolved.set(true);
+    });
+    Effect::new(move |_| {
+        let path = location.pathname.get();
+        if resolved.get() && session.get().is_none() && !is_public_route(&path) {
+            navigate("/login", Default::default());
         }
     });
     view! {
         <div class="app-shell">
+            <a class="skip-link" href="#main-content">
+                {move || tr("common.skip_to_content")}
+            </a>
             <Nav />
-            <main class="page">
+            <main class="page" id="main-content" tabindex="-1">
                 <Outlet />
             </main>
             <UploadsPanel />
@@ -99,7 +139,7 @@ fn NotFoundPage() -> impl IntoView {
         <main class="page" data-testid="not-found-page">
             <h1>{move || tr("not_found.title")}</h1>
             <p>{move || tr("not_found.body")}</p>
-            <a class="btn" href="/files">{move || tr("not_found.home")}</a>
+            <a class="btn" href="/home">{move || tr("not_found.home")}</a>
         </main>
     }
 }
@@ -147,6 +187,10 @@ fn App() -> impl IntoView {
                     <Route path=path!("debates/:id") view=DebateDetailPage />
                     <Route path=path!("contributions") view=ContributionsPage />
                     <Route path=path!("contributions/:id") view=ContributionDetailPage />
+                    <Route path=path!("notifications") view=NotificationsPage />
+                    <Route path=path!("moderation") view=ModerationPage />
+                    <Route path=path!("reports") view=MyReportsPage />
+                    <Route path=path!("appeals") view=AppealsPage />
                 </ParentRoute>
                 <Route path=path!("login") view=LoginPage />
                 <Route path=path!("register") view=RegisterPage />
@@ -159,4 +203,47 @@ fn App() -> impl IntoView {
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(|| view! { <App /> });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public_route;
+
+    #[test]
+    fn public_routes_browse_anonymously_private_routes_do_not() {
+        for path in [
+            "/",
+            "/home",
+            "/search",
+            "/posts/abc",
+            "/content/abc",
+            "/libraries",
+            "/libraries/abc",
+            "/users/abc",
+            "/users/abc/followers",
+            "/live",
+            "/live/abc",
+            "/debates",
+            "/debates/abc",
+            "/contributions",
+            "/contributions/abc",
+        ] {
+            assert!(is_public_route(path), "{path} should be public");
+        }
+        for path in [
+            "/files",
+            "/folders/abc",
+            "/settings",
+            "/dashboard",
+            "/notifications",
+            "/moderation",
+            "/reports",
+            "/appeals",
+            "/me/following",
+            "/trash",
+            "/activity",
+        ] {
+            assert!(!is_public_route(path), "{path} should require sign-in");
+        }
+    }
 }

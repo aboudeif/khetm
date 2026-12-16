@@ -17,7 +17,7 @@
 //! adopts the server's response.
 
 use leptos::prelude::*;
-use leptos_router::hooks::{use_location, use_params_map};
+use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
@@ -25,13 +25,20 @@ use crate::api::{
     LibrarySummaryItem, LiveSummaryItem, PostDetailItem, PostSummaryItem, UnifiedHitItem,
     create_post, fetch_discovery, fetch_feed, fetch_wall, get_post, unified_search,
 };
+use crate::api::{upload_small, use_session, use_session_resolved};
 use crate::components::content_social::{
     contribution_kind_key, debate_status_key, live_status_key,
 };
 use crate::components::icons::Icon;
 use crate::components::social::{
-    AttachmentPreview, FollowButton, NodePreview, PersonIdentity, PostComments, ReactionControl,
-    ReportButton, comment_count_label, file_icon_kind, file_type_badge, sharing_mode_label,
+    ActorAvatar, AttachmentPreview, FollowButton, NodePreview, PersonIdentity, PostActions,
+    PostComments, ReactionControl, ReportButton, comment_count_label, file_icon_kind,
+    file_type_badge, sharing_mode_label,
+};
+use crate::components::states::{EmptyState, ErrorState, LoadMore, LoadingState, SignInPrompt};
+use crate::constants::{
+    COMPOSER_DRAFT_STORAGE_PREFIX, POST_ATTACHMENTS_MAX, POST_BODY_MAX_CHARS,
+    SMALL_UPLOAD_MAX_BYTES,
 };
 use crate::format::{format_datetime_ms, format_relative_now_ms, format_size};
 use crate::i18n::{tr, tr_params};
@@ -145,10 +152,23 @@ pub fn FeedCard(item: FeedItem) -> impl IntoView {
         <article class="feed-card" data-testid="feed-card">
             <header class="feed-card-header">
                 <div>
-                    <PersonIdentity
-                        user_id=item.actor.id.clone()
-                        name=item.actor.name.clone()
-                    />
+                    {match item.actor.avatar_url.clone() {
+                        Some(url) => view! {
+                            <PersonIdentity
+                                user_id=item.actor.id.clone()
+                                name=item.actor.name.clone()
+                                avatar_url=url
+                            />
+                        }
+                        .into_any(),
+                        None => view! {
+                            <PersonIdentity
+                                user_id=item.actor.id.clone()
+                                name=item.actor.name.clone()
+                            />
+                        }
+                        .into_any(),
+                    }}
                     <p class="feed-meta">
                         {(!line.is_empty()).then(|| view! { <span>{line}</span> {" · "} })}
                         <time title=format_datetime_ms(created_at)>
@@ -173,7 +193,20 @@ pub fn FeedCard(item: FeedItem) -> impl IntoView {
             {target_user.map(|target| {
                 view! {
                     <p class="feed-card-title">
-                        <PersonIdentity user_id=target.id.clone() name=target.name.clone() />
+                        {match target.avatar_url.clone() {
+                            Some(url) => view! {
+                                <PersonIdentity
+                                    user_id=target.id.clone()
+                                    name=target.name.clone()
+                                    avatar_url=url
+                                />
+                            }
+                            .into_any(),
+                            None => view! {
+                                <PersonIdentity user_id=target.id.clone() name=target.name.clone() />
+                            }
+                            .into_any(),
+                        }}
                     </p>
                 }
             })}
@@ -198,19 +231,25 @@ pub fn FeedCard(item: FeedItem) -> impl IntoView {
 /// deeply nested tachys view types.
 #[component]
 fn PostCardSection(post: PostSummaryItem) -> impl IntoView {
-    let attachments = post.attachments.clone();
+    let body: RwSignal<String> = RwSignal::new(post.body.clone());
+    let deleted: RwSignal<bool> = RwSignal::new(false);
+    let attachments = StoredValue::new(post.attachments.clone());
+    let post_for_actions = StoredValue::new(post.clone());
     let comment_count: RwSignal<i64> = RwSignal::new(post.comment_count);
     let comments_open: RwSignal<bool> = RwSignal::new(false);
     let menu_open: RwSignal<bool> = RwSignal::new(false);
-    let post_href = format!("/posts/{}", post.id);
+    let post_href = StoredValue::new(format!("/posts/{}", post.id));
     let post_id = StoredValue::new(post.id.clone());
     view! {
+        <Show when=move || !deleted.get() fallback=|| view! {
+            <p class="hint" role="status" data-testid="post-deleted">{move || tr("post.deleted")}</p>
+        }>
         <div class="feed-post">
             <p class="feed-post-body" dir="auto">
-                {post.body.clone()}
+                {move || body.get()}
             </p>
             <For
-                each=move || attachments.clone()
+                each=move || attachments.get_value()
                 key=|attachment| attachment.file_id.clone()
                 let:attachment
             >
@@ -219,9 +258,9 @@ fn PostCardSection(post: PostSummaryItem) -> impl IntoView {
             <div class="feed-card-actions">
                 <ReactionControl
                     target_kind="post"
-                    target_id=post.id.clone()
-                    initial_count=post.reaction_count
-                    initial_my_reaction=post.my_reaction.clone()
+                    target_id=post_for_actions.get_value().id
+                    initial_count=post_for_actions.get_value().reaction_count
+                    initial_my_reaction=post_for_actions.get_value().my_reaction
                 />
                 <button
                     type="button"
@@ -249,12 +288,19 @@ fn PostCardSection(post: PostSummaryItem) -> impl IntoView {
                     </button>
                     <Show when=move || menu_open.get() fallback=|| view! { <></> }>
                         <span class="post-more-menu">
-                            <a class="btn btn-small" href=post_href.clone()>
+                            <a class="btn btn-small" href=post_href.get_value()>
                                 {move || tr("post.open")}
                             </a>
-                            <ReportButton
-                                target_kind="post".to_string()
-                                target_id=post_id.get_value()
+                            <PostActions
+                                post_id=post_id.get_value()
+                                author_id=post_for_actions.get_value().author_id
+                                body=body.get_untracked()
+                                on_changed=Callback::new(move |change: Option<String>| {
+                                    match change {
+                                        Some(new_body) => body.set(new_body),
+                                        None => deleted.set(true),
+                                    }
+                                })
                             />
                         </span>
                     </Show>
@@ -269,6 +315,7 @@ fn PostCardSection(post: PostSummaryItem) -> impl IntoView {
                 />
             </Show>
         </div>
+        </Show>
     }
 }
 
@@ -514,8 +561,31 @@ fn ContributionCardSection(contribution: ContributionSummaryItem) -> impl IntoVi
 
 #[component]
 pub fn HomePage() -> impl IntoView {
-    let wall: RwSignal<String> = RwSignal::new("discover".to_string());
-    let category: RwSignal<String> = RwSignal::new("all".to_string());
+    // Wall + category live in the URL (`?wall=following&
+    // category=posts`) so filters are shareable and survive
+    // reload/back; unknown values fall back to Discover/All.
+    let location = use_location();
+    let navigate = use_navigate();
+    let search = location.search.get_untracked();
+    let param = |name: &str| {
+        search
+            .trim_start_matches('?')
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+            .map(str::to_string)
+    };
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
+    let initial_wall = match param("wall").as_deref() {
+        Some("following") => "following",
+        _ => "discover",
+    };
+    let initial_category = param("category")
+        .filter(|value| CATEGORIES.contains(&value.as_str()))
+        .unwrap_or_else(|| "all".to_string());
+    let wall: RwSignal<String> = RwSignal::new(initial_wall.to_string());
+    let category: RwSignal<String> = RwSignal::new(initial_category);
     let items: RwSignal<Vec<FeedItem>> = RwSignal::new(Vec::new());
     let next_cursor: RwSignal<Option<String>> = RwSignal::new(None);
     let loading: RwSignal<bool> = RwSignal::new(false);
@@ -544,7 +614,13 @@ pub fn HomePage() -> impl IntoView {
                     error.set(None);
                     next_cursor.set(page.next_cursor);
                     if append {
-                        items.update(|current| current.extend(page.items));
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
                     } else {
                         items.set(page.items);
                     }
@@ -569,13 +645,45 @@ pub fn HomePage() -> impl IntoView {
     });
     load_discovery.run(());
 
+    let sync_url = {
+        let navigate = navigate.clone();
+        Callback::new(move |()| {
+            let url = format!("/home?wall={}&category={}", wall.get(), category.get());
+            navigate(
+                &url,
+                leptos_router::NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
+        })
+    };
     let set_wall = Callback::new(move |value: String| {
+        if value == "following" && anonymous.get() {
+            return;
+        }
         wall.set(value);
+        sync_url.run(());
         load.run(false);
     });
     let set_category = Callback::new(move |value: String| {
         category.set(value);
+        sync_url.run(());
         load.run(false);
+    });
+    // Anonymous visitors land on Discover even if the URL asked
+    // for Following (which needs an account).
+    Effect::new(move |_| {
+        if anonymous.get() && wall.get() == "following" {
+            wall.set("discover".to_string());
+            load.run(false);
+        }
+    });
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    Effect::new(move |_| {
+        has_more.set(next_cursor.get().is_some());
+        has_items.set(!items.get().is_empty());
     });
 
     view! {
@@ -599,6 +707,14 @@ pub fn HomePage() -> impl IntoView {
                             class="feed-toggle-btn"
                             class:active=move || wall.get() == "following"
                             data-testid="feed-following"
+                            disabled=move || anonymous.get()
+                            title=move || {
+                                if anonymous.get() {
+                                    tr("feed.following_sign_in")
+                                } else {
+                                    String::new()
+                                }
+                            }
                             aria-pressed=move || (wall.get() == "following").to_string()
                             on:click=move |_| set_wall.run("following".to_string())
                         >
@@ -629,42 +745,58 @@ pub fn HomePage() -> impl IntoView {
                         </For>
                     </div>
 
-                    <PostComposer on_published=Callback::new(move |()| load.run(false)) />
+                    <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                        <SignInPrompt message_key="feed.anonymous_welcome" test_id="feed-anonymous-prompt" />
+                    </Show>
+                    <Show when=move || !anonymous.get() fallback=|| view! { <></> }>
+                        <PostComposer on_published=Callback::new(move |()| load.run(false)) />
+                    </Show>
 
                     <Show
                         when=move || loading.get() && items.get().is_empty()
                         fallback=|| view! { <></> }
                     >
-                        <p class="hint" role="status">
-                            {move || tr("common.loading")}
-                        </p>
+                        <LoadingState test_id="feed-loading" />
                     </Show>
-                    <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                        <div class="list-error">
-                            <p class="error" role="alert">
-                                {move || {
-                                    error.get().map(|err| err.message()).unwrap_or_default()
-                                }}
-                            </p>
-                            <button
-                                type="button"
-                                class="btn btn-small"
-                                on:click=move |_| load.run(false)
-                            >
-                                {move || tr("common.retry")}
-                            </button>
-                        </div>
-                    </Show>
+                    {move || {
+                        error.get().map(|err| {
+                            view! {
+                                <ErrorState
+                                    error=err
+                                    on_retry=Callback::new(move |()| load.run(false))
+                                />
+                            }
+                        })
+                    }}
                     <Show
                         when=move || {
                             !loading.get() && error.get().is_none() && items.get().is_empty()
                         }
                         fallback=|| view! { <></> }
                     >
-                        <div class="empty-state-card">
-                            <Icon kind="activity" />
-                            <p>{move || tr("feed.empty")}</p>
-                        </div>
+                        {move || {
+                            if wall.get() == "following" {
+                                view! {
+                                    <div data-testid="feed-following-empty">
+                                        <EmptyState message_key="feed.following_empty" icon="compass" />
+                                        <p>
+                                            <button
+                                                type="button"
+                                                class="btn btn-primary"
+                                                data-testid="feed-go-discover"
+                                                on:click=move |_| set_wall.run("discover".to_string())
+                                            >
+                                                {move || tr("feed.discover")}
+                                            </button>
+                                        </p>
+                                    </div>
+                                }
+                                .into_any()
+                            } else {
+                                view! { <EmptyState message_key="feed.empty" icon="activity" /> }
+                                    .into_any()
+                            }
+                        }}
                     </Show>
 
                     <div class="feed-list">
@@ -673,20 +805,13 @@ pub fn HomePage() -> impl IntoView {
                         </For>
                     </div>
 
-                    <Show
-                        when=move || next_cursor.get().is_some()
-                        fallback=|| view! { <></> }
-                    >
-                        <button
-                            type="button"
-                            class="btn"
-                            data-testid="feed-load-more"
-                            disabled=move || loading.get()
-                            on:click=move |_| load.run(true)
-                        >
-                            {move || tr("feed.load_more")}
-                        </button>
-                    </Show>
+                    <LoadMore
+                        has_more=has_more
+                        loading=loading
+                        has_items=has_items
+                        on_load_more=Callback::new(move |()| load.run(true))
+                        test_id="feed-load-more"
+                    />
                 </div>
 
                 <DiscoveryRail
@@ -1019,6 +1144,8 @@ pub fn PostPage() -> impl IntoView {
             {move || {
                 post.get().map(|post| {
                     let attachments = post.attachments.clone();
+                    let body: RwSignal<String> = RwSignal::new(post.body.clone());
+                    let deleted: RwSignal<bool> = RwSignal::new(false);
                     let comment_count: RwSignal<i64> = RwSignal::new(post.comment_count);
                     let reaction_count =
                         crate::api::ReactionCountItem::total(&post.reactions);
@@ -1039,10 +1166,23 @@ pub fn PostPage() -> impl IntoView {
                         <article class="feed-card" data-testid="post-detail">
                             <header class="feed-card-header">
                                 <div>
-                                    <PersonIdentity
-                                        user_id=post.author_id.clone()
-                                        name=post.author_name.clone()
-                                    />
+                                    {match post.author_avatar_url.clone() {
+                                        Some(url) => view! {
+                                            <PersonIdentity
+                                                user_id=post.author_id.clone()
+                                                name=post.author_name.clone()
+                                                avatar_url=url
+                                            />
+                                        }
+                                        .into_any(),
+                                        None => view! {
+                                            <PersonIdentity
+                                                user_id=post.author_id.clone()
+                                                name=post.author_name.clone()
+                                            />
+                                        }
+                                        .into_any(),
+                                    }}
                                     <p class="feed-meta">
                                         <time title=format_datetime_ms(post.created_at)>
                                             {format_relative_now_ms(post.created_at)}
@@ -1056,8 +1196,13 @@ pub fn PostPage() -> impl IntoView {
                                     </p>
                                 </div>
                             </header>
+                            <Show when=move || deleted.get() fallback=|| view! { <></> }>
+                                <p class="hint" role="status" data-testid="post-deleted">
+                                    {move || tr("post.deleted")}
+                                </p>
+                            </Show>
                             <p class="feed-post-body" dir="auto">
-                                {post.body.clone()}
+                                {move || body.get()}
                             </p>
                             <For
                                 each=move || attachments.clone()
@@ -1083,9 +1228,16 @@ pub fn PostPage() -> impl IntoView {
                                 <span class="feed-meta">
                                     {move || comment_count_label(comment_count.get())}
                                 </span>
-                                <ReportButton
-                                    target_kind="post".to_string()
-                                    target_id=post.id.clone()
+                                <PostActions
+                                    post_id=post.id.clone()
+                                    author_id=post.author_id.clone()
+                                    body=body.get_untracked()
+                                    on_changed=Callback::new(move |change: Option<String>| {
+                                        match change {
+                                            Some(new_body) => body.set(new_body),
+                                            None => deleted.set(true),
+                                        }
+                                    })
                                 />
                             </div>
                             <PostComments
@@ -1206,7 +1358,16 @@ pub fn SearchPage() -> impl IntoView {
         .filter(|value| SEARCH_TYPES.contains(value))
         .unwrap_or("all")
         .to_string();
-    let query: RwSignal<String> = RwSignal::new(String::new());
+    let initial_query = location
+        .search
+        .get_untracked()
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("q="))
+        .map(crate::api::url_decode)
+        .unwrap_or_default();
+    let navigate = use_navigate();
+    let query: RwSignal<String> = RwSignal::new(initial_query);
     let ty: RwSignal<String> = RwSignal::new(initial_type);
     let hits: RwSignal<Vec<UnifiedHitItem>> = RwSignal::new(Vec::new());
     let next_cursor: RwSignal<Option<String>> = RwSignal::new(None);
@@ -1219,6 +1380,19 @@ pub fn SearchPage() -> impl IntoView {
         let q = query.get();
         if q.trim().is_empty() || loading.get() {
             return;
+        }
+        if !append {
+            navigate(
+                &format!(
+                    "/search?q={}&type={}",
+                    crate::api::url_encode(q.trim()),
+                    ty.get()
+                ),
+                leptos_router::NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
         }
         generation.update(|value| *value += 1);
         let mine = generation.get();
@@ -1236,7 +1410,16 @@ pub fn SearchPage() -> impl IntoView {
                     searched.set(true);
                     next_cursor.set(page.next_cursor);
                     if append {
-                        hits.update(|current| current.extend(page.items));
+                        hits.update(|current| {
+                            for item in page.items {
+                                if !current
+                                    .iter()
+                                    .any(|seen| seen.kind == item.kind && seen.id == item.id)
+                                {
+                                    current.push(item);
+                                }
+                            }
+                        });
                     } else {
                         hits.set(page.items);
                     }
@@ -1245,6 +1428,15 @@ pub fn SearchPage() -> impl IntoView {
             }
             loading.set(false);
         });
+    });
+    if !query.get_untracked().trim().is_empty() {
+        run_search.run(false);
+    }
+    let search_has_more: RwSignal<bool> = RwSignal::new(false);
+    let search_has_items: RwSignal<bool> = RwSignal::new(false);
+    Effect::new(move |_| {
+        search_has_more.set(next_cursor.get().is_some());
+        search_has_items.set(!hits.get().is_empty());
     });
 
     view! {
@@ -1307,25 +1499,19 @@ pub fn SearchPage() -> impl IntoView {
                     }
                 </For>
             </div>
-            <Show when=move || loading.get() fallback=|| view! { <></> }>
-                <p class="hint" role="status">{move || tr("search.searching")}</p>
+            <Show when=move || loading.get() && hits.get().is_empty() fallback=|| view! { <></> }>
+                <LoadingState test_id="search-loading" />
             </Show>
-            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
-                <div class="list-error">
-                    <p class="error" role="alert">
-                        {move || {
-                            error.get().map(|err| err.message()).unwrap_or_default()
-                        }}
-                    </p>
-                    <button
-                        type="button"
-                        class="btn btn-small"
-                        on:click=move |_| run_search.run(false)
-                    >
-                        {move || tr("common.retry")}
-                    </button>
-                </div>
-            </Show>
+            {move || {
+                error.get().map(|err| {
+                    view! {
+                        <ErrorState
+                            error=err
+                            on_retry=Callback::new(move |()| run_search.run(false))
+                        />
+                    }
+                })
+            }}
             <Show
                 when=move || {
                     searched.get()
@@ -1335,9 +1521,7 @@ pub fn SearchPage() -> impl IntoView {
                 }
                 fallback=|| view! { <></> }
             >
-                <div class="empty-state-card" data-testid="search-empty">
-                    <p>{move || tr("search.no_results")}</p>
-                </div>
+                <EmptyState message_key="search.no_results" icon="compass" test_id="search-empty" />
             </Show>
             <div class="feed-list">
                 <For
@@ -1348,17 +1532,13 @@ pub fn SearchPage() -> impl IntoView {
                     <SearchHitCard hit=hit />
                 </For>
             </div>
-            <Show when=move || next_cursor.get().is_some() fallback=|| view! { <></> }>
-                <button
-                    type="button"
-                    class="btn"
-                    data-testid="search-load-more"
-                    disabled=move || loading.get()
-                    on:click=move |_| run_search.run(true)
-                >
-                    {move || tr("feed.load_more")}
-                </button>
-            </Show>
+            <LoadMore
+                has_more=search_has_more
+                loading=loading
+                has_items=search_has_items
+                on_load_more=Callback::new(move |()| run_search.run(true))
+                test_id="search-load-more"
+            />
         </section>
     }
 }
@@ -1385,9 +1565,79 @@ fn SearchHitCard(hit: UnifiedHitItem) -> impl IntoView {
         .library
         .as_ref()
         .map(|library| library.member_count.to_string());
+    let library_followers = hit
+        .library
+        .as_ref()
+        .map(|library| library.follower_count.to_string());
+    let library_description = hit
+        .library
+        .as_ref()
+        .map(|library| library.description.clone())
+        .filter(|description| !description.is_empty());
+    let cover_url = hit
+        .library
+        .as_ref()
+        .and_then(|library| library.cover_url.clone());
+    let actor = hit.actor.clone();
+    let post_meta = hit.post.as_ref().map(|post| {
+        (
+            post.author_name.clone(),
+            post.author_avatar_url.clone(),
+            post.comment_count,
+            post.reaction_count,
+        )
+    });
+    let live_meta = hit.live.as_ref().map(|live| {
+        (
+            live.host_name.clone(),
+            live.host_avatar_url.clone(),
+            live.viewer_count,
+        )
+    });
+    let debate_meta = hit.debate.as_ref().map(|debate| {
+        (
+            debate.creator_name.clone(),
+            debate.creator_avatar_url.clone(),
+            debate.participant_count,
+            debate.argument_count,
+        )
+    });
+    let contribution_meta = hit.contribution.as_ref().map(|contribution| {
+        (
+            contribution.author_name.clone(),
+            contribution.author_avatar_url.clone(),
+            contribution.original_author.clone(),
+        )
+    });
+    let node_owner = hit
+        .node
+        .as_ref()
+        .filter(|node| !node.owner_name.is_empty())
+        .map(|node| {
+            (
+                node.owner_id.clone(),
+                node.owner_name.clone(),
+                node.owner_avatar_url.clone(),
+            )
+        });
     let created_at = hit.created_at;
     view! {
-        <article class="feed-card" data-testid="search-hit">
+        <article class="feed-card search-hit-card" data-testid="search-hit">
+            {cover_url.map(|url| view! {
+                <img class="search-hit-cover" src=url alt="" loading="lazy" />
+            })}
+            {actor.map(|actor| {
+                match actor.avatar_url.clone() {
+                    Some(url) => view! {
+                        <ActorAvatar name=actor.name.clone() avatar_url=Some(url) />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <ActorAvatar name=actor.name.clone() avatar_url=None />
+                    }
+                    .into_any(),
+                }
+            })}
             <p class="feed-card-title">
                 <span class="feed-kind-chip">{move || tr(kind_key)}</span>
                 {match href {
@@ -1447,6 +1697,87 @@ fn SearchHitCard(hit: UnifiedHitItem) -> impl IntoView {
                     }}
                 </p>
             })}
+            {library_description.map(|description| view! {
+                <p dir="auto">{description}</p>
+            })}
+            {library_followers.map(|followers| view! {
+                <p class="feed-meta">
+                    {move || {
+                        tr_params(
+                            "social.followers_count",
+                            &[("count", followers.as_str())],
+                        )
+                    }}
+                </p>
+            })}
+            {node_owner.map(|(owner_id, owner_name, owner_avatar)| {
+                match owner_avatar {
+                    Some(url) => view! {
+                        <p class="feed-meta">
+                            {move || tr("content.owner")}
+                            {" "}
+                            <PersonIdentity user_id=owner_id name=owner_name avatar_url=url />
+                        </p>
+                    }
+                    .into_any(),
+                    None => view! {
+                        <p class="feed-meta">
+                            {move || tr("content.owner")}
+                            {" "}
+                            <PersonIdentity user_id=owner_id name=owner_name />
+                        </p>
+                    }
+                    .into_any(),
+                }
+            })}
+            {post_meta.map(|(author, _avatar, comments, reactions)| view! {
+                <p class="feed-meta">
+                    <span dir="auto">{author}</span>
+                    {" · "}
+                    {comment_count_label(comments)}
+                    {" · "}
+                    {move || {
+                        let count = reactions.to_string();
+                        tr_params("search.reactions_count", &[("count", count.as_str())])
+                    }}
+                </p>
+            })}
+            {live_meta.map(|(host, _avatar, viewers)| view! {
+                <p class="feed-meta">
+                    <span dir="auto">{host}</span>
+                    {" · "}
+                    {move || {
+                        let count = viewers.to_string();
+                        tr_params("feed.viewers_count", &[("count", count.as_str())])
+                    }}
+                </p>
+            })}
+            {debate_meta.map(|(creator, _avatar, participants, arguments)| view! {
+                <p class="feed-meta">
+                    <span dir="auto">{creator}</span>
+                    {" · "}
+                    {move || {
+                        let count = participants.to_string();
+                        tr_params("debates.participants_count", &[("count", count.as_str())])
+                    }}
+                    {" · "}
+                    {move || {
+                        let count = arguments.to_string();
+                        tr_params("debates.arguments_count", &[("count", count.as_str())])
+                    }}
+                </p>
+            })}
+            {contribution_meta.map(|(author, _avatar, original)| view! {
+                <p class="feed-meta">
+                    <span dir="auto">{author}</span>
+                    {(!original.is_empty()).then(|| view! {
+                        {" · "}
+                        {move || tr("feed.original_author")}
+                        {" "}
+                        <span dir="auto">{original.clone()}</span>
+                    })}
+                </p>
+            })}
             {(created_at > 0).then(|| view! {
                 <p class="feed-meta">
                     <time title=format_datetime_ms(created_at)>
@@ -1458,14 +1789,43 @@ fn SearchHitCard(hit: UnifiedHitItem) -> impl IntoView {
     }
 }
 
-/// Maximum attachments per post, mirroring the backend
-/// `POST_ATTACHMENTS_MAX`; the server remains the authority.
-const POST_ATTACHMENTS_MAX: usize = 10;
-/// Attachment picker reads the attachable-discovery endpoint
-/// (own + other users' Public files, B-11) one cursor page at a
-/// time and says when more results exist.
-/// Picker results shown at once.
-const PICKER_MAX_RESULTS: usize = 20;
+/// localStorage key for the composer draft of one context
+/// (standalone, or associated with a file/folder/library).
+fn composer_draft_key(node_kind: Option<&str>, node_id: Option<&str>) -> String {
+    match (node_kind, node_id) {
+        (Some(kind), Some(id)) => format!("{COMPOSER_DRAFT_STORAGE_PREFIX}{kind}:{id}"),
+        _ => format!("{COMPOSER_DRAFT_STORAGE_PREFIX}standalone"),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_composer_draft(key: &str) -> String {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_composer_draft(_key: &str) -> String {
+    String::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_composer_draft(key: &str, text: &str) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        if text.trim().is_empty() {
+            let _ = storage.remove_item(key);
+        } else {
+            let _ = storage.set_item(key, text);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_composer_draft(_key: &str, _text: &str) {}
 
 /// Reusable post composer (plan §3.2/§5.1): standalone, or
 /// associated with a file/folder/library when
@@ -1481,13 +1841,19 @@ pub fn PostComposer(
     #[prop(optional)] node_id: Option<String>,
     #[prop(into)] on_published: Callback<()>,
 ) -> impl IntoView {
-    let body: RwSignal<String> = RwSignal::new(String::new());
+    let draft_key = StoredValue::new(composer_draft_key(node_kind.as_deref(), node_id.as_deref()));
+    let body: RwSignal<String> = RwSignal::new(load_composer_draft(&draft_key.get_value()));
+    let draft_restored = !body.get_untracked().trim().is_empty();
     let selected: RwSignal<Vec<FileItem>> = RwSignal::new(Vec::new());
     let query: RwSignal<String> = RwSignal::new(String::new());
     let results: RwSignal<Vec<FileItem>> = RwSignal::new(Vec::new());
     let picker_loading: RwSignal<bool> = RwSignal::new(false);
     let picker_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let picker_truncated: RwSignal<bool> = RwSignal::new(false);
+    let picker_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let uploading: RwSignal<bool> = RwSignal::new(false);
+    let upload_error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let upload_name: RwSignal<String> = RwSignal::new(String::new());
     let picker_generation: RwSignal<u64> = RwSignal::new(0);
     let publishing: RwSignal<bool> = RwSignal::new(false);
     let published: RwSignal<bool> = RwSignal::new(false);
@@ -1501,27 +1867,32 @@ pub fn PostComposer(
     let node_kind = StoredValue::new(node_kind);
     let node_id = StoredValue::new(node_id);
 
-    // Search the caller's files by name across cursor pages.
-    // A generation counter drops stale scans when the query
-    // changes mid-flight.
-    let search_files: Callback<String> = Callback::new(move |query_value: String| {
-        picker_generation.update(|generation| *generation += 1);
-        let generation = picker_generation.get();
-        picker_loading.set(true);
-        picker_error.set(None);
-        picker_truncated.set(false);
-        spawn_local(async move {
-            let needle = query_value.trim().to_string();
-            let (mut found, truncated, failure): (Vec<FileItem>, bool, Option<ApiError>) =
+    // Search attachable files (own + others' Public) by name,
+    // one cursor page at a time; load-more appends the next
+    // page without duplicates. A generation counter drops
+    // stale scans when the query changes mid-flight.
+    let search_files: Callback<(String, bool)> =
+        Callback::new(move |(query_value, append): (String, bool)| {
+            picker_generation.update(|generation| *generation += 1);
+            let generation = picker_generation.get();
+            picker_loading.set(true);
+            picker_error.set(None);
+            let token = if append { picker_token.get() } else { None };
+            spawn_local(async move {
+                let needle = query_value.trim().to_string();
                 match crate::api::list_attachable_files(
                     (!needle.is_empty()).then_some(needle.as_str()),
-                    None,
+                    token.as_deref(),
                 )
                 .await
                 {
                     Ok(page) => {
-                        let truncated = page.next_page_token.is_some();
-                        let found = page
+                        if picker_generation.get() != generation {
+                            return;
+                        }
+                        picker_truncated.set(page.next_page_token.is_some());
+                        picker_token.set(page.next_page_token);
+                        let found: Vec<FileItem> = page
                             .items
                             .into_iter()
                             .map(|item| FileItem {
@@ -1535,24 +1906,34 @@ pub fn PostComposer(
                                     .unwrap_or(0),
                                 thumbnail_url: item.thumbnail_url,
                                 page_count: item.page_count,
+                                sharing_mode: item.sharing_mode,
                                 ..Default::default()
                             })
                             .collect();
-                        (found, truncated, None)
+                        if append {
+                            results.update(|current| {
+                                for item in found {
+                                    if !current.iter().any(|seen| seen.id == item.id) {
+                                        current.push(item);
+                                    }
+                                }
+                            });
+                        } else {
+                            results.set(found);
+                        }
                     }
-                    Err(err) => (Vec::new(), false, Some(err)),
-                };
-            if picker_generation.get() != generation {
-                return;
-            }
-            found.truncate(PICKER_MAX_RESULTS);
-            results.set(found);
-            picker_truncated.set(truncated);
-            picker_error.set(failure);
-            picker_loading.set(false);
+                    Err(err) => {
+                        if picker_generation.get() == generation {
+                            picker_error.set(Some(err));
+                        }
+                    }
+                }
+                if picker_generation.get() == generation {
+                    picker_loading.set(false);
+                }
+            });
         });
-    });
-    search_files.run(String::new());
+    search_files.run((String::new(), false));
 
     let publish = move |_| {
         let text = body.get();
@@ -1574,6 +1955,7 @@ pub fn PostComposer(
             .await
             {
                 Ok(_) => {
+                    save_composer_draft(&draft_key.get_value(), "");
                     body.set(String::new());
                     selected.set(Vec::new());
                     query.set(String::new());
@@ -1591,18 +1973,38 @@ pub fn PostComposer(
             {context_key.map(|key| {
                 view! { <p class="feed-meta">{move || tr(key)}</p> }
             })}
+            {draft_restored.then(|| view! {
+                <p class="hint" role="status" data-testid="composer-draft-restored">
+                    {move || tr("post.draft_restored")}
+                </p>
+            })}
             <textarea
                 rows="3"
                 dir="auto"
                 data-testid="post-composer-body"
                 aria-label=move || tr("post.composer_placeholder")
                 placeholder=move || tr("post.composer_placeholder")
+                maxlength=POST_BODY_MAX_CHARS.to_string()
                 prop:value=move || body.get()
                 on:input=move |ev| {
                     published.set(false);
-                    body.set(event_target_value(&ev));
+                    let value = event_target_value(&ev);
+                    // Draft preservation: an error, a reload, or
+                    // navigating away never loses the text.
+                    save_composer_draft(&draft_key.get_value(), &value);
+                    body.set(value);
                 }
             ></textarea>
+            <p class="feed-meta composer-counter" data-testid="composer-counter">
+                {move || {
+                    let count = body.get().chars().count().to_string();
+                    let max = POST_BODY_MAX_CHARS.to_string();
+                    tr_params(
+                        "post.char_count",
+                        &[("count", count.as_str()), ("max", max.as_str())],
+                    )
+                }}
+            </p>
 
             <SelectedAttachments selected=selected publishing=publishing />
 
@@ -1614,6 +2016,9 @@ pub fn PostComposer(
                 picker_error=picker_error
                 picker_truncated=picker_truncated
                 publishing=publishing
+                uploading=uploading
+                upload_error=upload_error
+                upload_name=upload_name
                 search_files=search_files
             />
 
@@ -1714,8 +2119,55 @@ fn AttachmentPicker(
     picker_error: RwSignal<Option<ApiError>>,
     picker_truncated: RwSignal<bool>,
     publishing: RwSignal<bool>,
-    #[prop(into)] search_files: Callback<String>,
+    uploading: RwSignal<bool>,
+    upload_error: RwSignal<Option<ApiError>>,
+    upload_name: RwSignal<String>,
+    #[prop(into)] search_files: Callback<(String, bool)>,
 ) -> impl IntoView {
+    let session = use_session();
+    let upload_input: NodeRef<leptos::html::Input> = NodeRef::new();
+    // Upload a brand-new file and attach it: validated against
+    // the small-upload cap client-side (server enforces), with
+    // an indeterminate progress state and a failure message
+    // that keeps the composer draft intact.
+    let on_upload_change = move |_| {
+        let Some(input) = upload_input.get() else {
+            return;
+        };
+        let Some(file) = input.files().and_then(|files| files.get(0)) else {
+            return;
+        };
+        if file.size() as u64 > SMALL_UPLOAD_MAX_BYTES {
+            upload_error.set(Some(ApiError {
+                status: 413,
+                code: "file_too_large".to_string(),
+                request_id: None,
+            }));
+            return;
+        }
+        if selected.get().len() >= POST_ATTACHMENTS_MAX {
+            return;
+        }
+        uploading.set(true);
+        upload_error.set(None);
+        upload_name.set(file.name());
+        spawn_local(async move {
+            match upload_small(None, &file, None).await {
+                Ok(uploaded) => {
+                    selected.update(|files| {
+                        if files.len() < POST_ATTACHMENTS_MAX
+                            && !files.iter().any(|chosen| chosen.id == uploaded.id)
+                        {
+                            files.push(uploaded);
+                        }
+                    });
+                }
+                Err(err) => upload_error.set(Some(err)),
+            }
+            uploading.set(false);
+            upload_name.set(String::new());
+        });
+    };
     view! {
     <div class="composer-picker">
         <label>
@@ -1728,7 +2180,7 @@ fn AttachmentPicker(
                 on:input=move |ev| {
                     let value = event_target_value(&ev);
                     query.set(value.clone());
-                    search_files.run(value);
+                    search_files.run((value, false));
                 }
             />
         </label>
@@ -1751,7 +2203,7 @@ fn AttachmentPicker(
                 <button
                     type="button"
                     class="btn btn-small"
-                    on:click=move |_| search_files.run(query.get())
+                    on:click=move |_| search_files.run((query.get(), false))
                 >
                     {move || tr("common.retry")}
                 </button>
@@ -1802,6 +2254,29 @@ fn AttachmentPicker(
                                 <span dir="auto">{file.name.clone()}</span>
                                 <span class="feed-meta">
                                     {format_size(file.size_bytes)}
+                                    {file.page_count.filter(|count| *count > 0).map(|count| {
+                                        let count = count.to_string();
+                                        view! {
+                                            {" · "}
+                                            {move || {
+                                                tr_params(
+                                                    "content.page_count",
+                                                    &[("count", count.as_str())],
+                                                )
+                                            }}
+                                        }
+                                    })}
+                                    {" · "}
+                                    {move || {
+                                        let mine = session
+                                            .get()
+                                            .is_some_and(|user| user.id == file.owner_id);
+                                        tr(if mine {
+                                            "post.attach_own"
+                                        } else {
+                                            "post.attach_public"
+                                        })
+                                    }}
                                 </span>
                             </button>
                         </li>
@@ -1810,8 +2285,41 @@ fn AttachmentPicker(
             </For>
         </ul>
         <Show when=move || picker_truncated.get() fallback=|| view! { <></> }>
-            <p class="feed-meta">{move || tr("post.attach_truncated")}</p>
+            <button
+                type="button"
+                class="btn btn-small"
+                data-testid="composer-attachment-load-more"
+                disabled=move || picker_loading.get()
+                on:click=move |_| search_files.run((query.get(), true))
+            >
+                {move || tr("feed.load_more")}
+            </button>
         </Show>
+        <div class="composer-upload">
+            <label class="btn btn-small" data-testid="composer-upload-label">
+                {move || tr("post.attach_upload")}
+                <input
+                    type="file"
+                    class="visually-hidden"
+                    data-testid="composer-upload-input"
+                    node_ref=upload_input
+                    disabled=move || uploading.get() || publishing.get()
+                    on:change=on_upload_change
+                />
+            </label>
+            <Show when=move || uploading.get() fallback=|| view! { <></> }>
+                <span class="upload-progress" role="status" data-testid="composer-upload-progress">
+                    <progress aria-label=move || tr("post.attach_uploading")></progress>
+                    <span dir="auto">{move || upload_name.get()}</span>
+                    {move || tr("post.attach_uploading")}
+                </span>
+            </Show>
+            <Show when=move || upload_error.get().is_some() fallback=|| view! { <></> }>
+                <span class="error" role="alert" data-testid="composer-upload-error">
+                    {move || upload_error.get().map(|err| err.message()).unwrap_or_default()}
+                </span>
+            </Show>
+        </div>
     </div>
     }
 }

@@ -19,7 +19,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api::{
     ApiError, LiveMessageItem, LiveSessionItem, create_live_message, create_live_session_full,
     delete_live_message, delete_live_session, get_live_session, join_live_session,
-    leave_live_session, list_live_messages, list_live_sessions_by_status, transition_live_session,
+    leave_live_session, list_live_messages_page, list_live_sessions_page, transition_live_session,
     update_live_session, url_encode, use_session,
 };
 use crate::components::content_social::live_status_key;
@@ -75,29 +75,50 @@ pub fn LivePage() -> impl IntoView {
     let status: RwSignal<String> = RwSignal::new("all".to_string());
     let creating: RwSignal<bool> = RwSignal::new(false);
     let generation: RwSignal<u64> = RwSignal::new(0);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
 
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
         generation.update(|value| *value += 1);
         let mine = generation.get();
-        let status_value = status.get();
+        let filter_value = status.get();
+        let token = if append { next_token.get() } else { None };
         loading.set(true);
         spawn_local(async move {
-            let filter = (status_value != "all").then_some(status_value.as_str());
-            let result = list_live_sessions_by_status(filter).await;
+            let filter = (filter_value != "all").then_some(filter_value.as_str());
+            let result = list_live_sessions_page(filter, token.as_deref()).await;
             if generation.get() != mine {
                 return;
             }
             match result {
-                Ok(found) => {
+                Ok(page) => {
                     error.set(None);
-                    items.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
 
     view! {
         <section class="social-list-page" data-testid="live-page">
@@ -115,6 +136,8 @@ pub fn LivePage() -> impl IntoView {
                     type="button"
                     class="btn btn-primary"
                     data-testid="live-create-open"
+                    disabled=move || anonymous.get()
+                    title=move || if anonymous.get() { tr("auth.sign_in_to_broadcast") } else { String::new() }
                     aria-expanded=move || creating.get().to_string()
                     on:click=move |_| creating.update(|open| *open = !*open)
                 >
@@ -125,7 +148,7 @@ pub fn LivePage() -> impl IntoView {
                 <LiveCreateForm
                     on_created=Callback::new(move |_: LiveSessionItem| {
                         creating.set(false);
-                        load.run(());
+                        load.run(false);
                     })
                     on_cancel=Callback::new(move |()| creating.set(false))
                 />
@@ -134,20 +157,30 @@ pub fn LivePage() -> impl IntoView {
                 options=STATUS_FILTERS.to_vec()
                 value=status
                 test_prefix="live-filter"
-                on_change=Callback::new(move |_| load.run(()))
+                on_change=Callback::new(move |_| load.run(false))
             />
             <ListStates
                 loading=loading
                 error=error
                 is_empty=Signal::derive(move || items.get().is_empty())
                 empty_key="live.empty"
-                on_retry=load
+                on_retry=reload
             />
+            <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                <crate::components::states::SignInPrompt message_key="auth.sign_in_to_broadcast" />
+            </Show>
             <div class="feed-list">
                 <For each=move || items.get() key=|item| item.id.clone() let:item>
                     <LiveCard item=item />
                 </For>
             </div>
+            <crate::components::states::LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="live-load-more"
+            />
         </section>
     }
 }
@@ -186,10 +219,23 @@ fn LiveCard(item: LiveSessionItem) -> impl IntoView {
                 <p class="feed-meta" dir="auto">{item.description.clone()}</p>
             })}
             <p class="feed-meta">
-                <PersonIdentity
-                    user_id=item.host_id.clone()
-                    name=item.host_name.clone()
-                />
+                {match item.host_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity
+                            user_id=item.host_id.clone()
+                            name=item.host_name.clone()
+                            avatar_url=url
+                        />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <PersonIdentity
+                            user_id=item.host_id.clone()
+                            name=item.host_name.clone()
+                        />
+                    }
+                    .into_any(),
+                }}
                 {" · "}
                 {move || tr_params("live.viewers_count", &[("count", viewers.as_str())])}
                 {scheduled.map(|when| view! {
@@ -558,7 +604,7 @@ fn LiveDetailBody(
                 }}
                 <ReportButton target_kind="live_session".to_string() target_id=item.id.clone() />
             </div>
-            <LiveActions item=item.clone() session=session />
+            <LiveActions item=item.clone() live_session=session />
         </article>
         <LiveMessages item=item />
     }
@@ -569,7 +615,10 @@ fn LiveDetailBody(
 /// the session role; the server remains the authority and any
 /// refusal renders as a localized error.
 #[component]
-fn LiveActions(item: LiveSessionItem, session: RwSignal<Option<LiveSessionItem>>) -> impl IntoView {
+fn LiveActions(
+    item: LiveSessionItem,
+    live_session: RwSignal<Option<LiveSessionItem>>,
+) -> impl IntoView {
     let is_admin = admin_signal();
     let pending: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
@@ -581,6 +630,10 @@ fn LiveActions(item: LiveSessionItem, session: RwSignal<Option<LiveSessionItem>>
     let is_host = item.is_host;
     let is_participant = item.is_participant;
     let can_manage = Signal::derive(move || is_host || is_admin.get());
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let signed_in = Signal::derive(move || session.get().is_some());
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let joinable = is_scheduled || is_live_status;
 
     let run: Callback<&'static str> = Callback::new(move |action: &'static str| {
@@ -597,7 +650,7 @@ fn LiveActions(item: LiveSessionItem, session: RwSignal<Option<LiveSessionItem>>
                 other => transition_live_session(&id, other).await,
             };
             match result {
-                Ok(updated) => session.set(Some(updated)),
+                Ok(updated) => live_session.set(Some(updated)),
                 Err(err) => error.set(Some(err)),
             }
             pending.set(false);
@@ -625,8 +678,11 @@ fn LiveActions(item: LiveSessionItem, session: RwSignal<Option<LiveSessionItem>>
 
     view! {
         <div class="social-actions" data-testid="live-actions">
+            <Show when=move || anonymous.get() && joinable fallback=|| view! { <></> }>
+                <crate::components::states::SignInPrompt message_key="auth.sign_in_to_join_live" />
+            </Show>
             <Show
-                when=move || joinable && !is_host && !is_participant
+                when=move || joinable && signed_in.get() && !is_host && !is_participant
                 fallback=|| view! { <></> }
             >
                 <button
@@ -718,7 +774,7 @@ fn LiveActions(item: LiveSessionItem, session: RwSignal<Option<LiveSessionItem>>
                     item=item.clone()
                     on_saved=Callback::new(move |updated: LiveSessionItem| {
                         editing.set(false);
-                        session.set(Some(updated));
+                        live_session.set(Some(updated));
                     })
                     on_cancel=Callback::new(move |()| editing.set(false))
                 />
@@ -828,22 +884,43 @@ fn LiveMessages(item: LiveSessionItem) -> impl IntoView {
     let messages: RwSignal<Vec<LiveMessageItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
     let session_id = item.id.clone();
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
         let id = session_id.clone();
         loading.set(true);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match list_live_messages(&id).await {
-                Ok(found) => {
+            match list_live_messages_page(&id, token.as_deref()).await {
+                Ok(page) => {
                     error.set(None);
-                    messages.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        messages.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        messages.set(page.items);
+                    }
+                    has_items.set(!messages.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
     let can_post = item.status == "live" && item.is_participant;
     let row_session_id = item.id.clone();
     let composer_session_id = item.id.clone();
@@ -858,7 +935,7 @@ fn LiveMessages(item: LiveSessionItem) -> impl IntoView {
                 error=error
                 is_empty=Signal::derive(move || messages.get().is_empty())
                 empty_key="live.messages_empty"
-                on_retry=load
+                on_retry=reload
             />
             <div class="feed-list">
                 <For
@@ -869,13 +946,20 @@ fn LiveMessages(item: LiveSessionItem) -> impl IntoView {
                     <LiveMessageRow
                         message=message
                         session_id=row_session_id.clone()
-                        on_deleted=load
+                        on_deleted=reload
                     />
                 </For>
             </div>
+            <crate::components::states::LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="live-messages-load-more"
+            />
             {if can_post {
                 view! {
-                    <LiveMessageComposer session_id=composer_session_id on_posted=load />
+                    <LiveMessageComposer session_id=composer_session_id on_posted=reload />
                 }
                 .into_any()
             } else {
@@ -932,26 +1016,45 @@ fn LiveMessageRow(
     view! {
         <article class="feed-card" data-testid="live-message">
             <p class="feed-meta">
-                <PersonIdentity
-                    user_id=message.author_id.clone()
-                    name=message.author_name.clone()
-                />
+                {match message.author_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity
+                            user_id=message.author_id.clone()
+                            name=message.author_name.clone()
+                            avatar_url=url
+                        />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <PersonIdentity
+                            user_id=message.author_id.clone()
+                            name=message.author_name.clone()
+                        />
+                    }
+                    .into_any(),
+                }}
                 {" · "}
                 <time title=format_datetime_ms(message.created_at)>
                     {format_relative_now_ms(message.created_at)}
                 </time>
             </p>
             <p class="feed-post-body" dir="auto">{message.body.clone()}</p>
+            <div class="feed-card-actions">
+                <Show when=move || !can_delete.get() fallback=|| view! { <></> }>
+                    <ReportButton
+                        target_kind="live_message".to_string()
+                        target_id=message.id.clone()
+                    />
+                </Show>
             <Show when=move || can_delete.get() fallback=|| view! { <></> }>
-                <div class="feed-card-actions">
                     <ConfirmButton
                         label_key="common.delete"
                         test_id="live-message-delete"
                         disabled=Signal::derive(move || pending.get())
                         on_confirm=delete
                     />
-                </div>
             </Show>
+            </div>
             <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
                 <p class="error" role="alert">
                     {move || error.get().map(|err| err.message()).unwrap_or_default()}

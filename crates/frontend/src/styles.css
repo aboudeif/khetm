@@ -3139,3 +3139,111 @@ a.feed-attachment:hover { border-color: var(--border-strong); }
   .debate-replies { margin-inline-start: var(--space-3); }
   .social-form-row .form-field { flex-basis: 100%; }
 }
+
+/* Wave 2: shared states, anonymous browsing, notifications,
+   moderation, relationship map, composer/search refinements.
+   Tokens only; logical properties for RTL/LTR. */
+.skip-link {
+  position: absolute;
+  inset-block-start: -100px;
+  inset-inline-start: var(--space-4);
+  z-index: 100;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-4);
+  min-height: var(--touch-target);
+}
+.skip-link:focus-visible { inset-block-start: var(--space-3); }
+.anon-auth-links { display: inline-flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.state-loading { display: grid; gap: var(--space-3); padding: var(--space-4) 0; }
+.skeleton {
+  display: block;
+  height: 1rem;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--surface-subtle), var(--border), var(--surface-subtle));
+  background-size: 200% 100%;
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+.skeleton-line { width: 70%; }
+.skeleton-line-wide { width: 100%; }
+.skeleton-line-narrow { width: 40%; }
+@keyframes skeleton-pulse {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+.sign-in-prompt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  margin: var(--space-4) 0;
+}
+.sign-in-prompt p { margin: 0; margin-inline-end: auto; }
+.load-more-btn { display: block; margin: var(--space-4) auto; min-height: var(--touch-target); }
+.end-of-list { text-align: center; padding: var(--space-3) 0; }
+.notifications-page, .moderation-page { max-width: 880px; }
+.notification-list, .moderation-list { display: grid; gap: var(--space-3); }
+.notification-item { display: flex; gap: var(--space-3); align-items: flex-start; }
+.notification-item.unread { border-inline-start: 4px solid var(--accent); }
+.notification-main { flex: 1 1 auto; min-width: 0; }
+.notification-main p { margin: 0 0 var(--space-1); overflow-wrap: anywhere; }
+.notif-popover-footer { border-top: 1px solid var(--border); padding-top: var(--space-2); margin-top: var(--space-2); }
+.moderation-card { display: grid; gap: var(--space-3); }
+.moderation-card h2, .moderation-card h3 { margin: 0; overflow-wrap: anywhere; }
+.appeal-form { display: grid; gap: var(--space-3); margin-bottom: var(--space-5); }
+.copyright-intake { display: grid; gap: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3); background: var(--surface-subtle); }
+.relationship-map { display: grid; gap: var(--space-3); }
+.map-canvas {
+  display: block;
+  width: 100%;
+  height: 360px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  touch-action: pan-y;
+  cursor: grab;
+}
+.map-canvas:active { cursor: grabbing; }
+.map-controls { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
+.map-controls .btn { min-width: var(--touch-target); min-height: var(--touch-target); }
+.map-legend { display: flex; gap: var(--space-3); flex-wrap: wrap; list-style: none; margin: 0; padding: 0; color: var(--muted); font-size: var(--text-sm); }
+.map-legend li { display: inline-flex; align-items: center; gap: var(--space-1); }
+.map-legend-swatch { width: 0.8rem; height: 0.8rem; border-radius: 50%; border: 1px solid var(--border-strong); display: inline-block; }
+.map-selected { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3); background: var(--surface-subtle); }
+.map-selected strong { margin-inline-end: auto; overflow-wrap: anywhere; }
+.map-node-list { display: grid; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.map-node-list li { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.map-node-list .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); font-weight: var(--weight-semibold); }
+.search-hit-card { display: flex; gap: var(--space-3); align-items: flex-start; }
+.search-hit-cover { width: 72px; height: 72px; object-fit: cover; border-radius: var(--radius); border: 1px solid var(--border); flex: 0 0 auto; }
+.attachment-thumb { width: 56px; height: 56px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border); flex: 0 0 auto; }
+.composer-counter { color: var(--muted); font-size: var(--text-sm); text-align: end; margin: var(--space-1) 0 0; }
+.composer-upload { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin: var(--space-3) 0; }
+.upload-progress { display: flex; gap: var(--space-2); align-items: center; color: var(--muted); }
+.upload-progress progress { flex: 1 1 160px; min-height: 1rem; }
+.content-social-heading { margin-top: var(--space-6); }
+.post-actions { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.post-edit-form { display: grid; gap: var(--space-2); }
+.post-edit-form textarea { width: 100%; min-height: 6rem; }
+@media (max-width: 640px) {
+  .map-canvas { height: 300px; }
+  .notification-item, .search-hit-card { flex-wrap: wrap; }
+  .search-hit-cover { width: 56px; height: 56px; }
+  .sign-in-prompt { align-items: stretch; }
+  .sign-in-prompt .btn { flex: 1 1 auto; text-align: center; }
+}
+
+.map-kind-content { background: var(--accent); }
+.map-kind-library { background: var(--accent-soft-strong); }
+.map-kind-person { background: var(--surface-subtle); }
+.map-kind-post { background: var(--border-strong); }
+.map-kind-live { background: var(--live); }
+.map-kind-debate { background: var(--muted); }
+.map-kind-contribution { background: var(--warning-bg); }

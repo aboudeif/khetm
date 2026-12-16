@@ -15,6 +15,7 @@ use crate::api::{
     ApiError, Comment, delete_comment, edit_comment, list_comments, post_comment, post_reply,
     use_session,
 };
+use crate::components::social::ReportButton;
 use crate::constants::COMMENT_MAX_CHARS;
 use crate::format::format_datetime_ms;
 use crate::i18n::tr;
@@ -134,6 +135,7 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
                     </For>
                 </ul>
             </Show>
+            <Show when=move || crate::api::is_anonymous() fallback=move || view! {
             <div class="comment-form">
                 <label class="form-field">
                     <span>{move || tr("comments.add")}</span>
@@ -157,6 +159,9 @@ pub fn CommentsPanel(file_id: String) -> impl IntoView {
                     {move || tr("comments.send")}
                 </button>
             </div>
+            }>
+                <crate::components::states::SignInPrompt message_key="auth.sign_in_to_comment" />
+            </Show>
             <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
                 <div class="list-error">
                     <p class="error" role="alert">
@@ -560,6 +565,11 @@ fn CommentRow(
                     <button type="button" class="btn btn-danger" data-testid="comment-delete" disabled=move || row_pending.get() on:click=move |_| delete.run(())>
                         {move || tr("comments.delete")}
                     </button>
+                </div>
+            </Show>
+            <Show when=move || !is_author && !current_deleted() fallback=|| view! { <></> }>
+                <div class="comment-actions">
+                    <ReportButton target_kind="comment".to_string() target_id=comment.id.clone() />
                 </div>
             </Show>
             <Show when=move || error.get().is_some() fallback=|| view! { <></> }>

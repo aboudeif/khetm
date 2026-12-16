@@ -19,7 +19,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api::{
     ApiError, DebateArgumentItem, DebateItem, DebateSideItem, ReactionCountItem,
     create_debate_argument, create_debate_full, delete_debate, delete_debate_argument, get_debate,
-    join_debate, leave_debate, list_debate_arguments, list_debates_by_status, set_debate_status,
+    join_debate, leave_debate, list_debate_arguments_page, list_debates_page, set_debate_status,
     update_debate, url_encode, use_session,
 };
 use crate::components::content_social::debate_status_key;
@@ -47,29 +47,50 @@ pub fn DebatesPage() -> impl IntoView {
     let status: RwSignal<String> = RwSignal::new("all".to_string());
     let creating: RwSignal<bool> = RwSignal::new(false);
     let generation: RwSignal<u64> = RwSignal::new(0);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
 
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
         generation.update(|value| *value += 1);
         let mine = generation.get();
-        let status_value = status.get();
+        let filter_value = status.get();
+        let token = if append { next_token.get() } else { None };
         loading.set(true);
         spawn_local(async move {
-            let filter = (status_value != "all").then_some(status_value.as_str());
-            let result = list_debates_by_status(filter).await;
+            let filter = (filter_value != "all").then_some(filter_value.as_str());
+            let result = list_debates_page(filter, token.as_deref()).await;
             if generation.get() != mine {
                 return;
             }
             match result {
-                Ok(found) => {
+                Ok(page) => {
                     error.set(None);
-                    items.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        items.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        items.set(page.items);
+                    }
+                    has_items.set(!items.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
 
     view! {
         <section class="social-list-page" data-testid="debates-page">
@@ -87,6 +108,8 @@ pub fn DebatesPage() -> impl IntoView {
                     type="button"
                     class="btn btn-primary"
                     data-testid="debate-create-open"
+                    disabled=move || anonymous.get()
+                    title=move || if anonymous.get() { tr("auth.sign_in_to_debate") } else { String::new() }
                     aria-expanded=move || creating.get().to_string()
                     on:click=move |_| creating.update(|open| *open = !*open)
                 >
@@ -97,7 +120,7 @@ pub fn DebatesPage() -> impl IntoView {
                 <DebateCreateForm
                     on_created=Callback::new(move |_: DebateItem| {
                         creating.set(false);
-                        load.run(());
+                        load.run(false);
                     })
                     on_cancel=Callback::new(move |()| creating.set(false))
                 />
@@ -106,20 +129,30 @@ pub fn DebatesPage() -> impl IntoView {
                 options=STATUS_FILTERS.to_vec()
                 value=status
                 test_prefix="debate-filter"
-                on_change=Callback::new(move |_| load.run(()))
+                on_change=Callback::new(move |_| load.run(false))
             />
             <ListStates
                 loading=loading
                 error=error
                 is_empty=Signal::derive(move || items.get().is_empty())
                 empty_key="debates.empty"
-                on_retry=load
+                on_retry=reload
             />
+            <Show when=move || anonymous.get() fallback=|| view! { <></> }>
+                <crate::components::states::SignInPrompt message_key="auth.sign_in_to_debate" />
+            </Show>
             <div class="feed-list">
                 <For each=move || items.get() key=|item| item.id.clone() let:item>
                     <DebateCard item=item />
                 </For>
             </div>
+            <crate::components::states::LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="debates-load-more"
+            />
         </section>
     }
 }
@@ -539,6 +572,10 @@ fn DebateActions(item: DebateItem, debate: RwSignal<Option<DebateItem>>) -> impl
     let status = item.status.clone();
     let is_creator = item.is_creator;
     let is_participant = item.is_participant;
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let signed_in = Signal::derive(move || session.get().is_some());
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let sides = StoredValue::new(item.sides.clone());
     let can_manage = Signal::derive(move || is_creator || is_admin.get());
     let is_open = status == "open";
@@ -614,7 +651,10 @@ fn DebateActions(item: DebateItem, debate: RwSignal<Option<DebateItem>>) -> impl
 
     view! {
         <div class="social-actions" data-testid="debate-actions">
-            <Show when=move || is_open && !is_creator fallback=|| view! { <></> }>
+            <Show when=move || anonymous.get() && is_open fallback=|| view! { <></> }>
+                <crate::components::states::SignInPrompt message_key="auth.sign_in_to_join_debate" />
+            </Show>
+            <Show when=move || is_open && signed_in.get() && !is_creator fallback=|| view! { <></> }>
                 <Show
                     when=move || !sides.get_value().is_empty()
                     fallback=|| view! { <></> }
@@ -821,27 +861,50 @@ fn DebateArguments(item: DebateItem, #[prop(into)] on_changed: Callback<()>) -> 
     let arguments: RwSignal<Vec<DebateArgumentItem>> = RwSignal::new(Vec::new());
     let loading: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
     let debate_id = item.id.clone();
-    let load: Callback<()> = Callback::new(move |()| {
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
         let id = debate_id.clone();
         loading.set(true);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match list_debate_arguments(&id).await {
-                Ok(found) => {
+            match list_debate_arguments_page(&id, token.as_deref()).await {
+                Ok(page) => {
                     error.set(None);
-                    arguments.set(found);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        arguments.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        arguments.set(page.items);
+                    }
+                    has_items.set(!arguments.get().is_empty());
                 }
                 Err(err) => error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
     let reload = Callback::new(move |()| {
-        load.run(());
+        load.run(false);
         on_changed.run(());
     });
     let is_open = item.status == "open";
+    let session = use_session();
+    let resolved = crate::api::use_session_resolved();
+    let anonymous = Signal::derive(move || resolved.get() && session.get().is_none());
     let thread_debate = item.clone();
     let composer_debate = item;
     view! {
@@ -854,7 +917,7 @@ fn DebateArguments(item: DebateItem, #[prop(into)] on_changed: Callback<()>) -> 
                 error=error
                 is_empty=Signal::derive(move || arguments.get().is_empty())
                 empty_key="debates.arguments_empty"
-                on_retry=load
+                on_retry=Callback::new(move |()| load.run(false))
             />
             <div class="feed-list">
                 <For
@@ -876,13 +939,24 @@ fn DebateArguments(item: DebateItem, #[prop(into)] on_changed: Callback<()>) -> 
                     />
                 </For>
             </div>
+            <crate::components::states::LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="debate-arguments-load-more"
+            />
             {if is_open {
                 view! {
-                    <ArgumentComposer
-                        debate=composer_debate
-                        parent_id=None
-                        on_posted=reload
-                    />
+                    <Show when=move || anonymous.get() fallback=move || view! {
+                        <ArgumentComposer
+                            debate=composer_debate.clone()
+                            parent_id=None
+                            on_posted=reload
+                        />
+                    }>
+                        <crate::components::states::SignInPrompt message_key="auth.sign_in_to_debate" />
+                    </Show>
                 }
                 .into_any()
             } else {
@@ -1013,10 +1087,23 @@ fn ArgumentRow(
     view! {
         <article class="feed-card" data-testid="debate-argument">
             <p class="feed-meta">
-                <PersonIdentity
-                    user_id=argument.author_id.clone()
-                    name=argument.author_name.clone()
-                />
+                {match argument.author_avatar_url.clone() {
+                    Some(url) => view! {
+                        <PersonIdentity
+                            user_id=argument.author_id.clone()
+                            name=argument.author_name.clone()
+                            avatar_url=url
+                        />
+                    }
+                    .into_any(),
+                    None => view! {
+                        <PersonIdentity
+                            user_id=argument.author_id.clone()
+                            name=argument.author_name.clone()
+                        />
+                    }
+                    .into_any(),
+                }}
                 {" · "}
                 <time title=format_datetime_ms(argument.created_at)>
                     {format_relative_now_ms(argument.created_at)}
@@ -1034,6 +1121,12 @@ fn ArgumentRow(
                     initial_count=reaction_count
                     initial_my_reaction=argument.my_reaction.clone()
                 />
+                <Show when=move || !can_delete.get() fallback=|| view! { <></> }>
+                    <ReportButton
+                        target_kind="debate_argument".to_string()
+                        target_id=argument.id.clone()
+                    />
+                </Show>
                 <Show when=move || can_delete.get() fallback=|| view! { <></> }>
                     <ConfirmButton
                         label_key="common.delete"

@@ -138,12 +138,30 @@ impl ApiError {
 pub fn provide_session() -> RwSignal<Option<UserProfile>> {
     let session: RwSignal<Option<UserProfile>> = RwSignal::new(None);
     provide_context(session);
+    provide_context(SessionResolved(RwSignal::new(false)));
     session
 }
 
 /// Read the session signal from context.
 pub fn use_session() -> RwSignal<Option<UserProfile>> {
     expect_context::<RwSignal<Option<UserProfile>>>()
+}
+
+/// Whether the initial session probe has finished. Anonymous
+/// public browsing (§2.4) must distinguish "not yet known" from
+/// "known anonymous" so private routes redirect only after the
+/// probe and public routes never flash a sign-in prompt at a
+/// signed-in user.
+#[derive(Clone, Copy)]
+pub struct SessionResolved(pub RwSignal<bool>);
+
+pub fn use_session_resolved() -> RwSignal<bool> {
+    expect_context::<SessionResolved>().0
+}
+
+/// True when the session probe finished and nobody is signed in.
+pub fn is_anonymous() -> bool {
+    use_session_resolved().get() && use_session().get().is_none()
 }
 
 // ---------------------------------------------------------------------------
@@ -380,6 +398,12 @@ impl FileItem {
             url_encode(&self.id),
             url_encode(variant)
         )
+    }
+
+    /// Inline print URL (`GET /files/{id}/print`, Wave 1): served
+    /// only when Read and Print both hold; never a download alias.
+    pub fn print_url(&self) -> String {
+        format!("{API_BASE}/files/{}/print", url_encode(&self.id))
     }
 
     /// Thumbnail URL at the given pixel size (doc 02 FR-D4). The
@@ -984,6 +1008,47 @@ pub fn url_encode(value: &str) -> String {
         }
     }
     out
+}
+
+/// Percent-decode a query value (`+` is a space in query strings).
+/// Invalid sequences are kept literal; invalid UTF-8 is lossy.
+pub fn url_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| -> Option<u8> {
+                    match b {
+                        b'0'..=b'9' => Some(b - b'0'),
+                        b'a'..=b'f' => Some(b - b'a' + 10),
+                        b'A'..=b'F' => Some(b - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => {
+                        out.push(hi * 16 + lo);
+                        i += 3;
+                    }
+                    _ => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Sleep helper for retries / debouncing, via `setTimeout`.
@@ -3907,30 +3972,6 @@ pub async fn unified_search(
 // Trust & contributions (Stage 4)
 // ---------------------------------------------------------------------------
 
-/// File a report against any reportable target. `category` is one
-/// of the backend catalog (`copyright` | `abuse` | `spam` |
-/// `privacy` | `other`, `REPORT_CATEGORIES` in the trust service);
-/// the server validates it and the target's visibility.
-pub async fn report_target(
-    target_kind: &str,
-    target_id: &str,
-    category: &str,
-    details: &str,
-) -> Result<(), ApiError> {
-    let body = serde_json::json!({
-        "target_kind": target_kind,
-        "target_id": target_id,
-        "category": category,
-        "details": details,
-    });
-    fetch_empty(
-        "POST",
-        &format!("{API_BASE}/reports"),
-        Some(&body.to_string()),
-    )
-    .await
-}
-
 /// Block a user (mutual invisibility + interaction denial).
 pub async fn block_user(user_id: &str) -> Result<(), ApiError> {
     fetch_empty(
@@ -4155,23 +4196,6 @@ pub async fn get_post(post_id: &str) -> Result<PostDetailItem, ApiError> {
     .await
 }
 
-/// List a post's comments (`GET /posts/{id}/comments`). The
-/// backend takes only `limit` (no cursor — documented contract
-/// gap), so this requests the server maximum page the endpoint
-/// defaults to; longer threads truncate at that bound.
-pub async fn list_post_comments(post_id: &str) -> Result<Vec<PostCommentItem>, ApiError> {
-    let response: ListResponse<PostCommentItem> = fetch_page(
-        "GET",
-        &format!(
-            "{API_BASE}/posts/{}/comments?limit=200",
-            url_encode(post_id)
-        ),
-        None,
-    )
-    .await?;
-    Ok(response.items)
-}
-
 /// Add a comment (or a one-level reply) to a post.
 pub async fn create_post_comment(
     post_id: &str,
@@ -4283,31 +4307,6 @@ pub struct FollowTargetItem {
     pub avatar_url: Option<String>,
     #[serde(default)]
     pub created_at: i64,
-}
-
-pub async fn list_followers(user_id: &str) -> Result<Vec<FollowTargetItem>, ApiError> {
-    let response: ListResponse<FollowTargetItem> = fetch_page(
-        "GET",
-        &format!(
-            "{API_BASE}/users/{}/followers?limit=200",
-            url_encode(user_id)
-        ),
-        None,
-    )
-    .await?;
-    Ok(response.items)
-}
-
-/// Who/what the caller follows; `kind` optionally filters to
-/// `user` | `library` | `file` (backend `kind` query parameter).
-/// There is no endpoint for another user's following list.
-pub async fn list_my_following(kind: Option<&str>) -> Result<Vec<FollowTargetItem>, ApiError> {
-    let mut url = format!("{API_BASE}/me/following?limit=200");
-    if let Some(kind) = kind {
-        url.push_str(&format!("&kind={}", url_encode(kind)));
-    }
-    let response: ListResponse<FollowTargetItem> = fetch_page("GET", &url, None).await?;
-    Ok(response.items)
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -4710,27 +4709,6 @@ pub struct LiveSessionItem {
     pub updated_at: i64,
 }
 
-/// Live sessions associated with one node (Phase UI-4): the list
-/// endpoint's `node_kind` + `node_id` filter. Visibility follows
-/// the associated content server-side; sessions the caller may
-/// not see are omitted, never hinted at.
-pub async fn list_node_live_sessions(
-    node_kind: &str,
-    node_id: &str,
-) -> Result<Vec<LiveSessionItem>, ApiError> {
-    let response: ListResponse<LiveSessionItem> = fetch_page(
-        "GET",
-        &format!(
-            "{API_BASE}/live-sessions?node_kind={}&node_id={}&limit=50",
-            url_encode(node_kind),
-            url_encode(node_id)
-        ),
-        None,
-    )
-    .await?;
-    Ok(response.items)
-}
-
 /// Create a live session around a node (Phase UI-4 entry point;
 /// detail/host controls are Phase UI-5). Transport stays `none`:
 /// no join URL is invented here, and nothing implies in-platform
@@ -4812,26 +4790,6 @@ pub struct DebateSideItem {
     pub participant_count: i64,
 }
 
-/// Debates associated with one node (Phase UI-4): the list
-/// endpoint's `node_kind` + `node_id` filter, visibility-filtered
-/// server-side exactly like [`list_node_live_sessions`].
-pub async fn list_node_debates(
-    node_kind: &str,
-    node_id: &str,
-) -> Result<Vec<DebateItem>, ApiError> {
-    let response: ListResponse<DebateItem> = fetch_page(
-        "GET",
-        &format!(
-            "{API_BASE}/debates?node_kind={}&node_id={}&limit=50",
-            url_encode(node_kind),
-            url_encode(node_id)
-        ),
-        None,
-    )
-    .await?;
-    Ok(response.items)
-}
-
 /// Create an open debate around a node (Phase UI-4 entry point;
 /// sides/arguments/detail are Phase UI-5). The server enforces
 /// who may start a debate around the node.
@@ -4860,30 +4818,6 @@ pub async fn create_debate(
 // Content-centric experiences (Phase UI-4)
 // ---------------------------------------------------------------------------
 
-/// Posts associated with one node (`GET /posts?node_kind=&node_id=`).
-/// The backend filter matches the post's association only: a
-/// standalone post that merely attaches the file is not returned
-/// (documented contract gap in docs/implementation/ui-4-content.md).
-/// Visibility is re-evaluated server-side per post; the list
-/// endpoint takes `limit` only (no cursor), so this returns the
-/// newest 50 exactly as ordered.
-pub async fn list_node_posts(
-    node_kind: &str,
-    node_id: &str,
-) -> Result<Vec<PostDetailItem>, ApiError> {
-    let response: ListResponse<PostDetailItem> = fetch_page(
-        "GET",
-        &format!(
-            "{API_BASE}/posts?node_kind={}&node_id={}&limit=50",
-            url_encode(node_kind),
-            url_encode(node_id)
-        ),
-        None,
-    )
-    .await?;
-    Ok(response.items)
-}
-
 // ---------------------------------------------------------------------------
 // Live, debates, contributions detail workflows (Phase UI-5)
 //
@@ -4897,20 +4831,6 @@ pub async fn list_node_posts(
 // cursor — documented contract gap), so lists return the newest 50
 // exactly as ordered.
 // ---------------------------------------------------------------------------
-
-/// Live sessions, optionally filtered by lifecycle status
-/// (`scheduled` | `live` | `ended` | `cancelled`; the backend
-/// validates it and visibility-filters every row).
-pub async fn list_live_sessions_by_status(
-    status: Option<&str>,
-) -> Result<Vec<LiveSessionItem>, ApiError> {
-    let mut url = format!("{API_BASE}/live-sessions?limit=50");
-    if let Some(status) = status {
-        url.push_str(&format!("&status={}", url_encode(status)));
-    }
-    let response: ListResponse<LiveSessionItem> = fetch_page("GET", &url, None).await?;
-    Ok(response.items)
-}
 
 /// One live session the caller may see (`GET /live-sessions/{id}`).
 pub async fn get_live_session(session_id: &str) -> Result<LiveSessionItem, ApiError> {
@@ -5056,21 +4976,6 @@ pub struct LiveMessageItem {
     pub created_at: i64,
 }
 
-/// Session messages, oldest first. Anyone who may view the
-/// session may read them; the endpoint takes `limit` only.
-pub async fn list_live_messages(session_id: &str) -> Result<Vec<LiveMessageItem>, ApiError> {
-    let response: ListResponse<LiveMessageItem> = fetch_page(
-        "GET",
-        &format!(
-            "{API_BASE}/live-sessions/{}/messages?limit=200",
-            url_encode(session_id)
-        ),
-        None,
-    )
-    .await?;
-    Ok(response.items)
-}
-
 /// Post a session message (live sessions, current participants
 /// only — the server enforces both).
 pub async fn create_live_message(
@@ -5101,16 +5006,6 @@ pub async fn delete_live_message(session_id: &str, message_id: &str) -> Result<(
         None,
     )
     .await
-}
-
-/// Debates, optionally filtered by status (`open` | `closed`).
-pub async fn list_debates_by_status(status: Option<&str>) -> Result<Vec<DebateItem>, ApiError> {
-    let mut url = format!("{API_BASE}/debates?limit=50");
-    if let Some(status) = status {
-        url.push_str(&format!("&status={}", url_encode(status)));
-    }
-    let response: ListResponse<DebateItem> = fetch_page("GET", &url, None).await?;
-    Ok(response.items)
 }
 
 /// One debate the caller may see (`GET /debates/{id}`), with
@@ -5241,20 +5136,6 @@ pub struct DebateArgumentItem {
     pub updated_at: i64,
 }
 
-/// Debate arguments in posting order (`limit` only, no cursor).
-pub async fn list_debate_arguments(debate_id: &str) -> Result<Vec<DebateArgumentItem>, ApiError> {
-    let response: ListResponse<DebateArgumentItem> = fetch_page(
-        "GET",
-        &format!(
-            "{API_BASE}/debates/{}/arguments?limit=200",
-            url_encode(debate_id)
-        ),
-        None,
-    )
-    .await?;
-    Ok(response.items)
-}
-
 /// Post an argument (open debates only; posting joins the debate
 /// implicitly). `parent_argument_id` makes it a one-level reply.
 pub async fn create_debate_argument(
@@ -5288,19 +5169,6 @@ pub async fn delete_debate_argument(debate_id: &str, argument_id: &str) -> Resul
         None,
     )
     .await
-}
-
-/// Contributions visible to the caller, optionally filtered by
-/// kind (the backend validates the kind catalog).
-pub async fn list_contributions_by_kind(
-    kind: Option<&str>,
-) -> Result<Vec<ContributionItem>, ApiError> {
-    let mut url = format!("{API_BASE}/contributions?limit=50");
-    if let Some(kind) = kind {
-        url.push_str(&format!("&kind={}", url_encode(kind)));
-    }
-    let response: ListResponse<ContributionItem> = fetch_page("GET", &url, None).await?;
-    Ok(response.items)
 }
 
 /// One contribution the caller may see (`GET /contributions/{id}`).
@@ -5458,4 +5326,437 @@ pub async fn list_posts_page(
         url.push_str(&format!("&page_token={}", url_encode(token)));
     }
     fetch_page("GET", &url, None).await
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2: moderation, appeals, copyright intake, cursor pages for
+// every Wave-1 paginated social list (load-more wiring, §2.18).
+// ---------------------------------------------------------------------------
+
+fn page_query(page_token: Option<&str>) -> String {
+    match page_token {
+        Some(token) => format!(
+            "page_size={}&page_token={}",
+            crate::constants::SOCIAL_PAGE_SIZE,
+            url_encode(token)
+        ),
+        None => format!("page_size={}", crate::constants::SOCIAL_PAGE_SIZE),
+    }
+}
+
+/// One report (`ReportView`): claimant fields are moderation-only
+/// and arrive only for the reporter / moderators.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReportItem {
+    pub id: String,
+    pub reporter_id: String,
+    pub reporter_name: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub category: String,
+    pub details: String,
+    pub status: String,
+    pub resolution_note: String,
+    pub claimant_name: Option<String>,
+    pub claimant_contact: Option<String>,
+    pub original_work: Option<String>,
+    pub evidence_url: Option<String>,
+    pub created_at: i64,
+}
+
+/// One moderation appeal (`AppealView`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AppealItem {
+    pub id: String,
+    pub appellant_id: String,
+    pub appellant_name: String,
+    pub appellant_avatar_url: Option<String>,
+    pub report_id: Option<String>,
+    pub target_kind: String,
+    pub target_id: String,
+    pub reason: String,
+    pub status: String,
+    pub decision_note: String,
+    pub created_at: i64,
+}
+
+/// One recorded moderation action (admin audit trail).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ModerationActionItem {
+    pub id: String,
+    pub report_id: Option<String>,
+    pub moderator_id: String,
+    pub moderator_name: String,
+    pub action: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub note: String,
+    pub created_at: i64,
+}
+
+/// Structured copyright intake (§2.19). A claim, not proof of
+/// legal ownership; contact stays moderation-only server-side.
+#[derive(Debug, Clone, Default)]
+pub struct CopyrightClaim {
+    pub claimant_name: String,
+    pub claimant_contact: String,
+    pub original_work: String,
+    pub evidence_url: String,
+}
+
+/// File a report, with structured copyright intake when the
+/// category is `copyright`.
+pub async fn report_target_full(
+    target_kind: &str,
+    target_id: &str,
+    category: &str,
+    details: &str,
+    claim: Option<&CopyrightClaim>,
+) -> Result<(), ApiError> {
+    let mut body = serde_json::json!({
+        "target_kind": target_kind,
+        "target_id": target_id,
+        "category": category,
+        "details": details,
+    });
+    if let Some(claim) = claim {
+        body["claimant_name"] = serde_json::json!(claim.claimant_name.trim());
+        body["claimant_contact"] = serde_json::json!(claim.claimant_contact.trim());
+        body["original_work"] = serde_json::json!(claim.original_work.trim());
+        let evidence = claim.evidence_url.trim();
+        body["evidence_url"] = if evidence.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(evidence)
+        };
+    }
+    fetch_empty(
+        "POST",
+        &format!("{API_BASE}/reports"),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+pub async fn list_my_reports_page(
+    page_token: Option<&str>,
+) -> Result<ListResponse<ReportItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!("{API_BASE}/reports/mine?{}", page_query(page_token)),
+        None,
+    )
+    .await
+}
+
+/// Admin moderation queue (admin-gated server-side).
+pub async fn list_moderation_reports_page(
+    status: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<ReportItem>, ApiError> {
+    let mut url = format!("{API_BASE}/moderation/reports?{}", page_query(page_token));
+    if let Some(status) = status {
+        url.push_str(&format!("&status={}", url_encode(status)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+/// Act on one report: dismiss | restrict | unrestrict | remove |
+/// restore | suspend | unsuspend (user targets).
+pub async fn act_on_report(report_id: &str, action: &str, note: &str) -> Result<(), ApiError> {
+    let body = serde_json::json!({ "action": action, "note": note });
+    fetch_empty(
+        "POST",
+        &format!(
+            "{API_BASE}/moderation/reports/{}/action",
+            url_encode(report_id)
+        ),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+pub async fn suspend_user(user_id: &str, note: &str) -> Result<(), ApiError> {
+    let body = serde_json::json!({ "note": note });
+    fetch_empty(
+        "POST",
+        &format!(
+            "{API_BASE}/moderation/users/{}/suspend",
+            url_encode(user_id)
+        ),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+pub async fn unsuspend_user(user_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "POST",
+        &format!(
+            "{API_BASE}/moderation/users/{}/unsuspend",
+            url_encode(user_id)
+        ),
+        None,
+    )
+    .await
+}
+
+pub async fn create_appeal(
+    target_kind: &str,
+    target_id: &str,
+    reason: &str,
+) -> Result<AppealItem, ApiError> {
+    let body = serde_json::json!({
+        "target_kind": target_kind,
+        "target_id": target_id,
+        "reason": reason,
+    });
+    fetch_json(
+        "POST",
+        &format!("{API_BASE}/appeals"),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+pub async fn list_my_appeals_page(
+    page_token: Option<&str>,
+) -> Result<ListResponse<AppealItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!("{API_BASE}/appeals/mine?{}", page_query(page_token)),
+        None,
+    )
+    .await
+}
+
+pub async fn list_moderation_appeals_page(
+    status: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<AppealItem>, ApiError> {
+    let mut url = format!("{API_BASE}/moderation/appeals?{}", page_query(page_token));
+    if let Some(status) = status {
+        url.push_str(&format!("&status={}", url_encode(status)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+pub async fn decide_appeal(appeal_id: &str, approve: bool, note: &str) -> Result<(), ApiError> {
+    let body = serde_json::json!({ "approve": approve, "note": note });
+    fetch_empty(
+        "POST",
+        &format!(
+            "{API_BASE}/moderation/appeals/{}/decision",
+            url_encode(appeal_id)
+        ),
+        Some(&body.to_string()),
+    )
+    .await
+}
+
+pub async fn list_moderation_actions_page(
+    page_token: Option<&str>,
+) -> Result<ListResponse<ModerationActionItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!("{API_BASE}/moderation/actions?{}", page_query(page_token)),
+        None,
+    )
+    .await
+}
+
+// --- Cursor pages for Wave-1 paginated social lists ---
+
+pub async fn list_post_comments_page(
+    post_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<PostCommentItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/posts/{}/comments?{}",
+            url_encode(post_id),
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
+}
+
+pub async fn list_live_sessions_page(
+    status: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LiveSessionItem>, ApiError> {
+    let mut url = format!("{API_BASE}/live-sessions?{}", page_query(page_token));
+    if let Some(status) = status {
+        url.push_str(&format!("&status={}", url_encode(status)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+pub async fn list_live_messages_page(
+    session_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LiveMessageItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/live-sessions/{}/messages?{}",
+            url_encode(session_id),
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
+}
+
+pub async fn list_debates_page(
+    status: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<DebateItem>, ApiError> {
+    let mut url = format!("{API_BASE}/debates?{}", page_query(page_token));
+    if let Some(status) = status {
+        url.push_str(&format!("&status={}", url_encode(status)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+pub async fn list_debate_arguments_page(
+    debate_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<DebateArgumentItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/debates/{}/arguments?{}",
+            url_encode(debate_id),
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
+}
+
+pub async fn list_contributions_page(
+    kind: Option<&str>,
+    node_kind: Option<&str>,
+    node_id: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<ContributionItem>, ApiError> {
+    let mut url = format!("{API_BASE}/contributions?{}", page_query(page_token));
+    if let Some(kind) = kind {
+        url.push_str(&format!("&kind={}", url_encode(kind)));
+    }
+    if let (Some(kind), Some(id)) = (node_kind, node_id) {
+        url.push_str(&format!(
+            "&node_kind={}&node_id={}",
+            url_encode(kind),
+            url_encode(id)
+        ));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+pub async fn list_followers_page(
+    user_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<FollowTargetItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/users/{}/followers?{}",
+            url_encode(user_id),
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
+}
+
+pub async fn list_my_following_page(
+    kind: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<FollowTargetItem>, ApiError> {
+    let mut url = format!("{API_BASE}/me/following?{}", page_query(page_token));
+    if let Some(kind) = kind {
+        url.push_str(&format!("&kind={}", url_encode(kind)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+pub async fn list_library_members_page(
+    library_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LibraryMemberItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/libraries/{}/members?{}",
+            url_encode(library_id),
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Update a post body (author/admin; server enforces).
+pub async fn update_post(post_id: &str, body: &str) -> Result<PostDetailItem, ApiError> {
+    let payload = serde_json::json!({ "body": body });
+    fetch_json(
+        "PATCH",
+        &format!("{API_BASE}/posts/{}", url_encode(post_id)),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
+pub async fn delete_post(post_id: &str) -> Result<(), ApiError> {
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/posts/{}", url_encode(post_id)),
+        None,
+    )
+    .await
+}
+
+/// Node-filtered live sessions, cursor page (§2.7 related).
+pub async fn list_node_live_sessions_page(
+    node_kind: &str,
+    node_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LiveSessionItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/live-sessions?node_kind={}&node_id={}&{}",
+            url_encode(node_kind),
+            url_encode(node_id),
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
+}
+
+/// Node-filtered debates, cursor page (§2.7 related).
+pub async fn list_node_debates_page(
+    node_kind: &str,
+    node_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<DebateItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/debates?node_kind={}&node_id={}&{}",
+            url_encode(node_kind),
+            url_encode(node_id),
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
 }

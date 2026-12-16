@@ -97,7 +97,9 @@ const LAUNCHER_ITEMS: [(&str, &str, &str); 9] = [
     ("nav.shared_with_me", "share", "/shared-with-me"),
 ];
 
-fn notification_text(item: &NotificationItem) -> String {
+/// Localized text for one notification (all 16 kinds). Shared
+/// by the header popover and the notifications page.
+pub fn notification_text(item: &NotificationItem) -> String {
     if !item.target_accessible {
         return tr("notifications.unavailable");
     }
@@ -130,6 +132,15 @@ pub fn Nav() -> AnyView {
         navigate_for_launcher(&dest, Default::default());
     });
     let storage_refresh = use_storage_refresh();
+    // Anonymous public browsing (§2.4): private destinations and
+    // account controls render only for a signed-in user; the
+    // public social destinations stay visible to everyone.
+    let signed_in = Signal::derive(move || session.get().is_some());
+    let is_admin = Signal::derive(move || {
+        session
+            .get()
+            .is_some_and(|user| user.role.eq_ignore_ascii_case("admin"))
+    });
 
     let menu_open: RwSignal<bool> = RwSignal::new(false);
     let notif_open: RwSignal<bool> = RwSignal::new(false);
@@ -294,12 +305,10 @@ pub fn Nav() -> AnyView {
                 } else {
                     format!("/files?select={}", crate::api::url_encode(&file_id))
                 }
-            } else if let Some(folder) = folder_id {
-                format!("/folders/{folder}")
-            } else if file_id.is_empty() {
-                "/files".to_string()
             } else {
-                format!("/files?select={}", crate::api::url_encode(&file_id))
+                // Revoked access: stay on the notifications page,
+                // which explains the content is unavailable.
+                "/notifications".to_string()
             };
             navigate(&dest, Default::default());
         })
@@ -371,12 +380,14 @@ pub fn Nav() -> AnyView {
                             <span>{move || tr("nav.libraries")}</span>
                         </A>
                     </li>
+                    <Show when=move || signed_in.get() fallback=|| view! { <></> }>
                     <li>
                         <A href="/files" attr:data-testid="nav-my-files" attr:aria-label=move || tr("nav.my_files")>
                             <Icon kind="folder" />
                             <span>{move || tr("nav.my_files")}</span>
                         </A>
                     </li>
+                    </Show>
                     <li>
                         <A href="/live" attr:data-testid="nav-live" attr:aria-label=move || tr("nav.live")>
                             <Icon kind="live" />
@@ -398,6 +409,7 @@ pub fn Nav() -> AnyView {
                 </ul>
             </nav>
 
+            <Show when=move || signed_in.get() fallback=|| view! { <></> }>
             <nav
                 class="sidebar-nav sidebar-nav-secondary"
                 data-testid="secondary-nav"
@@ -460,6 +472,26 @@ pub fn Nav() -> AnyView {
                         </A>
                     </li>
                     <li>
+                        <A href="/notifications" attr:data-testid="nav-notifications" attr:aria-label=move || tr("notifications.title")>
+                            <Icon kind="bell" />
+                            <span>{move || tr("notifications.title")}</span>
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/reports" attr:data-testid="nav-my-reports" attr:aria-label=move || tr("trust.my_reports")>
+                            <Icon kind="flag" />
+                            <span>{move || tr("trust.my_reports")}</span>
+                        </A>
+                    </li>
+                    <Show when=move || is_admin.get() fallback=|| view! { <></> }>
+                    <li>
+                        <A href="/moderation" attr:data-testid="nav-moderation" attr:aria-label=move || tr("moderation.title")>
+                            <Icon kind="shield" />
+                            <span>{move || tr("moderation.title")}</span>
+                        </A>
+                    </li>
+                    </Show>
+                    <li>
                         <A href="/settings" attr:data-testid="nav-settings" attr:aria-label=move || tr("nav.settings")>
                             <Icon kind="gear" />
                             <span>{move || tr("nav.settings")}</span>
@@ -467,7 +499,9 @@ pub fn Nav() -> AnyView {
                     </li>
                 </ul>
             </nav>
+            </Show>
 
+            <Show when=move || signed_in.get() fallback=|| view! { <></> }>
             <div class="sidebar-footer">
                 <A href="/settings?tab=storage" attr:class="storage-card" on:click=move |_| mobile_nav_open.set(false)>
                     <div class="storage-card-header">
@@ -511,6 +545,7 @@ pub fn Nav() -> AnyView {
                     </Show>
                 </A>
             </div>
+            </Show>
         </aside>
         }.into_any()}
 
@@ -550,6 +585,7 @@ pub fn Nav() -> AnyView {
                         <Icon kind="help" />
                     </button>
 
+                    <Show when=move || signed_in.get() fallback=|| view! { <></> }>
                     <div class="notif-menu-wrap" on:click=move |ev: leptos::ev::MouseEvent| ev.stop_propagation()>
                         <button
                             type="button"
@@ -613,10 +649,16 @@ pub fn Nav() -> AnyView {
                                         }}
                                     </For>
                                 </ul>
+                                <div class="notif-popover-footer">
+                                    <A href="/notifications" attr:class="btn btn-small" attr:data-testid="notifications-view-all">
+                                        {move || tr("notifications.view_all")}
+                                    </A>
+                                </div>
                             </div>
                             }.into_any()}
                         </Show>
                     </div>
+                    </Show>
 
                     // Review-fix round item 14: the header grid
                     // icon opens the apps launcher — the reference's
@@ -625,6 +667,7 @@ pub fn Nav() -> AnyView {
                     // Shared with me) + "Open in new tab" at the
                     // bottom. NO Recent tile (Recent lives in
                     // empty search now).
+                    <Show when=move || signed_in.get() fallback=|| view! { <></> }>
                     <div class="launcher-menu-wrap" on:click=move |ev: leptos::ev::MouseEvent| ev.stop_propagation()>
                         <button
                             type="button"
@@ -685,12 +728,16 @@ pub fn Nav() -> AnyView {
                             </div>
                         </Show>
                     </div>
+                    </Show>
 
                     <div class="settings-menu-wrap" on:click=move |ev: leptos::ev::MouseEvent| ev.stop_propagation()>
                         <Show
                             when=move || session.get().is_some()
                             fallback=|| view! {
-                                <A href="/login" attr:class="btn">{move || tr("nav.login")}</A>
+                                <span class="anon-auth-links">
+                                    <A href="/login" attr:class="btn" attr:data-testid="nav-login">{move || tr("nav.login")}</A>
+                                    <A href="/register" attr:class="btn btn-primary" attr:data-testid="nav-register">{move || tr("auth.register.title")}</A>
+                                </span>
                             }
                         >
                             <button
@@ -969,10 +1016,20 @@ pub fn Nav() -> AnyView {
                 <Icon kind="library" />
                 <span>{move || tr("nav.libraries")}</span>
             </A>
+            <Show
+                when=move || signed_in.get()
+                fallback=|| view! {
+                    <A href="/login" attr:data-testid="bottom-nav-login">
+                        <Icon kind="user" />
+                        <span>{move || tr("nav.login")}</span>
+                    </A>
+                }
+            >
             <A href="/files" attr:data-testid="bottom-nav-my-files">
                 <Icon kind="folder" />
                 <span>{move || tr("nav.my_files")}</span>
             </A>
+            </Show>
             <button
                 type="button"
                 data-testid="bottom-nav-more"

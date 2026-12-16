@@ -2,12 +2,13 @@
 //! attachment/node previews, reaction controls, the report form,
 //! the follow toggle, and the dedicated post-comments component.
 //!
-//! Backend contract notes (documented gaps, audit §5): social
-//! summary DTOs carry no `avatar_url`, so actors render an
-//! initials avatar — never a guessed avatar URL. Post attachments
-//! carry only `{file_id, name, sharing_mode}`, so previews show
-//! the type (from the name's extension), the name, and the
-//! localized sharing mode — no invented size or thumbnail.
+//! Wave 1 DTOs carry `avatar_url` on social summaries and full
+//! attachment metadata (owner, MIME/category, size, thumbnail,
+//! page count); previews render exactly those fields, with an
+//! initials/type fallback when a field is absent — never a
+//! guessed URL or invented metadata. Anonymous visitors see
+//! counts and content, with sign-in prompts instead of mutation
+//! controls.
 //!
 //! Authorization is the server's: controls render from returned
 //! state (own comment, my reaction), every mutation surfaces a
@@ -18,11 +19,14 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
-    ApiError, AttachmentItem, NodeSummaryItem, PostCommentItem, create_post_comment,
-    delete_post_comment, follow_target, list_post_comments, remove_reaction, report_target,
-    set_reaction, unfollow_target, update_post_comment, use_session,
+    ApiError, AttachmentItem, CopyrightClaim, NodeSummaryItem, PostCommentItem,
+    create_post_comment, delete_post, delete_post_comment, follow_target, list_post_comments_page,
+    remove_reaction, report_target_full, set_reaction, unfollow_target, update_post,
+    update_post_comment, use_session, use_session_resolved,
 };
 use crate::components::icons::Icon;
+use crate::components::states::{LoadMore, SignInPrompt};
+use crate::constants::{COPYRIGHT_FIELD_MAX_CHARS, POST_BODY_MAX_CHARS, REPORT_DETAILS_MAX_CHARS};
 use crate::format::{format_datetime_ms, format_relative_now_ms, format_size, split_file_name};
 use crate::i18n::{tr, tr_params};
 
@@ -124,7 +128,18 @@ pub fn FollowButton(
     let following: RwSignal<bool> = RwSignal::new(initial_following);
     let pending: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let target_id = StoredValue::new(target_id);
     view! {
+        <Show
+            when=move || !resolved.get() || session.get().is_some()
+            fallback=|| view! {
+                <a class="btn btn-small" href="/login" data-testid="follow-sign-in">
+                    {move || tr("social.follow")}
+                </a>
+            }
+        >
         <span class="follow-button-wrap">
             <button
                 type="button"
@@ -143,7 +158,7 @@ pub fn FollowButton(
                     // Plain clone: a StoredValue read inside the
                     // async task panics if the parent recreated
                     // this button while the request was in flight.
-                    let target_id = target_id.clone();
+                    let target_id = target_id.get_value();
                     spawn_local(async move {
                         let result = if was_following {
                             unfollow_target(target_kind, &target_id).await
@@ -177,6 +192,7 @@ pub fn FollowButton(
                 </span>
             </Show>
         </span>
+        </Show>
     }
 }
 
@@ -245,19 +261,75 @@ pub fn file_type_badge(name: &str) -> String {
 pub fn AttachmentPreview(attachment: AttachmentItem) -> impl IntoView {
     let href = format!("/content/{}", crate::api::url_encode(&attachment.file_id));
     let badge = file_type_badge(&attachment.name);
-    let icon = file_icon_kind(&attachment.name);
+    let icon = match attachment.category.as_str() {
+        "image" => "image",
+        "audio" => "audio",
+        "video" => "video",
+        _ => file_icon_kind(&attachment.name),
+    };
     let sharing = sharing_mode_label(&attachment.sharing_mode);
+    let size = attachment
+        .size_bytes
+        .filter(|size| *size >= 0)
+        .map(|size| format_size(size as u64));
+    let pages = attachment.page_count.filter(|count| *count > 0);
+    let thumbnail = attachment
+        .thumbnail_url
+        .clone()
+        .filter(|_| attachment.thumbnail_status == "ready");
+    let thumb_failed: RwSignal<bool> = RwSignal::new(false);
     view! {
         <a class="feed-attachment" data-testid="post-attachment" href=href>
-            <span class="attachment-badge" aria-hidden="true">
-                <Icon kind=icon />
-                <span>{badge}</span>
-            </span>
+            {match thumbnail {
+                Some(url) => view! {
+                    <span class="attachment-thumb" aria-hidden="true">
+                        <Show
+                            when=move || !thumb_failed.get()
+                            fallback=move || view! {
+                                <span class="attachment-badge">
+                                    <Icon kind=icon />
+                                    <span>{badge.clone()}</span>
+                                </span>
+                            }
+                        >
+                            <img
+                                src=url.clone()
+                                alt=""
+                                loading="lazy"
+                                on:error=move |_| thumb_failed.set(true)
+                            />
+                        </Show>
+                    </span>
+                }
+                .into_any(),
+                None => view! {
+                    <span class="attachment-badge" aria-hidden="true">
+                        <Icon kind=icon />
+                        <span>{badge}</span>
+                    </span>
+                }
+                .into_any(),
+            }}
             <span class="attachment-main">
                 <span class="attachment-name" dir="auto">
                     {attachment.name.clone()}
                 </span>
-                <span class="feed-meta">{sharing}</span>
+                <span class="feed-meta">
+                    {sharing}
+                    {size.map(|size| view! { {" · "} {size} })}
+                    {pages.map(|count| {
+                        let count = count.to_string();
+                        view! {
+                            {" · "}
+                            {move || {
+                                tr_params(
+                                    "content.page_count",
+                                    &[("count", count.as_str())],
+                                )
+                            }}
+                        }
+                    })}
+                </span>
             </span>
         </a>
     }
@@ -327,6 +399,9 @@ pub fn ReactionControl(
 ) -> impl IntoView {
     let count: RwSignal<i64> = RwSignal::new(initial_count);
     let my_reaction: RwSignal<Option<String>> = RwSignal::new(initial_my_reaction);
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let signed_in = Signal::derive(move || !resolved.get() || session.get().is_some());
     let pending: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let target_id = StoredValue::new(target_id);
@@ -369,7 +444,14 @@ pub fn ReactionControl(
                     aria-pressed=move || {
                         (my_reaction.get().as_deref() == Some(kind)).to_string()
                     }
-                    disabled=move || pending.get()
+                    disabled=move || pending.get() || !signed_in.get()
+                    title=move || {
+                        if signed_in.get() {
+                            String::new()
+                        } else {
+                            tr("auth.sign_in_to_react")
+                        }
+                    }
                     on:click=move |_| toggle.run(kind)
                 >
                     {move || tr(&format!("reaction.{kind}"))}
@@ -398,6 +480,11 @@ pub fn ReportForm(
 ) -> impl IntoView {
     let category: RwSignal<String> = RwSignal::new("other".to_string());
     let details: RwSignal<String> = RwSignal::new(String::new());
+    let claimant_name: RwSignal<String> = RwSignal::new(String::new());
+    let claimant_contact: RwSignal<String> = RwSignal::new(String::new());
+    let original_work: RwSignal<String> = RwSignal::new(String::new());
+    let evidence_url: RwSignal<String> = RwSignal::new(String::new());
+    let validation_error: RwSignal<Option<&'static str>> = RwSignal::new(None);
     let pending: RwSignal<bool> = RwSignal::new(false);
     let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
     let sent: RwSignal<bool> = RwSignal::new(false);
@@ -408,16 +495,36 @@ pub fn ReportForm(
         if pending.get() || sent.get() {
             return;
         }
+        let category_value = category.get();
+        let claim = if category_value == "copyright" {
+            let claim = CopyrightClaim {
+                claimant_name: claimant_name.get(),
+                claimant_contact: claimant_contact.get(),
+                original_work: original_work.get(),
+                evidence_url: evidence_url.get(),
+            };
+            if claim.claimant_name.trim().is_empty()
+                || claim.claimant_contact.trim().is_empty()
+                || claim.original_work.trim().is_empty()
+            {
+                validation_error.set(Some("trust.copyright_required"));
+                return;
+            }
+            Some(claim)
+        } else {
+            None
+        };
+        validation_error.set(None);
         pending.set(true);
         error.set(None);
-        let category_value = category.get();
         let details_value = details.get();
         spawn_local(async move {
-            match report_target(
+            match report_target_full(
                 &target_kind.get_value(),
                 &target_id.get_value(),
                 &category_value,
                 details_value.trim(),
+                claim.as_ref(),
             )
             .await
             {
@@ -468,9 +575,67 @@ pub fn ReportForm(
                         data-testid="report-details"
                         placeholder=move || tr("trust.report_details_placeholder")
                         prop:value=move || details.get()
+                        maxlength=REPORT_DETAILS_MAX_CHARS.to_string()
                         on:input=move |ev| details.set(event_target_value(&ev))
                     ></textarea>
                 </label>
+                <Show
+                    when=move || category.get() == "copyright"
+                    fallback=|| view! { <></> }
+                >
+                    <fieldset class="copyright-intake" data-testid="copyright-intake">
+                        <legend>{move || tr("trust.copyright_title")}</legend>
+                        <p class="hint">{move || tr("trust.copyright_note")}</p>
+                        <label>
+                            {move || tr("trust.claimant_name")}
+                            <input
+                                type="text"
+                                required
+                                data-testid="copyright-claimant-name"
+                                maxlength=COPYRIGHT_FIELD_MAX_CHARS.to_string()
+                                prop:value=move || claimant_name.get()
+                                on:input=move |ev| claimant_name.set(event_target_value(&ev))
+                            />
+                        </label>
+                        <label>
+                            {move || tr("trust.claimant_contact")}
+                            <input
+                                type="text"
+                                required
+                                data-testid="copyright-claimant-contact"
+                                maxlength=COPYRIGHT_FIELD_MAX_CHARS.to_string()
+                                prop:value=move || claimant_contact.get()
+                                on:input=move |ev| claimant_contact.set(event_target_value(&ev))
+                            />
+                        </label>
+                        <label>
+                            {move || tr("trust.original_work")}
+                            <input
+                                type="text"
+                                required
+                                data-testid="copyright-original-work"
+                                maxlength=COPYRIGHT_FIELD_MAX_CHARS.to_string()
+                                prop:value=move || original_work.get()
+                                on:input=move |ev| original_work.set(event_target_value(&ev))
+                            />
+                        </label>
+                        <label>
+                            {move || tr("trust.evidence_url")}
+                            <input
+                                type="url"
+                                data-testid="copyright-evidence-url"
+                                maxlength=COPYRIGHT_FIELD_MAX_CHARS.to_string()
+                                prop:value=move || evidence_url.get()
+                                on:input=move |ev| evidence_url.set(event_target_value(&ev))
+                            />
+                        </label>
+                    </fieldset>
+                </Show>
+                <Show when=move || validation_error.get().is_some() fallback=|| view! { <></> }>
+                    <p class="error" role="alert" data-testid="report-validation-error">
+                        {move || validation_error.get().map(tr).unwrap_or_default()}
+                    </p>
+                </Show>
             </Show>
             <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
                 <p class="error" role="alert">
@@ -508,10 +673,16 @@ pub fn ReportForm(
 /// the post more-actions menu.
 #[component]
 pub fn ReportButton(target_kind: String, target_id: String) -> impl IntoView {
+    let session = use_session();
+    let resolved = use_session_resolved();
     let open: RwSignal<bool> = RwSignal::new(false);
     let target_kind = StoredValue::new(target_kind);
     let target_id = StoredValue::new(target_id);
     view! {
+        <Show
+            when=move || !resolved.get() || session.get().is_some()
+            fallback=|| view! { <></> }
+        >
         <span class="report-button-wrap">
             <button
                 type="button"
@@ -530,6 +701,7 @@ pub fn ReportButton(target_kind: String, target_id: String) -> impl IntoView {
                 />
             </Show>
         </span>
+        </Show>
     }
 }
 
@@ -562,24 +734,49 @@ pub fn PostComments(
     let busy: RwSignal<Option<String>> = RwSignal::new(None);
     let post_id = StoredValue::new(post_id);
     let on_count_changed = StoredValue::new(on_count_changed);
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_more: RwSignal<bool> = RwSignal::new(false);
+    let has_items: RwSignal<bool> = RwSignal::new(false);
+    let resolved = use_session_resolved();
 
-    let load: Callback<()> = Callback::new(move |()| {
+    // Cursor pages (§2.18): first page replaces, load-more
+    // appends without duplicates (ids already shown are skipped
+    // defensively; the cursor itself is stable server-side).
+    let load: Callback<bool> = Callback::new(move |append: bool| {
+        if loading.get() {
+            return;
+        }
         loading.set(true);
+        let token = if append { next_token.get() } else { None };
         spawn_local(async move {
-            match list_post_comments(&post_id.get_value()).await {
-                Ok(items) => {
+            match list_post_comments_page(&post_id.get_value(), token.as_deref()).await {
+                Ok(page) => {
                     load_error.set(None);
-                    if let Some(callback) = on_count_changed.get_value() {
-                        callback.run(items.len() as i64);
+                    has_more.set(page.next_page_token.is_some());
+                    next_token.set(page.next_page_token);
+                    if append {
+                        comments.update(|current| {
+                            for item in page.items {
+                                if !current.iter().any(|seen| seen.id == item.id) {
+                                    current.push(item);
+                                }
+                            }
+                        });
+                    } else {
+                        comments.set(page.items);
                     }
-                    comments.set(items);
+                    has_items.set(!comments.get().is_empty());
+                    if let Some(callback) = on_count_changed.get_value() {
+                        callback.run(comments.get().len() as i64);
+                    }
                 }
                 Err(err) => load_error.set(Some(err)),
             }
             loading.set(false);
         });
     });
-    load.run(());
+    load.run(false);
+    let reload: Callback<()> = Callback::new(move |()| load.run(false));
 
     let submit_new = move |_| {
         let body = draft.get();
@@ -592,7 +789,7 @@ pub fn PostComments(
             match create_post_comment(&post_id.get_value(), body.trim(), None).await {
                 Ok(_) => {
                     draft.set(String::new());
-                    load.run(());
+                    reload.run(());
                 }
                 Err(err) => action_error.set(Some(err)),
             }
@@ -627,7 +824,7 @@ pub fn PostComments(
                         reply_draft.set(String::new());
                         editing.set(None);
                         confirming_delete.set(None);
-                        load.run(());
+                        reload.run(());
                     }
                     Err(err) => action_error.set(Some(err)),
                 }
@@ -653,7 +850,7 @@ pub fn PostComments(
                             load_error.get().map(|err| err.message()).unwrap_or_default()
                         }}
                     </p>
-                    <button type="button" class="btn btn-small" on:click=move |_| load.run(())>
+                    <button type="button" class="btn btn-small" on:click=move |_| reload.run(())>
                         {move || tr("common.retry")}
                     </button>
                 </div>
@@ -721,6 +918,23 @@ pub fn PostComments(
                 </For>
             </div>
 
+            <LoadMore
+                has_more=has_more
+                loading=loading
+                has_items=has_items
+                on_load_more=Callback::new(move |()| load.run(true))
+                test_id="comments-load-more"
+            />
+            <Show
+                when=move || resolved.get() && session.get().is_none()
+                fallback=|| view! { <></> }
+            >
+                <SignInPrompt message_key="auth.sign_in_to_comment" />
+            </Show>
+            <Show
+                when=move || !resolved.get() || session.get().is_some()
+                fallback=|| view! { <></> }
+            >
             <div class="comment-composer">
                 <textarea
                     rows="2"
@@ -741,6 +955,7 @@ pub fn PostComments(
                     {move || tr("post.comment_submit")}
                 </button>
             </div>
+            </Show>
         </div>
     }
 }
@@ -805,11 +1020,11 @@ fn CommentRow(
     let comment_id = StoredValue::new(comment.id.clone());
     let reaction_count = crate::api::ReactionCountItem::total(&comment.reactions);
     let author_id = comment.author_id.clone();
-    let is_mine = move || {
+    let is_mine = Signal::derive(move || {
         session_user
             .get()
             .is_some_and(|user| user.id == author_id || user.role.eq_ignore_ascii_case("admin"))
-    };
+    });
     let is_busy = move || busy.get().as_deref() == Some(comment_id.get_value().as_str());
     let body_for_edit = comment.body.clone();
 
@@ -821,10 +1036,23 @@ fn CommentRow(
         >
             <header class="feed-card-header">
                 <div>
-                    <PersonIdentity
-                        user_id=comment.author_id.clone()
-                        name=comment.author_name.clone()
-                    />
+                    {match comment.author_avatar_url.clone() {
+                        Some(url) => view! {
+                            <PersonIdentity
+                                user_id=comment.author_id.clone()
+                                name=comment.author_name.clone()
+                                avatar_url=url
+                            />
+                        }
+                        .into_any(),
+                        None => view! {
+                            <PersonIdentity
+                                user_id=comment.author_id.clone()
+                                name=comment.author_name.clone()
+                            />
+                        }
+                        .into_any(),
+                    }}
                     <p class="feed-meta">
                         <time title=format_datetime_ms(comment.created_at)>
                             {format_relative_now_ms(comment.created_at)}
@@ -909,7 +1137,13 @@ fn CommentRow(
                         {move || tr("post.comment_reply")}
                     </button>
                 </Show>
-                <Show when=is_mine fallback=|| view! { <></> }>
+                <Show when=move || !is_mine.get() fallback=|| view! { <></> }>
+                    <ReportButton
+                        target_kind="post_comment".to_string()
+                        target_id=comment_id.get_value()
+                    />
+                </Show>
+                <Show when=move || is_mine.get() fallback=|| view! { <></> }>
                     <button
                         type="button"
                         class="btn btn-small"
@@ -1013,6 +1247,160 @@ fn CommentRow(
                 </div>
             </Show>
         </article>
+    }
+}
+
+/// Post edit/delete/report actions (§2.6): edit and delete for
+/// the author (or an admin, matching the server), report for
+/// other signed-in users, nothing for anonymous visitors.
+/// `on_changed` receives the new body after an edit, or `None`
+/// after deletion, so the owning card/page updates in place.
+#[component]
+pub fn PostActions(
+    post_id: String,
+    author_id: String,
+    body: String,
+    #[prop(into)] on_changed: Callback<Option<String>>,
+) -> impl IntoView {
+    let session = use_session();
+    let resolved = use_session_resolved();
+    let editing: RwSignal<bool> = RwSignal::new(false);
+    let draft: RwSignal<String> = RwSignal::new(body.clone());
+    let confirming: RwSignal<bool> = RwSignal::new(false);
+    let pending: RwSignal<bool> = RwSignal::new(false);
+    let error: RwSignal<Option<ApiError>> = RwSignal::new(None);
+    let post_id = StoredValue::new(post_id);
+    let author_id = StoredValue::new(author_id);
+    let is_mine = Signal::derive(move || {
+        session.get().is_some_and(|user| {
+            user.id == author_id.get_value() || user.role.eq_ignore_ascii_case("admin")
+        })
+    });
+    let signed_in = Signal::derive(move || resolved.get() && session.get().is_some());
+
+    let save = move |_| {
+        let text = draft.get();
+        if text.trim().is_empty() || pending.get() {
+            return;
+        }
+        pending.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match update_post(&post_id.get_value(), text.trim()).await {
+                Ok(updated) => {
+                    editing.set(false);
+                    on_changed.run(Some(updated.body));
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            pending.set(false);
+        });
+    };
+    let remove = move |_| {
+        if pending.get() {
+            return;
+        }
+        pending.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match delete_post(&post_id.get_value()).await {
+                Ok(()) => on_changed.run(None),
+                Err(err) => error.set(Some(err)),
+            }
+            pending.set(false);
+        });
+    };
+
+    view! {
+        <span class="post-actions" data-testid="post-actions">
+            <Show when=move || signed_in.get() && is_mine.get() fallback=|| view! { <></> }>
+                <button
+                    type="button"
+                    class="btn btn-small"
+                    data-testid="post-edit"
+                    disabled=move || pending.get()
+                    on:click=move |_| editing.update(|open| *open = !*open)
+                >
+                    {move || tr("common.edit")}
+                </button>
+                <Show when=move || !confirming.get() fallback=|| view! { <></> }>
+                    <button
+                        type="button"
+                        class="btn btn-small"
+                        data-testid="post-delete"
+                        disabled=move || pending.get()
+                        on:click=move |_| confirming.set(true)
+                    >
+                        {move || tr("common.delete")}
+                    </button>
+                </Show>
+                <Show when=move || confirming.get() fallback=|| view! { <></> }>
+                    <span class="comment-delete-confirm">
+                        {move || tr("post.delete_confirm")}
+                        <button
+                            type="button"
+                            class="btn btn-small btn-danger"
+                            data-testid="post-delete-confirm"
+                            disabled=move || pending.get()
+                            on:click=remove
+                        >
+                            {move || tr("common.delete")}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-small"
+                            disabled=move || pending.get()
+                            on:click=move |_| confirming.set(false)
+                        >
+                            {move || tr("common.cancel")}
+                        </button>
+                    </span>
+                </Show>
+            </Show>
+            <Show when=move || signed_in.get() && !is_mine.get() fallback=|| view! { <></> }>
+                <ReportButton
+                    target_kind="post".to_string()
+                    target_id=post_id.get_value()
+                />
+            </Show>
+            <Show when=move || editing.get() fallback=|| view! { <></> }>
+                <span class="comment-edit post-edit-form">
+                    <textarea
+                        rows="3"
+                        dir="auto"
+                        data-testid="post-edit-input"
+                        aria-label=move || tr("common.edit")
+                        maxlength=POST_BODY_MAX_CHARS.to_string()
+                        prop:value=move || draft.get()
+                        on:input=move |ev| draft.set(event_target_value(&ev))
+                    ></textarea>
+                    <span class="row-actions">
+                        <button
+                            type="button"
+                            class="btn btn-primary btn-small"
+                            data-testid="post-edit-save"
+                            disabled=move || pending.get() || draft.get().trim().is_empty()
+                            on:click=save
+                        >
+                            {move || tr("common.save")}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-small"
+                            disabled=move || pending.get()
+                            on:click=move |_| editing.set(false)
+                        >
+                            {move || tr("common.cancel")}
+                        </button>
+                    </span>
+                </span>
+            </Show>
+            <Show when=move || error.get().is_some() fallback=|| view! { <></> }>
+                <span class="error" role="alert">
+                    {move || error.get().map(|err| err.message()).unwrap_or_default()}
+                </span>
+            </Show>
+        </span>
     }
 }
 

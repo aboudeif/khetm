@@ -401,3 +401,73 @@ pub const API_KEY_SCOPES: [(&str, &str, bool); 4] = [
         false,
     ),
 ];
+
+/// Page size for social cursor lists (comments, messages,
+/// arguments, notifications, moderation queues): small enough for
+/// a phone screenful-plus, large enough to avoid request spam.
+/// The server clamps to its own maximum regardless.
+pub const SOCIAL_PAGE_SIZE: u32 = 20;
+
+/// Maximum characters in a post body (MIRROR of core
+/// `POST_BODY_MAX_CHARS` in `services/posts.rs`). UX hint only;
+/// the server validates.
+pub const POST_BODY_MAX_CHARS: usize = 5000;
+
+/// Maximum file attachments per post (MIRROR of core
+/// `POST_ATTACHMENTS_MAX` in `services/posts.rs`).
+pub const POST_ATTACHMENTS_MAX: usize = 10;
+
+/// localStorage key prefix for composer drafts, suffixed with the
+/// composer context (`standalone`, `file:<id>`, `library:<id>`).
+/// Drafts are local-only and cleared on successful publish.
+pub const COMPOSER_DRAFT_STORAGE_PREFIX: &str = "khetm-composer-draft:";
+
+/// Maximum copyright-intake field length in characters (MIRROR of
+/// core `COPYRIGHT_FIELD_MAX_CHARS` in `services/trust.rs`).
+pub const COPYRIGHT_FIELD_MAX_CHARS: usize = 500;
+
+/// Maximum report details / moderation note / appeal reason
+/// length in characters (MIRROR of core
+/// `REPORT_DETAILS_MAX_CHARS` in `services/trust.rs`).
+pub const REPORT_DETAILS_MAX_CHARS: usize = 2000;
+
+/// Relationship-map canvas: maximum nodes rendered at once.
+/// Beyond this the accessible list remains complete and the map
+/// shows the first nodes with a localized truncation note.
+pub const RELATIONSHIP_MAP_MAX_NODES: usize = 60;
+
+/// Relationship-map canvas palette (mirrors the CSS design
+/// tokens in `styles.css`: charcoal text, restrained gold
+/// accent, neutral surfaces). Canvas cannot read CSS variables
+/// cheaply per frame, so the two theme palettes live here as
+/// the single source for canvas drawing.
+#[cfg(target_arch = "wasm32")]
+pub const MAP_LIGHT_BG: &str = "#ffffff";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_LIGHT_TEXT: &str = "#202631";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_LIGHT_MUTED: &str = "#687386";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_LIGHT_EDGE: &str = "#d3d9e2";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_DARK_BG: &str = "#202631";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_DARK_TEXT: &str = "#f3f4f6";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_DARK_MUTED: &str = "#aab3c2";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_DARK_EDGE: &str = "#454f5f";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_ACCENT: &str = "#ffb900";
+#[cfg(target_arch = "wasm32")]
+pub const MAP_LIVE: &str = "#c62828";
+pub const MAP_NODE_RADIUS_PX: f64 = 26.0;
+pub const MAP_CENTER_RADIUS_PX: f64 = 34.0;
+pub const MAP_ZOOM_MIN: f64 = 0.4;
+pub const MAP_ZOOM_MAX: f64 = 3.0;
+pub const MAP_ZOOM_STEP: f64 = 1.2;
+/// Pulse period for the centre-node ring, milliseconds. The
+/// animation is time-based (phase from elapsed time, not frame
+/// count) and disabled under reduced-motion.
+#[cfg(target_arch = "wasm32")]
+pub const MAP_PULSE_PERIOD_MS: f64 = 2400.0;
