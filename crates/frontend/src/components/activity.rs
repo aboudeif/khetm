@@ -484,7 +484,7 @@ pub fn ActivityTimeline(file_id: Option<String>) -> AnyView {
             <Show when=move || history_modal_file.get().is_some() fallback=|| view! { <></> }>
                 {move || history_modal_file.get().map(|fid| view! {
                     <div class="dialog-overlay" on:click=move |_| history_modal_file.set(None)>
-                        <div class="dialog comments-dialog" role="dialog" aria-modal="true" on:click=move |ev| ev.stop_propagation()>
+                        <div class="dialog comments-dialog" role="dialog" aria-modal="true" aria-label=move || tr("activity.view_history") on:click=move |ev| ev.stop_propagation()>
                             <div class="dialog-header-row">
                                 <h2>{move || tr("activity.view_history")}</h2>
                                 <button type="button" class="btn btn-icon" aria-label=move || tr("common.close") on:click=move |_| history_modal_file.set(None)>

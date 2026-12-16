@@ -1,4 +1,4 @@
-# Khetm — Feature Status vs Plan (2026-12-14)
+# Khetm — Feature Status vs Plan (2026-12-15, after UI-6)
 
 | Capability | Status |
 |---|---|
@@ -24,7 +24,8 @@
 | Libraries + profiles UI | Phase UI-3: discovery search/filter, Library Home hierarchy with section navigation and content browser, add-content picker, separated management area (sections, responsibilities, requests/invitations, members, settings/cover/transfer/delete), rich profile header with avatar, bio/website editing, block/unblock (see `ui-3-libraries.md`) |
 | Content page UI | Phase UI-4: `/content/:id` connects preview/details with the social layer — owner/attribution + rights display, sharing mode and server-reported capabilities, follow file, related posts + composer entry point, contributions, live/debate summaries + create entry points, file comments and activity; attachment/node/search navigation opens the content page. Reader capabilities on node DTOs now come from the permission engine instead of owner flags (see `ui-4-content.md`) |
 | Live / debates / contributions / search UI | Phase UI-5: `/live` + `/live/:id` (status filters, create/edit/start/end/cancel/delete, join/leave, session messages, external join URL labelled external — no in-platform streaming), `/debates` + `/debates/:id` (sides, join/leave, arguments + replies + reactions, close/reopen), `/contributions` + `/contributions/:id` (kind filters, shared create/edit form, provenance, node rights display/edit per owner/admin), unified search typed navigation for every returned kind, discovery rail detail/see-all links (see `ui-5-live-debates-search.md`) |
-| Arabic/English + RTL/LTR | Frontend locales present; Stage 4 and gap-closure strings added in English and Arabic, RTL preserved. UI-2/UI-3/UI-4/UI-5 strings exist in all 9 locales; `libraries.*`/`profile.*`/`social.*`/`trust.*`/`content.*`/`rights.*`/`live.*`/`debates.*`/`contributions.*`/`search.*` key sets are synchronized across all 9 |
+| Arabic/English + RTL/LTR | All 9 locales (en, ar, fr, es, de, pt, tr, ru, hi) at full effective parity after UI-6: 978 keys each, zero missing/extra, placeholder sets identical, enforced by a unit test in CI. Arabic RTL / English LTR asserted on all main surfaces (see `ui-6-qa.md`) |
+| Frontend UI remediation (UI-0..UI-6) | Complete (PRs #26–#32): shell + mobile bottom nav/drawer, social feed, Library Home + profiles, content page, live/debates/contributions/search pages, QA pass with responsive/RTL/a11y assertions (79 Playwright tests). Windows release v0.2.0 cut from this state |
 
 ## Known limitations
 
@@ -32,4 +33,5 @@
 - Anyone who can read the associated content may start a live session or debate around it, including Selected content they can access; visibility follows the content (decision #3 default, open to revisit).
 - Moderation mechanisms exist (including account suspension), but review policy, copyright procedure, and appeals are not defined — policy decision #10.
 - The post composer's attachment picker searches the caller's own files across paginated results (bounded scan); public files of other users are not listed (no attachable-files endpoint).
-- UI-2/UI-3/UI-4/UI-5 strings exist in all 9 locales (feed/post/trust/social, libraries, content, rights, live/debates/contributions/search keys backfilled into the lagging locales); some older surfaces still have keys only in English and Arabic.
+- Non-English/Arabic translation quality has not had native-speaker review (key/placeholder parity is complete and CI-gated since UI-6).
+- Thin social DTOs (no avatar on summaries, no attachment size/thumbnail, no library cover in summaries, title-only search hits for some kinds) and cursor-less list endpoints remain backend contract gaps; see `ui-audit.md` §5 and `ui-6-qa.md` §5.

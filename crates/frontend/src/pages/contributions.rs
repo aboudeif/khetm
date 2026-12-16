@@ -218,7 +218,7 @@ fn ContributionDetailBody(
     let is_removed = item.status == "removed";
     view! {
         <article class="feed-card" data-testid="contribution-detail">
-            <p class="feed-card-title">
+            <h1 class="feed-card-title">
                 <span class="contribution-chip">{move || tr(kind_key)}</span>
                 <strong dir="auto">{item.title.clone()}</strong>
                 {is_removed.then(|| view! {
@@ -226,7 +226,7 @@ fn ContributionDetailBody(
                         {move || tr("contributions.removed")}
                     </span>
                 })}
-            </p>
+            </h1>
             {(!item.body.is_empty()).then(|| view! {
                 <p class="feed-post-body" dir="auto">{item.body.clone()}</p>
             })}

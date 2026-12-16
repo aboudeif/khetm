@@ -148,7 +148,7 @@ pub fn FilterTabs(
     #[prop(into)] on_change: Callback<String>,
 ) -> impl IntoView {
     view! {
-        <div class="feed-tabs" role="tablist">
+        <div class="feed-tabs">
             <For each=move || options.clone() key=|option| option.0 let:option>
                 {
                     let option_value = option.0.to_string();

@@ -432,12 +432,12 @@ fn DebateDetailBody(item: DebateItem, debate: RwSignal<Option<DebateItem>>) -> i
     let my_side_id = StoredValue::new(item.my_side_id.clone());
     view! {
         <article class="feed-card" data-testid="debate-detail">
-            <p class="feed-card-title">
+            <h1 class="feed-card-title">
                 <span class="debate-chip" data-testid="debate-status">
                     {move || tr(status_key)}
                 </span>
                 <strong dir="auto">{item.title.clone()}</strong>
-            </p>
+            </h1>
             {(!item.description.is_empty()).then(|| view! {
                 <p class="feed-post-body" dir="auto">{item.description.clone()}</p>
             })}

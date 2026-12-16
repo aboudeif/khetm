@@ -478,7 +478,7 @@ fn LiveDetailBody(
     };
     view! {
         <article class="feed-card" data-testid="live-detail">
-            <p class="feed-card-title">
+            <h1 class="feed-card-title">
                 {if is_live {
                     view! { <span class="live-badge">{move || tr("feed.live_badge")}</span> }
                         .into_any()
@@ -491,7 +491,7 @@ fn LiveDetailBody(
                         .into_any()
                 }}
                 <strong dir="auto">{item.title.clone()}</strong>
-            </p>
+            </h1>
             {(!item.description.is_empty()).then(|| view! {
                 <p class="feed-post-body" dir="auto">{item.description.clone()}</p>
             })}
