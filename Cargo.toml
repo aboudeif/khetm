@@ -59,6 +59,9 @@ open-drive-core = { path = "crates/core" }
 [profile.dev.package.open-drive-frontend]
 # Omit heavy WASM DWARF debug info for deeply nested Leptos/tachys view types in dev builds.
 debug = 0
+# Parallel codegen: one unit serializes LLVM on the huge view
+# functions (CI frontend job hit the 6h limit, run 49859705077).
+codegen-units = 256
 
 [profile.release]
 # Keep some debug info in release builds so production stack traces are useful.
@@ -72,3 +75,4 @@ debug = 1
 # debug = 1 and full optimization.
 debug = 0
 opt-level = 2
+codegen-units = 256

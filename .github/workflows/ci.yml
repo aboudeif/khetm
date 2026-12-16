@@ -112,8 +112,11 @@ jobs:
       - name: Fetch dependencies (locked once Cargo.lock exists)
         run: |
           if [ -f Cargo.lock ]; then cargo fetch --locked; else cargo fetch; fi
+      # Server package only: the frontend crate is built for WASM
+      # by the frontend job; compiling it natively in release here
+      # added hours of Leptos view-type codegen for no artifact.
       - name: Release build
-        run: cargo build --workspace --release
+        run: cargo build -p open-drive --release
       - name: Upload server binary for the e2e job
         uses: actions/upload-artifact@v4
         with:
@@ -159,6 +162,10 @@ jobs:
         run: cargo install trunk --version 0.22.2 --locked
       - name: Build frontend
         working-directory: crates/frontend
+        env:
+          # Parallel codegen for the huge Leptos view functions;
+          # a single codegen unit serializes LLVM for hours.
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
         run: trunk build
       - name: Upload frontend dist for the e2e job
         uses: actions/upload-artifact@v4
