@@ -926,6 +926,10 @@ pub fn SettingsPage() -> AnyView {
                             <Show when=move || saved.get() fallback=|| view! { <></> }>
                                 <p class="success" role="status">{move || tr("settings.saved")}</p>
                             </Show>
+                        </article>
+                        }.into_any()}
+                    </Show>
+
                     // Review-fix round item 11: the main column
                     // switches per tab; the side column (Storage
                     // card) stays always visible.
@@ -1102,10 +1106,6 @@ pub fn SettingsPage() -> AnyView {
                                 </Show>
                             </article>
                         </div>
-                    </Show>
-
-                        </article>
-                        }.into_any()}
                     </Show>
 
                     // Security + API Keys Cards

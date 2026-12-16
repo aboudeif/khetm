@@ -132,14 +132,17 @@ Static audit + runtime assertions:
    `Dialog` shell focuses its close button on mount (lightbox
    pattern). The file-comments and activity-history dialogs
    gained the `aria-label` they were missing.
-7. **Settings General tab content never mounted** (found by
-   the new settings regression test: neither the tab chip nor
-   the `?tab=general` deep link ever rendered the language/
-   theme cards; CI DOM diagnostic showed an empty main column
-   with the General chip active). The cards are now always
-   rendered and toggled with a reactive `display` style
-   instead of `Show` gating. Tab chips and the language
-   select also gained `data-testid`s.
+7. **Settings General/Storage/Sync/Advanced tabs never
+   mounted** (found by the new settings regression test:
+   neither the tab chip nor the `?tab=general` deep link ever
+   rendered the language/theme cards; CI DOM diagnostic
+   showed an empty main column with the General chip active).
+   Root cause: the Compression tab's `Show`/article closing
+   tags sat after the Advanced tab, so the General, Storage,
+   Sync and Advanced panels were nested inside the
+   Compression panel and unmounted with it. The closing tags
+   now sit at the end of the Compression card. Tab chips and
+   the language select also gained `data-testid`s.
 
 ## 4. Interaction / regression QA (plan §10)
 
