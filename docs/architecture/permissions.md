@@ -38,10 +38,18 @@ and links inert until the mode changes again; nothing is deleted.
 
 ### Capabilities
 Independent capabilities: `read`, `download`, `comment`, `broadcast`,
-`debate`, `share`, `print`. Read and Download are enforced in
-Stage 1; the rest are defined in the catalog with explicit defaults
-(deny unless an allow source exists) and enforced as their features
-land.
+`debate`, `share`, `print`. **All seven are enforced** through the
+central engine (Wave 1 closed the earlier defined-but-unenforced
+gap): comment creation, live-session creation (Broadcast), debate
+creation (Debate), share/grant creation (Share) and
+`GET /files/{id}/print` (Print) each check their capability.
+Defaults: a reader may comment, broadcast and debate around
+content they can read — including Selected content — unless an
+explicit rule says otherwise (documented product default); Print
+follows Download unless an explicit print rule exists; Share
+requires ownership/admin or an explicit allow. Anonymous callers
+are read-only on Public content and hold no other capability.
+Follow never grants Read.
 
 ### Rules and aggregation
 `permission_rules` rows grant or deny one capability to one subject

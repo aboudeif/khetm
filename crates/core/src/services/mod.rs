@@ -21,6 +21,7 @@
 //! or file content in an event (FR-L8) — only names, IDs and old/new
 //! metadata values.
 
+pub mod account;
 pub mod activity;
 pub mod auth_service;
 pub mod classifications;
@@ -35,6 +36,7 @@ pub mod favorites;
 pub mod feed;
 pub mod files;
 pub mod grants;
+pub mod idempotency;
 pub mod job_handlers;
 pub mod libraries;
 pub mod live;

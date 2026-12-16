@@ -257,6 +257,18 @@ pub async fn is_suspended(db: &Db, user_id: &str) -> AppResult<bool> {
     Ok(suspended)
 }
 
+/// Whether the account has been deleted (anonymized, §2.22).
+/// Deleted accounts cannot authenticate through any credential.
+pub async fn is_deleted(db: &Db, user_id: &str) -> AppResult<bool> {
+    let deleted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND deleted_at IS NOT NULL)",
+    )
+    .bind(user_id)
+    .fetch_one(db.pool())
+    .await?;
+    Ok(deleted)
+}
+
 /// All currently suspended user ids (feed/search/profile hiding).
 pub async fn suspended_user_ids(db: &Db) -> AppResult<std::collections::HashSet<String>> {
     let ids: Vec<String> =
@@ -337,24 +349,53 @@ pub async fn unblock_user(
     Ok(())
 }
 
-/// Users the caller has blocked (outgoing only).
+/// Users the caller has blocked (outgoing only, first page).
 pub async fn list_blocks(db: &Db, actor: &Actor) -> AppResult<Vec<BlockedUserView>> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+    Ok(list_blocks_page(db, actor, None, None).await?.items)
+}
+
+/// Cursor-paginated blocked users (Wave 3, §2.18), newest first.
+/// The cursor id is the blocked user id (the pair is the key).
+pub async fn list_blocks_page(
+    db: &Db,
+    actor: &Actor,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<BlockedUserView>> {
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut qb = sqlx::QueryBuilder::new(
         "SELECT b.blocked_id, u.display_name, b.created_at \
          FROM user_blocks b JOIN users u ON u.id = b.blocked_id \
-         WHERE b.blocker_id = ? ORDER BY b.created_at DESC",
-    )
-    .bind(&actor.user_id)
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(user_id, name, blocked_at)| BlockedUserView {
-            user_id,
-            name,
-            blocked_at,
-        })
-        .collect())
+         WHERE b.blocker_id = ",
+    );
+    qb.push_bind(actor.user_id.clone());
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (b.created_at < ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (b.created_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND b.blocked_id < ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY b.created_at DESC, b.blocked_id DESC LIMIT ");
+    qb.push_bind(page_size as i64 + crate::config::PAGE_OVERFETCH_ROWS);
+    let rows: Vec<(String, String, i64)> = qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.2, row.0.clone()));
+    Ok(Page {
+        items: page
+            .items
+            .into_iter()
+            .map(|(user_id, name, blocked_at)| BlockedUserView {
+                user_id,
+                name,
+                blocked_at,
+            })
+            .collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Whether the report target exists. Existence only — reporting

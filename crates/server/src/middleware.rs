@@ -48,7 +48,9 @@ use axum::middleware::Next;
 use axum::response::Response;
 use base64::Engine;
 
-use open_drive_core::config::SECS_PER_DAY;
+use open_drive_core::config::{
+    HSTS_MAX_AGE_SECS, HTTP_REQUEST_TIMEOUT_SECS, SECS_PER_DAY, STATIC_ASSET_CACHE_MAX_AGE_SECS,
+};
 use open_drive_core::db::Db;
 use open_drive_core::hash::sha256_hex;
 
@@ -257,20 +259,173 @@ fn set_allow_origin(response: &mut Response, origin: &str) {
     }
 }
 
-/// App-wide security headers (see the module docs): CSP
-/// `frame-ancestors 'self'` on every response except the share-preview
-/// embed, which sets its own value. Wired in `app.rs` with
-/// `middleware::from_fn(security_headers)`.
-pub async fn security_headers(request: Request, next: Next) -> Response {
-    let is_preview = request.uri().path().starts_with(PREVIEW_PATH_PREFIX);
+/// App-wide security + cache headers (§2.21/§2.22).
+///
+/// - CSP: the SPA gets a same-origin policy (WASM needs
+///   `'wasm-unsafe-eval'`; Leptos inline styles need
+///   `style-src 'unsafe-inline'`); API JSON gets `default-src
+///   'none'`. The share-preview embed (`/s/...`) sets its own
+///   `frame-ancestors` and is exempt, as before.
+/// - `X-Content-Type-Options: nosniff` everywhere (uploaded files
+///   must never be sniffed into HTML on the app origin).
+/// - `Referrer-Policy: strict-origin-when-cross-origin`,
+///   `Permissions-Policy` denying camera/mic/geolocation (the app
+///   uses none of them; Live is an external join link).
+/// - HSTS when the configured public URL is https.
+/// - Cache: API responses `private, no-store`; fingerprinted
+///   static assets immutable for a year; HTML `no-cache` so a new
+///   deploy is picked up immediately. Handlers that set their own
+///   `Cache-Control` (thumbnails, avatars) keep it.
+pub async fn security_headers(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_string();
+    let is_preview = path.starts_with(PREVIEW_PATH_PREFIX);
+    let is_api = path.starts_with("/api/");
     let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    if state.config.public_url.starts_with("https://")
+        && let Ok(value) =
+            HeaderValue::from_str(&format!("max-age={HSTS_MAX_AGE_SECS}; includeSubDomains"))
+    {
+        headers.insert(header::STRICT_TRANSPORT_SECURITY, value);
+    }
     if !is_preview {
-        response.headers_mut().insert(
+        let csp = if is_api {
+            "default-src 'none'; frame-ancestors 'self'"
+        } else {
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';              style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;              media-src 'self' blob:; connect-src 'self'; font-src 'self' data:;              frame-src 'self' blob:; object-src 'none'; base-uri 'self';              frame-ancestors 'self'"
+        };
+        headers.insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("frame-ancestors 'self'"),
+            HeaderValue::from_static(csp),
         );
     }
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        let cache = if is_api {
+            Some("private, no-store".to_string())
+        } else if is_fingerprinted_asset(&path) {
+            Some(format!(
+                "public, max-age={STATIC_ASSET_CACHE_MAX_AGE_SECS}, immutable"
+            ))
+        } else if path.ends_with(".html") || !path.contains('.') {
+            Some("no-cache".to_string())
+        } else {
+            None
+        };
+        if let Some(cache) = cache
+            && let Ok(value) = HeaderValue::from_str(&cache)
+        {
+            headers.insert(header::CACHE_CONTROL, value);
+        }
+    }
     response
+}
+
+/// Trunk fingerprints bundle assets as `name-<hash>.js|wasm|css`;
+/// only those may be cached immutably. Plain copied files
+/// (favicon, locales) keep default revalidation.
+fn is_fingerprinted_asset(path: &str) -> bool {
+    let Some(file) = path.rsplit('/').next() else {
+        return false;
+    };
+    let Some((stem, ext)) = file.rsplit_once('.') else {
+        return false;
+    };
+    matches!(ext, "js" | "wasm" | "css")
+        && stem.rsplit_once('-').is_some_and(|(_, hash)| {
+            // wasm-bindgen appends `_bg` to the fingerprinted stem.
+            let hash = hash.strip_suffix("_bg").unwrap_or(hash);
+            hash.len() >= 8 && hash.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+}
+
+/// Observability + timeout middleware (§2.21/§2.23): counts every
+/// response for `/metrics`, emits one structured access-log line
+/// (method, path without query — query strings can carry share
+/// tokens — status, duration, request id), and bounds JSON API
+/// requests by [`HTTP_REQUEST_TIMEOUT_SECS`]. Uploads, downloads
+/// and media streaming are exempt from the timeout: a 10 GiB tus
+/// upload or a video range request must not be cut at 60 s.
+pub async fn observability(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let started = std::time::Instant::now();
+    let response = if timeout_applies(&path) {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(HTTP_REQUEST_TIMEOUT_SECS),
+            next.run(request),
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(_) => {
+                tracing::warn!(method = %method, path = %path, "request timed out");
+                let mut response = Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        "{\"error\":{\"code\":\"unavailable\",\"message\":\"unavailable\"}}",
+                    ))
+                    .expect("timeout response must build");
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+                response
+            }
+        }
+    } else {
+        next.run(request).await
+    };
+    let status = response.status().as_u16();
+    state.metrics.record(status);
+    tracing::info!(
+        method = %method,
+        path = %path,
+        status,
+        duration_ms = started.elapsed().as_millis() as u64,
+        "http request"
+    );
+    response
+}
+
+/// Whether the JSON-API timeout applies to `path`.
+fn timeout_applies(path: &str) -> bool {
+    if !path.starts_with("/api/v1/") {
+        return false;
+    }
+    // Streaming / large-body endpoints are exempt (see above).
+    const EXEMPT_SUFFIXES: &[&str] = &[
+        "/content",
+        "/download",
+        "/print",
+        "/thumbnail",
+        "/avatar",
+        "/cover",
+        "/export",
+    ];
+    if path.contains("/uploads") || path.ends_with("/files") && path.contains("bulk") {
+        return false;
+    }
+    !EXEMPT_SUFFIXES.iter().any(|suffix| path.ends_with(suffix))
 }
 
 #[cfg(test)]
@@ -300,6 +455,26 @@ mod tests {
         let no_claim =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"kind":"upload"}"#);
         assert_eq!(upload_jwt_api_key_id(&format!("h.{no_claim}.s")), None);
+    }
+
+    #[test]
+    fn fingerprinted_assets_are_detected() {
+        assert!(is_fingerprinted_asset("/open-drive-frontend-1a2b3c4d5e.js"));
+        assert!(is_fingerprinted_asset("/app-abcdef12_bg.wasm"));
+        assert!(!is_fingerprinted_asset("/favicon.svg"));
+        assert!(!is_fingerprinted_asset("/locales/en.json"));
+        assert!(!is_fingerprinted_asset("/index.html"));
+    }
+
+    #[test]
+    fn timeout_exempts_streaming_endpoints() {
+        assert!(timeout_applies("/api/v1/posts"));
+        assert!(timeout_applies("/api/v1/libraries/abc/members"));
+        assert!(!timeout_applies("/api/v1/files/abc/content"));
+        assert!(!timeout_applies("/api/v1/files/abc/download"));
+        assert!(!timeout_applies("/api/v1/uploads/abc"));
+        assert!(!timeout_applies("/healthz"));
+        assert!(!timeout_applies("/libraries/abc"));
     }
 
     #[test]

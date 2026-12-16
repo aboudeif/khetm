@@ -1184,6 +1184,51 @@ pub async fn fetch_page<T: for<'de> Deserialize<'de>>(
     })
 }
 
+/// JSON request carrying an Idempotency-Key (§2.21): the server
+/// replays the first response for a repeated key instead of
+/// re-executing, so a retried publish cannot duplicate a post.
+pub async fn fetch_json_idempotent<T: for<'de> Deserialize<'de>>(
+    method: &str,
+    url: &str,
+    json_body: Option<&str>,
+) -> Result<T, ApiError> {
+    let key = format!(
+        "{}-{}",
+        js_sys::Date::now() as u64,
+        (js_sys::Math::random() * crate::constants::IDEMPOTENCY_RANDOM_SCALE) as u64
+    );
+    let body = json_body.map(wasm_bindgen::JsValue::from_str);
+    let (status, text) = fetch_raw_with_headers(
+        method,
+        url,
+        body,
+        Some("application/json"),
+        &[("Idempotency-Key", key.as_str())],
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(error_from_response(status, &text));
+    }
+    let (data, _) = parse_envelope(&text)?;
+    serde_json::from_value(data).map_err(|_| ApiError {
+        status,
+        code: "generic".to_string(),
+        request_id: None,
+    })
+}
+
+/// Delete the caller's account (password-confirmed anonymization,
+/// §2.22). Export is a plain download link to `/me/export`.
+pub async fn delete_account(password: &str) -> Result<(), ApiError> {
+    let payload = serde_json::json!({ "password": password });
+    fetch_empty(
+        "DELETE",
+        &format!("{API_BASE}/me"),
+        Some(&payload.to_string()),
+    )
+    .await
+}
+
 /// JSON request with no response body expected (204 / empty 200).
 pub async fn fetch_empty(method: &str, url: &str, json_body: Option<&str>) -> Result<(), ApiError> {
     let body = json_body.map(wasm_bindgen::JsValue::from_str);
@@ -1228,6 +1273,16 @@ async fn fetch_raw(
     body: Option<wasm_bindgen::JsValue>,
     content_type: Option<&str>,
 ) -> Result<(u16, String), ApiError> {
+    fetch_raw_with_headers(method, url, body, content_type, &[]).await
+}
+
+async fn fetch_raw_with_headers(
+    method: &str,
+    url: &str,
+    body: Option<wasm_bindgen::JsValue>,
+    content_type: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> Result<(u16, String), ApiError> {
     let opts = RequestInit::new();
     opts.set_method(method);
     opts.set_credentials(RequestCredentials::Include);
@@ -1243,6 +1298,9 @@ async fn fetch_raw(
         headers
             .set(CSRF_HEADER_NAME, &token)
             .map_err(|_| ApiError::network())?;
+    }
+    for (name, value) in extra_headers {
+        headers.set(name, value).map_err(|_| ApiError::network())?;
     }
     opts.set_headers(&headers);
     if let Some(body) = body {
@@ -3169,13 +3227,6 @@ mod tests {
 // Libraries, profiles & follows (Stage 2)
 // ---------------------------------------------------------------------------
 
-/// `{items: [...]}` wrapper used by the Stage 2 list endpoints.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ItemsResponse<T> {
-    #[serde(default)]
-    pub items: Vec<T>,
-}
-
 /// One library (`GET /api/v1/libraries`), with the caller's context.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct LibraryItem {
@@ -3394,13 +3445,24 @@ pub async fn leave_library(id: &str) -> Result<(), ApiError> {
 }
 
 pub async fn list_library_sections(id: &str) -> Result<Vec<LibrarySectionItem>, ApiError> {
-    let response: ItemsResponse<LibrarySectionItem> = fetch_json(
+    Ok(list_library_sections_page(id, None).await?.items)
+}
+
+/// One cursor page of library sections (Wave 3, §2.18).
+pub async fn list_library_sections_page(
+    id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LibrarySectionItem>, ApiError> {
+    fetch_page(
         "GET",
-        &format!("{API_BASE}/libraries/{}/sections", url_encode(id)),
+        &format!(
+            "{API_BASE}/libraries/{}/sections?{}",
+            url_encode(id),
+            page_query(page_token)
+        ),
         None,
     )
-    .await?;
-    Ok(response.items)
+    .await
 }
 
 /// Create a section (owner/admin/whole-library responsible).
@@ -3457,13 +3519,24 @@ pub async fn delete_library_section(id: &str, section_id: &str) -> Result<(), Ap
 
 /// List responsible assignments of a viewable library.
 pub async fn list_responsibilities(id: &str) -> Result<Vec<ResponsibilityItem>, ApiError> {
-    let response: ItemsResponse<ResponsibilityItem> = fetch_json(
+    Ok(list_responsibilities_page(id, None).await?.items)
+}
+
+/// One cursor page of library responsibilities (Wave 3, §2.18).
+pub async fn list_responsibilities_page(
+    id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<ResponsibilityItem>, ApiError> {
+    fetch_page(
         "GET",
-        &format!("{API_BASE}/libraries/{}/responsibilities", url_encode(id)),
+        &format!(
+            "{API_BASE}/libraries/{}/responsibilities?{}",
+            url_encode(id),
+            page_query(page_token)
+        ),
         None,
     )
-    .await?;
-    Ok(response.items)
+    .await
 }
 
 /// Assign a responsible (owner/admin). `section_id: None` scopes
@@ -3506,12 +3579,26 @@ pub async fn list_library_content(
     id: &str,
     section_filter: Option<&str>,
 ) -> Result<Vec<LibraryContentItem>, ApiError> {
-    let mut url = format!("{API_BASE}/libraries/{}/content?limit=200", url_encode(id));
+    Ok(list_library_content_page(id, section_filter, None)
+        .await?
+        .items)
+}
+
+/// One cursor page of library content (Wave 3, §2.18).
+pub async fn list_library_content_page(
+    id: &str,
+    section_filter: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LibraryContentItem>, ApiError> {
+    let mut url = format!(
+        "{API_BASE}/libraries/{}/content?{}",
+        url_encode(id),
+        page_query(page_token)
+    );
     if let Some(section) = section_filter {
         url.push_str(&format!("&section_id={}", url_encode(section)));
     }
-    let response: ItemsResponse<LibraryContentItem> = fetch_json("GET", &url, None).await?;
-    Ok(response.items)
+    fetch_page("GET", &url, None).await
 }
 
 /// Reference an existing file/folder from a library. The library
@@ -3996,9 +4083,19 @@ pub async fn unblock_user(user_id: &str) -> Result<(), ApiError> {
 /// block state, so this list is how the UI knows a profile is
 /// blocked (and can offer unblock).
 pub async fn list_my_blocks() -> Result<Vec<BlockedUserItem>, ApiError> {
-    let response: ItemsResponse<BlockedUserItem> =
-        fetch_json("GET", &format!("{API_BASE}/me/blocks"), None).await?;
-    Ok(response.items)
+    Ok(list_my_blocks_page(None).await?.items)
+}
+
+/// One cursor page of blocked users (Wave 3, §2.18).
+pub async fn list_my_blocks_page(
+    page_token: Option<&str>,
+) -> Result<ListResponse<BlockedUserItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!("{API_BASE}/me/blocks?{}", page_query(page_token)),
+        None,
+    )
+    .await
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -4076,7 +4173,7 @@ pub async fn create_post(
         "node_id": node_id,
         "attachment_file_ids": attachment_file_ids,
     });
-    fetch_json(
+    fetch_json_idempotent(
         "POST",
         &format!("{API_BASE}/posts"),
         Some(&payload.to_string()),
@@ -4417,16 +4514,24 @@ pub async fn request_join_library(
 }
 
 pub async fn list_join_requests(library_id: &str) -> Result<Vec<JoinRequestItem>, ApiError> {
-    let response: ItemsResponse<JoinRequestItem> = fetch_json(
+    Ok(list_join_requests_page(library_id, None).await?.items)
+}
+
+/// One cursor page of pending join requests (Wave 3, §2.18).
+pub async fn list_join_requests_page(
+    library_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<JoinRequestItem>, ApiError> {
+    fetch_page(
         "GET",
         &format!(
-            "{API_BASE}/libraries/{}/join-requests?status=pending",
-            url_encode(library_id)
+            "{API_BASE}/libraries/{}/join-requests?status=pending&{}",
+            url_encode(library_id),
+            page_query(page_token)
         ),
         None,
     )
-    .await?;
-    Ok(response.items)
+    .await
 }
 
 pub async fn decide_join_request(
@@ -4463,23 +4568,44 @@ pub async fn cancel_join_request(library_id: &str) -> Result<(), ApiError> {
 
 /// The caller's own join requests, newest first.
 pub async fn my_join_requests() -> Result<Vec<JoinRequestItem>, ApiError> {
-    let response: ItemsResponse<JoinRequestItem> =
-        fetch_json("GET", &format!("{API_BASE}/me/library-join-requests"), None).await?;
-    Ok(response.items)
+    Ok(my_join_requests_page(None).await?.items)
+}
+
+/// One cursor page of own join requests (Wave 3, §2.18).
+pub async fn my_join_requests_page(
+    page_token: Option<&str>,
+) -> Result<ListResponse<JoinRequestItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/me/library-join-requests?{}",
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
 }
 
 /// Pending invitations issued for a library (managers only).
 pub async fn list_library_invitations(library_id: &str) -> Result<Vec<InvitationItem>, ApiError> {
-    let response: ItemsResponse<InvitationItem> = fetch_json(
+    Ok(list_library_invitations_page(library_id, None).await?.items)
+}
+
+/// One cursor page of pending library invitations (Wave 3, §2.18).
+pub async fn list_library_invitations_page(
+    library_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<InvitationItem>, ApiError> {
+    fetch_page(
         "GET",
         &format!(
-            "{API_BASE}/libraries/{}/invitations?status=pending",
-            url_encode(library_id)
+            "{API_BASE}/libraries/{}/invitations?status=pending&{}",
+            url_encode(library_id),
+            page_query(page_token)
         ),
         None,
     )
-    .await?;
-    Ok(response.items)
+    .await
 }
 
 /// Revoke a pending invitation (managers only).
@@ -4500,9 +4626,22 @@ pub async fn revoke_library_invitation(
 }
 
 pub async fn my_invitations() -> Result<Vec<InvitationItem>, ApiError> {
-    let response: ItemsResponse<InvitationItem> =
-        fetch_json("GET", &format!("{API_BASE}/me/library-invitations"), None).await?;
-    Ok(response.items)
+    Ok(my_invitations_page(None).await?.items)
+}
+
+/// One cursor page of own pending invitations (Wave 3, §2.18).
+pub async fn my_invitations_page(
+    page_token: Option<&str>,
+) -> Result<ListResponse<InvitationItem>, ApiError> {
+    fetch_page(
+        "GET",
+        &format!(
+            "{API_BASE}/me/library-invitations?{}",
+            page_query(page_token)
+        ),
+        None,
+    )
+    .await
 }
 
 pub async fn respond_invitation(invitation_id: &str, accept: bool) -> Result<(), ApiError> {

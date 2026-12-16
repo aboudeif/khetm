@@ -1,4 +1,12 @@
-# Open Drive JS SDK
+# Browser upload SDK (inherited from Open Drive)
+
+> **Khetm note:** this SDK was inherited from Open Drive and still
+> carries Open Drive naming (`open-drive-sdk.js`, `OpenDrive`
+> global). It works against a Khetm server's upload-token + tus
+> endpoints, but its direction within Khetm (keep / rebrand /
+> drop) is an unresolved decision — see `docs/decisions.md`.
+> Do not treat the naming as the Khetm public API contract;
+> `docs/api.md` is.
 
 Thin, framework-free JavaScript SDK for embedding Open Drive uploads in
 a third-party page (`sdk/open-drive-sdk.js`). No dependencies, no build

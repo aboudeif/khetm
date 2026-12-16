@@ -83,6 +83,32 @@ async fn create_handler(
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
+    // Idempotency-Key replay protection (§2.21): a retried publish
+    // returns the original post instead of creating a duplicate.
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    if let Some(key) = &idempotency_key {
+        use open_drive_core::services::idempotency::{Claim, claim, complete, release};
+        match claim(&state.db, &user.id, "POST /posts", key).await? {
+            Claim::Replay(value) => return Ok(Json(value)),
+            Claim::Claimed => {
+                let result = create_post(&state.db, &user.as_actor(), &meta, &req).await;
+                match result {
+                    Ok(post) => {
+                        let value = serde_json::to_value(post)?;
+                        complete(&state.db, &user.id, "POST /posts", key, &value).await?;
+                        return Ok(Json(value));
+                    }
+                    Err(err) => {
+                        let _ = release(&state.db, &user.id, "POST /posts", key).await;
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
     let post = create_post(&state.db, &user.as_actor(), &meta, &req).await?;
     Ok(Json(serde_json::to_value(post)?))
 }

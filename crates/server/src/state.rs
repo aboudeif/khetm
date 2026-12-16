@@ -2,6 +2,8 @@
 //! every handler (axum `State` is cheap to clone by design).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use open_drive_core::config::Config;
 use open_drive_core::db::Db;
@@ -32,6 +34,51 @@ pub struct AppState {
     /// `search_rate_limit_key`). Separate from the auth limiter so
     /// login/registration budgets and API budgets never interfere.
     pub api_rate_limiter: RateLimiter,
+    /// Process metrics for `GET /metrics` (§2.23): request/error
+    /// counters and start time. In-memory only; a restart resets
+    /// them, which Prometheus `rate()` handles via counter reset.
+    pub metrics: Arc<Metrics>,
+}
+
+/// In-memory process metrics (see [`AppState::metrics`]).
+#[derive(Debug)]
+pub struct Metrics {
+    started: Instant,
+    requests_total: AtomicU64,
+    errors_total: AtomicU64,
+}
+
+impl Metrics {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            requests_total: AtomicU64::new(0),
+            errors_total: AtomicU64::new(0),
+        }
+    }
+
+    /// Record one completed response.
+    pub fn record(&self, status: u16) {
+        self.requests_total.fetch_add(1, Ordering::Relaxed);
+        if status >= 500 {
+            self.errors_total.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Seconds since process start.
+    pub fn uptime_secs(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+
+    /// Total responses served.
+    pub fn requests_total(&self) -> u64 {
+        self.requests_total.load(Ordering::Relaxed)
+    }
+
+    /// Total 5xx responses served.
+    pub fn errors_total(&self) -> u64 {
+        self.errors_total.load(Ordering::Relaxed)
+    }
 }
 
 impl AppState {
@@ -47,6 +94,7 @@ impl AppState {
             jobs,
             auth_rate_limiter,
             api_rate_limiter,
+            metrics: Arc::new(Metrics::new()),
         }
     }
 }

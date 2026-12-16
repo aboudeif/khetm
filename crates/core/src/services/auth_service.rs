@@ -2404,7 +2404,11 @@ impl AuthService {
                 return Err(AppError::Unauthorized);
             };
         // Suspended accounts cannot use the API through any
-        // credential (session, API JWT, or API key).
+        // credential (session, API JWT, or API key); deleted
+        // (anonymized) accounts cannot authenticate at all (§2.22).
+        if super::trust::is_deleted(&self.db, &user_id).await? {
+            return Err(AppError::Unauthorized);
+        }
         if super::trust::is_suspended(&self.db, &user_id).await? {
             return Err(AppError::Forbidden);
         }

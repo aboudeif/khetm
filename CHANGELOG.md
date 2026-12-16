@@ -7,6 +7,20 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Ops/security/performance/docs (production-ready Wave 3):
+  cursor pagination completed (library content/sections/
+  responsibilities, join requests, invitations, blocks);
+  Idempotency-Key replay protection on post creation; account
+  data export and password-confirmed deletion (anonymization)
+  with Settings UI; `KHETM_ENV` environments with fail-closed
+  production validation and `KHETM_*` env aliases; structured
+  JSON logging, access logs, request timeout, security/cache
+  headers, stored-XSS guard for HTML/SVG/JS uploads, token-gated
+  Prometheus `/metrics`; backup/restore/smoke-test scripts with a
+  performed restore drill; README and operations/privacy/
+  moderation-copyright/security/performance/API/design docs
+  rewritten to actual state; API-key confinement and per-kind
+  notification recipient tests.
 - Backend core (production-ready Wave 1): secure admin bootstrap
   (`KHETM_ADMIN_EMAIL` + `KHETM_ADMIN_BOOTSTRAP_TOKEN`, or
   `--bootstrap-admin <email>` CLI; first registrant is never silently

@@ -19,11 +19,84 @@ use std::time::Duration;
 
 use crate::error::AppError;
 
-/// Prefix for every environment variable read by [`Config::from_env`].
+/// Legacy (inherited Open Drive) prefix for environment variables.
+/// Still accepted for every setting so existing deployments keep
+/// working; `KHETM_` (below) wins when both are set (Wave 3 rebrand).
 pub const ENV_PREFIX: &str = "OPEN_DRIVE_";
-/// Khetm-branded prefix accepted for the admin-bootstrap settings
-/// (`KHETM_ADMIN_EMAIL` / `KHETM_ADMIN_BOOTSTRAP_TOKEN`, B-01).
+/// Khetm-branded prefix accepted for EVERY setting
+/// (`KHETM_SECRET_KEY`, `KHETM_PORT`, ...), taking precedence over
+/// the legacy `OPEN_DRIVE_` spelling of the same setting.
 pub const KHETM_ENV_PREFIX: &str = "KHETM_";
+/// Deployment environments (`KHETM_ENV`). `production` turns on
+/// fail-closed startup validation (see [`Config::validate`]).
+pub const ENV_DEVELOPMENT: &str = "development";
+/// Staging environment name (`KHETM_ENV=staging`).
+pub const ENV_STAGING: &str = "staging";
+/// Production environment name (`KHETM_ENV=production`).
+pub const ENV_PRODUCTION: &str = "production";
+/// Default environment when `KHETM_ENV` is unset: development, so a
+/// fresh checkout runs without ceremony; production must opt in.
+pub const ENV_DEFAULT: &str = ENV_DEVELOPMENT;
+/// Human-readable log format (`KHETM_LOG_FORMAT=text`, default).
+pub const LOG_FORMAT_TEXT: &str = "text";
+/// Structured JSON log format (`KHETM_LOG_FORMAT=json`) for log
+/// aggregation in staging/production.
+pub const LOG_FORMAT_JSON: &str = "json";
+/// Minimum `KHETM_SECRET_KEY` length in production (characters).
+/// The ephemeral/dev path is unchanged; production refuses to start
+/// with a missing or short secret instead of silently rotating
+/// sessions on every restart.
+pub const SECRET_KEY_MIN_CHARS_PRODUCTION: usize = 32;
+/// Minimum `KHETM_METRICS_TOKEN` length when set (characters).
+pub const METRICS_TOKEN_MIN_CHARS: usize = 32;
+/// Cache lifetime (seconds) for content-addressed thumbnails and
+/// avatar/cover images served to an authorized caller: one day,
+/// private (never shared-cache) because authorization is per user.
+pub const IMAGE_CACHE_MAX_AGE_SECS: u64 = SECS_PER_DAY;
+/// Maximum rows per section in an account data export (§2.22).
+/// Implementation choice: 10,000 — far above a personal account's
+/// metadata, small enough to bound one response; sections that hit
+/// the cap are flagged `truncated` in the export, never silently cut.
+pub const ACCOUNT_EXPORT_MAX_ROWS_PER_SECTION: i64 = 10_000;
+/// Display name left on an anonymized (deleted) account. Data, not
+/// UI copy: it is stored on the row so historical attribution in
+/// other users' libraries/discussions stays intelligible.
+pub const DELETED_USER_DISPLAY_NAME: &str = "Deleted user";
+/// Email domain for anonymized accounts (`deleted-<id>@...`):
+/// `.invalid` can never receive mail or collide with a real signup.
+pub const DELETED_USER_EMAIL_DOMAIN: &str = "invalid.example";
+
+/// Idempotency-Key length bounds (characters) for replay-protected
+/// writes (§2.21). Clients generate a UUID per submission attempt.
+pub const IDEMPOTENCY_KEY_MIN_CHARS: usize = 8;
+/// See [`IDEMPOTENCY_KEY_MIN_CHARS`].
+pub const IDEMPOTENCY_KEY_MAX_CHARS: usize = 128;
+/// Days an idempotency record is kept for replay before pruning.
+pub const IDEMPOTENCY_RETENTION_DAYS: u64 = 7;
+/// Poll interval (ms) while waiting for a concurrent same-key
+/// request to finish and store its response.
+pub const IDEMPOTENCY_CLAIM_POLL_MS: u64 = 50;
+/// Maximum claim polls before answering conflict (50 x 50 ms).
+pub const IDEMPOTENCY_CLAIM_MAX_POLLS: u32 = 50;
+
+/// HSTS max-age (seconds) sent when the public URL is https:
+/// one year. `includeSubDomains` is included; preload is an
+/// operator decision and is not asserted by the app.
+pub const HSTS_MAX_AGE_SECS: u64 = 365 * SECS_PER_DAY;
+/// Content types that must never render inline from the app origin
+/// (stored-XSS via uploaded HTML/SVG/JS): served as attachments
+/// instead. `<img>` previews are unaffected by the disposition.
+pub const INLINE_UNSAFE_CONTENT_TYPES: &[&str] = &[
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "text/javascript",
+    "application/javascript",
+];
+
+/// Cache lifetime (seconds) for fingerprinted static frontend
+/// assets (Trunk emits hashed file names): one year, immutable.
+pub const STATIC_ASSET_CACHE_MAX_AGE_SECS: u64 = 365 * SECS_PER_DAY;
 /// Minimum admin-bootstrap token length (characters). The token is
 /// a one-time provisioning secret; short tokens are rejected at
 /// startup rather than silently weakening the bootstrap.
@@ -824,7 +897,7 @@ pub const QUOTA_USER_EDITABLE_DEFAULT: bool = true;
 /// Runtime configuration, loaded once at startup from environment
 /// variables prefixed with [`ENV_PREFIX`] (FR-O5). All defaults live in
 /// the constants above; this struct only holds the resolved values.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     /// Bind address, e.g. `127.0.0.1`.
     pub host: String,
@@ -913,6 +986,16 @@ pub struct Config {
     pub log_preview_own: bool,
     /// Directory archived activity-log exports are written to (FR-L7).
     pub activity_archive_dir: PathBuf,
+    /// Deployment environment: `development` | `staging` |
+    /// `production` (`KHETM_ENV`, default development).
+    pub environment: String,
+    /// Log format: `text` | `json` (`KHETM_LOG_FORMAT`).
+    pub log_format: String,
+    /// Bearer token required by `GET /metrics`
+    /// (`KHETM_METRICS_TOKEN`). `None` disables the endpoint
+    /// (404) — metrics are never served unauthenticated.
+    /// Never logged.
+    pub metrics_token: Option<String>,
     /// Email allowed to claim the first admin account at
     /// registration by presenting `admin_bootstrap_token` (B-01).
     /// `KHETM_ADMIN_EMAIL` (or `OPEN_DRIVE_ADMIN_EMAIL`). Never
@@ -924,8 +1007,38 @@ pub struct Config {
     pub admin_bootstrap_token: Option<String>,
 }
 
+impl std::fmt::Debug for Config {
+    /// Redacted Debug: secrets must never reach logs via `{:?}`
+    /// (§2.22 log-exposure review).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("environment", &self.environment)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("public_url", &self.public_url)
+            .field("log_level", &self.log_level)
+            .field("log_format", &self.log_format)
+            .field("database_url", &self.database_url)
+            .field("blob_root", &self.blob_root)
+            .field("staging_dir", &self.staging_dir)
+            .field("frontend_dist_dir", &self.frontend_dist_dir)
+            .field("secret_key", &"<redacted>")
+            .field("secret_key_ephemeral", &self.secret_key_ephemeral)
+            .field(
+                "metrics_token",
+                &self.metrics_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "admin_bootstrap_token",
+                &self.admin_bootstrap_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl Config {
-    /// Load configuration from the process environment (`OPEN_DRIVE_*`).
+    /// Load configuration from the process environment
+    /// (`KHETM_*`, legacy `OPEN_DRIVE_*` accepted).
     pub fn from_env() -> Result<Self, AppError> {
         let vars: HashMap<String, String> = std::env::vars()
             .filter(|(key, _)| key.starts_with(ENV_PREFIX) || key.starts_with(KHETM_ENV_PREFIX))
@@ -937,12 +1050,14 @@ impl Config {
     /// This is the testable core of [`Config::from_env`]; tests use it so
     /// they never mutate the process environment.
     pub fn from_map(vars: &HashMap<String, String>) -> Result<Self, AppError> {
-        let get = |name: &str| vars.get(&format!("{ENV_PREFIX}{name}")).cloned();
-        let get_khetm = |name: &str| {
+        // KHETM_ spelling wins over the legacy OPEN_DRIVE_ spelling
+        // for every setting (Wave 3 rebrand, backward compatible).
+        let get = |name: &str| {
             vars.get(&format!("{KHETM_ENV_PREFIX}{name}"))
                 .cloned()
-                .or_else(|| get(name))
+                .or_else(|| vars.get(&format!("{ENV_PREFIX}{name}")).cloned())
         };
+        let get_khetm = get;
         let admin_bootstrap_email = get_khetm("ADMIN_EMAIL")
             .map(|v| v.trim().to_lowercase())
             .filter(|v| !v.is_empty());
@@ -972,7 +1087,22 @@ impl Config {
             _ => (crate::auth::generate_token_hex(SECRET_KEY_BYTES), true),
         };
 
-        Ok(Self {
+        let environment = get("ENV")
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| ENV_DEFAULT.to_string());
+        let log_format = get("LOG_FORMAT")
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| LOG_FORMAT_TEXT.to_string());
+        let metrics_token = get("METRICS_TOKEN")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        let config = Self {
+            environment,
+            log_format,
+            metrics_token,
             host: get("HOST").unwrap_or_else(|| DEFAULT_HOST.to_string()),
             port: parse_u16(get("PORT"), DEFAULT_PORT)?,
             public_url: get("PUBLIC_URL").unwrap_or_else(|| DEFAULT_PUBLIC_URL.to_string()),
@@ -1070,7 +1200,58 @@ impl Config {
             ),
             admin_bootstrap_email,
             admin_bootstrap_token,
-        })
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Whether this is the production environment.
+    pub fn is_production(&self) -> bool {
+        self.environment == ENV_PRODUCTION
+    }
+
+    /// Startup validation (Wave 3, §2.22/§2.23): reject values that
+    /// would silently weaken security or break at runtime, with a
+    /// stable error key that never echoes the offending value.
+    /// Production additionally fails closed: a real secret of at
+    /// least [`SECRET_KEY_MIN_CHARS_PRODUCTION`] characters and an
+    /// `https://` public URL are required.
+    pub fn validate(&self) -> Result<(), AppError> {
+        if ![ENV_DEVELOPMENT, ENV_STAGING, ENV_PRODUCTION].contains(&self.environment.as_str()) {
+            return Err(invalid_value());
+        }
+        if ![LOG_FORMAT_TEXT, LOG_FORMAT_JSON].contains(&self.log_format.as_str()) {
+            return Err(invalid_value());
+        }
+        if self.host.trim().is_empty()
+            || !(self.public_url.starts_with("http://") || self.public_url.starts_with("https://"))
+            || !self.database_url.starts_with("sqlite:")
+            || self.default_quota_bytes == 0
+            || self.session_expiry_secs == 0
+            || self.api_jwt_lifetime_secs == 0
+            || self.share_session_lifetime_secs == 0
+            || self.db_max_connections == 0
+            || self.job_concurrency_compress == 0
+            || self.small_upload_max_bytes == 0
+            || self.tus_max_upload_bytes == 0
+            || self.avatar_max_bytes == 0
+            || self.share_default_expiry_days > self.share_max_expiry_days
+            || self
+                .metrics_token
+                .as_ref()
+                .is_some_and(|t| t.chars().count() < METRICS_TOKEN_MIN_CHARS)
+        {
+            return Err(invalid_value());
+        }
+        if self.is_production()
+            && (self.secret_key_ephemeral
+                || self.secret_key.chars().count() < SECRET_KEY_MIN_CHARS_PRODUCTION
+                || !self.public_url.starts_with("https://")
+                || self.port == 0)
+        {
+            return Err(invalid_value());
+        }
+        Ok(())
     }
 
     /// SQLite busy timeout as a [`Duration`].
@@ -1298,6 +1479,67 @@ mod tests {
         vars.insert(format!("{ENV_PREFIX}PORT"), "not-a-port".to_string());
         let err = Config::from_map(&vars).expect_err("invalid port must fail");
         assert_eq!(err.code(), "validation_failed");
+    }
+
+    #[test]
+    fn khetm_prefix_wins_over_legacy_prefix() {
+        let mut vars = HashMap::new();
+        vars.insert("OPEN_DRIVE_PORT".to_string(), "3001".to_string());
+        vars.insert("KHETM_PORT".to_string(), "3002".to_string());
+        vars.insert("KHETM_ENV".to_string(), "staging".to_string());
+        let config = Config::from_map(&vars).expect("aliases must load");
+        assert_eq!(config.port, 3002);
+        assert_eq!(config.environment, ENV_STAGING);
+        assert!(!config.is_production());
+    }
+
+    #[test]
+    fn production_fails_closed_without_secret_and_https() {
+        let mut vars = HashMap::new();
+        vars.insert("KHETM_ENV".to_string(), "production".to_string());
+        assert!(Config::from_map(&vars).is_err(), "ephemeral secret");
+        vars.insert(
+            "KHETM_SECRET_KEY".to_string(),
+            "x".repeat(SECRET_KEY_MIN_CHARS_PRODUCTION),
+        );
+        assert!(Config::from_map(&vars).is_err(), "http public url");
+        vars.insert(
+            "KHETM_PUBLIC_URL".to_string(),
+            "https://khetm.example.com".to_string(),
+        );
+        let config = Config::from_map(&vars).expect("production config must load");
+        assert!(config.is_production());
+    }
+
+    #[test]
+    fn invalid_environment_log_format_and_short_metrics_token_rejected() {
+        for (key, value) in [
+            ("KHETM_ENV", "prod"),
+            ("KHETM_LOG_FORMAT", "xml"),
+            ("KHETM_METRICS_TOKEN", "short"),
+            ("KHETM_PUBLIC_URL", "ftp://example.com"),
+        ] {
+            let mut vars = HashMap::new();
+            vars.insert(key.to_string(), value.to_string());
+            assert!(Config::from_map(&vars).is_err(), "{key}={value}");
+        }
+    }
+
+    #[test]
+    fn debug_output_never_contains_secrets() {
+        let mut vars = HashMap::new();
+        vars.insert(
+            "KHETM_SECRET_KEY".to_string(),
+            "test-only-secret-value-0123456789".to_string(),
+        );
+        vars.insert(
+            "KHETM_METRICS_TOKEN".to_string(),
+            "test-only-metrics-token-0123456789".to_string(),
+        );
+        let config = Config::from_map(&vars).expect("config");
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("test-only-secret-value"));
+        assert!(!debug.contains("test-only-metrics-token"));
     }
 
     /// Test-only port value (not a business default).

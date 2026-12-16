@@ -258,7 +258,7 @@ async fn membership_approval_flow_over_http() {
     )
     .await;
     assert!(status.is_success(), "list: {status}");
-    let listed = body["data"]["items"].as_array();
+    let listed = body["data"].as_array();
     assert_eq!(listed.map(|rows| rows.len()), Some(1));
     let (status, _) = call(
         &ctx.app,

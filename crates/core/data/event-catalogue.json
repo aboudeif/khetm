@@ -19,7 +19,9 @@
       "auth.password_change",
       "auth.session_revoked",
       "auth.api_key_created",
-      "auth.api_key_revoked"
+      "auth.api_key_revoked",
+      "account.deleted",
+      "account.exported"
     ],
     "comment": [
       "comment.created",

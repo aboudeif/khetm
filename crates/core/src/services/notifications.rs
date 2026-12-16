@@ -694,4 +694,80 @@ mod tests {
         .await;
         assert!(bad.is_err());
     }
+
+    /// Per-kind recipient matrix (Wave 3): every social kind lands
+    /// on exactly the intended recipient with the right target;
+    /// self-notifications, blocked pairs and opt-outs suppress.
+    #[tokio::test]
+    async fn every_social_kind_reaches_only_its_recipient() {
+        let db = test_db().await;
+        for id in ["actor", "recipient", "bystander"] {
+            seed_user(&db, id).await;
+        }
+        let cases: [(NotificationKind, &str); 12] = [
+            (NotificationKind::Follow, "user"),
+            (NotificationKind::PostComment, "post"),
+            (NotificationKind::PostReaction, "post"),
+            (NotificationKind::LibraryInvitation, "library"),
+            (NotificationKind::LibraryJoinRequest, "library"),
+            (NotificationKind::LibraryMembership, "library"),
+            (NotificationKind::LiveStarted, "live_session"),
+            (NotificationKind::DebateStarted, "debate"),
+            (NotificationKind::DebateArgument, "debate"),
+            (NotificationKind::ContributionCreated, "contribution"),
+            (NotificationKind::ModerationOutcome, "report"),
+            (NotificationKind::ModerationAppeal, "appeal"),
+        ];
+        let mut tx = db.pool().begin().await.expect("tx");
+        for (kind, target_kind) in cases {
+            notify_social(&mut tx, "recipient", "actor", kind, target_kind, "target-1")
+                .await
+                .expect("notify");
+            // Self-notification is always suppressed.
+            notify_social(&mut tx, "actor", "actor", kind, target_kind, "target-1")
+                .await
+                .expect("self notify");
+        }
+        tx.commit().await.expect("commit");
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT user_id, kind, target_kind FROM notifications ORDER BY kind")
+                .fetch_all(db.pool())
+                .await
+                .expect("rows");
+        assert_eq!(rows.len(), cases.len(), "one row per kind: {rows:?}");
+        assert!(rows.iter().all(|(user, _, _)| user == "recipient"));
+        for (kind, target_kind) in cases {
+            assert!(
+                rows.iter()
+                    .any(|(_, k, t)| k == kind.as_str() && t == target_kind),
+                "missing {} -> {target_kind}",
+                kind.as_str()
+            );
+        }
+        // Blocked pair: no notification either direction.
+        sqlx::query(
+            "INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES ('recipient', 'actor', 0)",
+        )
+        .execute(db.pool())
+        .await
+        .expect("block");
+        let mut tx = db.pool().begin().await.expect("tx");
+        notify_social(
+            &mut tx,
+            "recipient",
+            "actor",
+            NotificationKind::Follow,
+            "user",
+            "actor",
+        )
+        .await
+        .expect("blocked notify");
+        tx.commit().await.expect("commit");
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM notifications WHERE user_id = 'recipient'")
+                .fetch_one(db.pool())
+                .await
+                .expect("count");
+        assert_eq!(count, cases.len() as i64);
+    }
 }

@@ -551,3 +551,115 @@ async fn real_read_only_api_key_is_scoped_end_to_end() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["data"]["token"].is_string(), "{body}");
 }
+
+/// Root-folder confinement (Wave 1 gap, Wave 3 tests): a key
+/// confined to one folder can list/read inside it, cannot reach
+/// nodes outside it (404, no existence oracle), and cannot use
+/// non-file surfaces at all (403) — even with write scopes.
+#[tokio::test]
+async fn root_confined_key_cannot_escape_its_folder() {
+    let app = test_app().await;
+    let (access_token, cookie, csrf) = register(&app.app, "confined@example.com").await;
+    let auth = format!("Bearer {access_token}");
+
+    // Two sibling folders; the key is confined to the first.
+    let mut folder_ids = Vec::new();
+    for name in ["Confined Root", "Outside"] {
+        let (status, _headers, bytes) = call_raw(
+            &app.app,
+            Method::POST,
+            "/api/v1/folders",
+            None,
+            Some(json!({ "kind": "folder", "name": name })),
+            &[("cookie", &cookie), ("x-csrf-token", &csrf)],
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let created: Value = serde_json::from_slice(&bytes).expect("folder body");
+        folder_ids.push(
+            created["data"]["id"]
+                .as_str()
+                .expect("folder id")
+                .to_string(),
+        );
+    }
+    let (root_id, outside_id) = (&folder_ids[0], &folder_ids[1]);
+
+    let (status, _headers, bytes) = call_raw(
+        &app.app,
+        Method::POST,
+        "/api/v1/api-keys",
+        None,
+        Some(json!({
+            "name": "confined",
+            "scopes": ["files:read", "files:write"],
+            "root_folder_id": root_id,
+        })),
+        &[("authorization", &auth)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body: Value = serde_json::from_slice(&bytes).expect("create key body");
+    let raw_key = body["data"]["api_key"]["key"]
+        .as_str()
+        .expect("raw key")
+        .to_string();
+
+    // Inside the root: listing (rewritten to the root) and the root
+    // node itself are reachable.
+    for uri in [
+        "/api/v1/nodes".to_string(),
+        format!("/api/v1/nodes?parent_id={root_id}"),
+        format!("/api/v1/nodes/{root_id}"),
+    ] {
+        let (status, body) = call_real_key(&app.app, Method::GET, &uri, &raw_key, None).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}: {body}");
+    }
+
+    // Outside the root: 404 (no existence oracle), for reads,
+    // listings under the outside parent, and mutations.
+    for (method, uri) in [
+        (Method::GET, format!("/api/v1/nodes/{outside_id}")),
+        (Method::GET, format!("/api/v1/nodes?parent_id={outside_id}")),
+        (Method::DELETE, format!("/api/v1/nodes/{outside_id}")),
+        (Method::GET, format!("/api/v1/files/{outside_id}/content")),
+    ] {
+        let (status, body) = call_real_key(&app.app, method.clone(), &uri, &raw_key, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+    }
+
+    // Non-file surfaces are denied outright, even read-only ones
+    // an unconfined read key could use.
+    for uri in [
+        "/api/v1/me",
+        "/api/v1/libraries",
+        "/api/v1/notifications",
+        "/api/v1/feed/discover",
+    ] {
+        let (status, body) = call_real_key(&app.app, Method::GET, uri, &raw_key, None).await;
+        assert_forbidden(status, &body);
+    }
+
+    // The outside folder still exists for the owner (the confined
+    // DELETE above did not execute).
+    let (status, _headers, _bytes) = call_raw(
+        &app.app,
+        Method::GET,
+        &format!("/api/v1/nodes/{outside_id}"),
+        None,
+        None,
+        &[("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

@@ -17,7 +17,7 @@ use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRIT
 use open_drive_core::services::trust::{
     CreateAppealRequest, CreateReportRequest, DecideAppealRequest, ModerationActionRequest,
     act_on_report, block_user, create_appeal, create_report, decide_appeal, list_appeals_page,
-    list_blocks, list_moderation_actions_page, list_my_appeals_page, list_my_reports_page,
+    list_blocks_page, list_moderation_actions_page, list_my_appeals_page, list_my_reports_page,
     list_reports_page, moderate_target, unblock_user,
 };
 
@@ -170,13 +170,26 @@ async fn unblock_handler(
     Ok(Json(json!({ "blocked": false })))
 }
 
+#[derive(Debug, Deserialize)]
+struct BlocksQuery {
+    page_size: Option<i64>,
+    page_token: Option<String>,
+}
+
 async fn blocks_handler(
     State(state): State<AppState>,
     user: CurrentUser,
+    Query(query): Query<BlocksQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_blocks(&state.db, &user.as_actor()).await?;
-    Ok(Json(json!({ "items": items })))
+    let page = list_blocks_page(
+        &state.db,
+        &user.as_actor(),
+        query.page_token.as_deref(),
+        query.page_size,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 #[derive(Debug, Deserialize)]

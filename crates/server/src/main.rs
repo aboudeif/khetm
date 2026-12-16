@@ -48,17 +48,30 @@ fn restrict_data_dir_permissions(path: &std::path::Path) {
 async fn main() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env().context("failed to load configuration")?);
 
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::try_new(config.log_level.as_str()).unwrap_or_else(|_| EnvFilter::new("info"))
-        }))
-        .init();
+    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::try_new(config.log_level.as_str()).unwrap_or_else(|_| EnvFilter::new("info"))
+    });
+    // Structured JSON logs for aggregation (KHETM_LOG_FORMAT=json,
+    // §2.23); human-readable text stays the development default.
+    if config.log_format == open_drive_core::config::LOG_FORMAT_JSON {
+        tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(env_filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    }
+    tracing::info!(
+        environment = %config.environment,
+        version = env!("CARGO_PKG_VERSION"),
+        "khetm starting"
+    );
 
     if config.secret_key_ephemeral {
         tracing::warn!(
-            "OPEN_DRIVE_SECRET_KEY is not set: using an ephemeral secret; \
+            "KHETM_SECRET_KEY is not set: using an ephemeral secret; \
              sessions and tokens will not survive a restart. \
-             Set OPEN_DRIVE_SECRET_KEY in production."
+             Set KHETM_SECRET_KEY (or KHETM_ENV=production to fail closed)."
         );
     }
 
@@ -211,7 +224,7 @@ async fn main() -> anyhow::Result<()> {
         host = %config.host,
         port = config.port,
         public_url = %config.public_url,
-        "open-drive listening"
+        "khetm listening"
     );
 
     axum::serve(listener, router)

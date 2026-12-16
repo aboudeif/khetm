@@ -20,10 +20,11 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use crate::api::{
     ApiError, ApiKeyCreatedItem, ApiKeyItem, BackupStatus, CompressionPatch,
     NotificationPreference, SettingsPatch, StorageUsage, apply_server_preferences, change_password,
-    create_api_key, get_backup_status, get_classifications, get_compression_settings, get_me,
-    get_notification_preferences, get_settings, get_storage_usage, list_api_keys,
-    persist_preferences, revoke_api_key, set_notification_preferences, update_classifications,
-    update_compression_settings, update_settings, use_session,
+    create_api_key, delete_account, get_backup_status, get_classifications,
+    get_compression_settings, get_me, get_notification_preferences, get_settings,
+    get_storage_usage, list_api_keys, persist_preferences, revoke_api_key,
+    set_notification_preferences, update_classifications, update_compression_settings,
+    update_settings, use_session,
 };
 use crate::components::icons::Icon;
 use crate::constants::{
@@ -186,6 +187,9 @@ pub fn SettingsPage() -> AnyView {
     let current_password: RwSignal<String> = RwSignal::new(String::new());
     let new_password: RwSignal<String> = RwSignal::new(String::new());
     let password_changed: RwSignal<bool> = RwSignal::new(false);
+    let delete_password: RwSignal<String> = RwSignal::new(String::new());
+    let delete_confirming: RwSignal<bool> = RwSignal::new(false);
+    let delete_error: RwSignal<bool> = RwSignal::new(false);
 
     let api_keys: RwSignal<Vec<ApiKeyItem>> = RwSignal::new(Vec::new());
     let new_key_name: RwSignal<String> = RwSignal::new(String::new());
@@ -452,6 +456,29 @@ pub fn SettingsPage() -> AnyView {
                     new_password.set(String::new());
                 }
                 Err(err) => error.set(Some(err)),
+            }
+        });
+    };
+
+    let delete_account_submit = move |_| {
+        if !delete_confirming.get() {
+            delete_confirming.set(true);
+            return;
+        }
+        let password = delete_password.get();
+        spawn_local(async move {
+            match delete_account(&password).await {
+                Ok(()) => {
+                    // Account anonymized and sessions revoked:
+                    // reload to the anonymous experience.
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.location().set_href("/");
+                    }
+                }
+                Err(_) => {
+                    delete_error.set(true);
+                    delete_confirming.set(false);
+                }
             }
         });
     };
@@ -1159,6 +1186,44 @@ pub fn SettingsPage() -> AnyView {
                             </div>
                             <Show when=move || password_changed.get() fallback=|| view! { <></> }>
                                 <p class="success" role="status">{move || tr("auth.change_password.success")}</p>
+                            </Show>
+                        </article>
+
+                        <article class="settings-card" id="privacy">
+                            <div class="settings-card-header">
+                                <span class="settings-card-icon"><Icon kind="shield" /></span>
+                                <div>
+                                    <h2>{move || tr("settings.privacy")}</h2>
+                                    <p class="hint">{move || tr("settings.privacy_hint")}</p>
+                                </div>
+                            </div>
+                            <div class="settings-card-actions">
+                                <a class="btn" href="/api/v1/me/export" download="khetm-account-export.json" data-testid="account-export">
+                                    {move || tr("settings.export_data")}
+                                </a>
+                            </div>
+                            <label class="form-field">
+                                <span>{move || tr("settings.delete_account_password")}</span>
+                                <input
+                                    type="password"
+                                    data-testid="delete-account-password"
+                                    autocomplete="current-password"
+                                    prop:value=move || delete_password.get()
+                                    on:input=move |ev| delete_password.set(event_target_value(&ev))
+                                />
+                            </label>
+                            <p class="hint">{move || tr("settings.delete_account_hint")}</p>
+                            <div class="settings-card-actions">
+                                <button type="button" class="btn btn-danger" data-testid="delete-account-submit" on:click=delete_account_submit>
+                                    {move || if delete_confirming.get() {
+                                        tr("settings.delete_account_confirm")
+                                    } else {
+                                        tr("settings.delete_account")
+                                    }}
+                                </button>
+                            </div>
+                            <Show when=move || delete_error.get() fallback=|| view! { <></> }>
+                                <p class="error" role="alert">{move || tr("settings.delete_account_error")}</p>
                             </Show>
                         </article>
 

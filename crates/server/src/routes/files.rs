@@ -694,6 +694,12 @@ pub(crate) async fn serve_download(
     content_type: &str,
     attachment: bool,
 ) -> AppResult<Response> {
+    // Stored-XSS guard (§2.22): HTML/SVG/JS uploads never render
+    // inline from the app origin, even on the preview endpoint.
+    // Image previews via <img> are unaffected by the disposition.
+    let attachment = attachment
+        || open_drive_core::config::INLINE_UNSAFE_CONTENT_TYPES
+            .contains(&content_type.split(';').next().unwrap_or("").trim());
     // `If-Range` honoured: only a matching ETag (or `*`) keeps the
     // range; anything else falls back to the full response (FR-F4).
     let range = match headers.get(IF_RANGE) {

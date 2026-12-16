@@ -1,12 +1,12 @@
 # Caddy reverse-proxy setup (FR-O2) — copy to Caddyfile and edit the domain.
 # Caddy provides automatic HTTPS; the server honours X-Forwarded-Proto /
-# Host and OPEN_DRIVE_PUBLIC_URL so share links point at the public address.
+# Host and KHETM_PUBLIC_URL so share links point at the public address.
 # Requires a real domain pointed at this machine and ports 80/443 open.
 # If you run Caddy in Docker, persist /data (certificates) and /config.
 
-# Replace drive.example.com with your domain, and set
-# OPEN_DRIVE_PUBLIC_URL=https://drive.example.com on the app.
-drive.example.com {
+# Replace khetm.example.com with your domain, and set
+# KHETM_PUBLIC_URL=https://khetm.example.com on the app.
+khetm.example.com {
     reverse_proxy 127.0.0.1:3000
 
     # Large uploads: do not buffer the request body in Caddy.

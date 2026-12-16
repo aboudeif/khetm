@@ -29,7 +29,7 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{delete, get, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -42,7 +42,7 @@ use open_drive_core::services::dashboard::dashboard_stats;
 use crate::routes::rate_limit::{check_search, rate_limited_response};
 use crate::state::AppState;
 
-use super::auth::CurrentUser;
+use super::auth::{CurrentUser, request_meta};
 
 /// Build the account/dashboard router. Paths are relative; the router
 /// is merged into the `/api/v1` nest by `app::build_router`. The avatar
@@ -64,6 +64,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
         )
         .route("/users/{id}/avatar", get(user_avatar_handler))
         .route("/dashboard/stats", get(dashboard_stats_handler))
+        .route("/me/export", get(export_account_handler))
+        .route("/me", delete(delete_account_handler))
         .route("/users/lookup", get(lookup_user_handler))
 }
 
@@ -228,4 +230,53 @@ async fn lookup_user_handler(
         "name": found.name,
     }))
     .into_response())
+}
+
+/// `GET /api/v1/me/export` — the caller's data export as a JSON
+/// attachment (§2.22). Session/API-JWT only, never an API key:
+/// a leaked scoped key must not exfiltrate the whole account.
+async fn export_account_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Response> {
+    user.require_account_method()?;
+    let export =
+        open_drive_core::services::account::export_account(&state.db, &user.as_actor()).await?;
+    let body = serde_json::to_string_pretty(&export)?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"khetm-account-export.json\""),
+    );
+    Ok((StatusCode::OK, headers, Body::from(body)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteAccountBody {
+    password: String,
+}
+
+/// `DELETE /api/v1/me` — password-confirmed account deletion
+/// (anonymization, §2.22; see docs/privacy.md for retention).
+/// Session/API-JWT only, never an API key.
+async fn delete_account_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    headers: HeaderMap,
+    Json(req): Json<DeleteAccountBody>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_account_method()?;
+    let meta = request_meta(&headers);
+    open_drive_core::services::account::delete_account(
+        &state.db,
+        &user.as_actor(),
+        &meta,
+        &req.password,
+    )
+    .await?;
+    Ok(Json(json!({ "deleted": true })))
 }

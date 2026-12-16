@@ -205,9 +205,9 @@ test('sections, content browser navigation, and responsible management visibilit
   const sectionsResponse = await page.request.get(`/api/v1/libraries/${libraryId}/sections`);
   expect(sectionsResponse.ok()).toBeTruthy();
   const sectionsPayload = (await sectionsResponse.json()) as {
-    data: { items: Array<{ id: string; name: string }> };
+    data: Array<{ id: string; name: string }>;
   };
-  const sectionId = sectionsPayload.data.items.find((item) => item.name === sectionName)?.id;
+  const sectionId = sectionsPayload.data.find((item) => item.name === sectionName)?.id;
   expect(sectionId).toBeTruthy();
 
   await page.getByTestId('library-add-content-toggle').click();

@@ -368,7 +368,7 @@ pub fn ActivityTimeline(file_id: Option<String>) -> AnyView {
                                                 if let Some(file) = selected_file.get()
                                                     && (file.is_image() || file.has_artwork)
                                                 {
-                                                    view! { <img src=file.grid_thumbnail_url() alt="" /> }.into_any()
+                                                    view! { <img src=file.grid_thumbnail_url() alt="" loading="lazy" decoding="async" /> }.into_any()
                                                 } else {
                                                     view! { <Icon kind=event_icon(&event_for_thumb) /> }.into_any()
                                                 }

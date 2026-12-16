@@ -1,4 +1,12 @@
-# Khetm — Technical Debt & Open Questions (2026-12-14)
+# Khetm — Technical Debt & Open Questions (updated 2026-12-16, Wave 3)
+
+Resolved since the 2026-12-14 version: centralized authorization
+and independent Download (Wave 1), membership policies, multiple
+Responsibles, Selected discoverability, moderation/copyright
+procedure documentation (docs/moderation-copyright.md), env-var
+rebrand (`KHETM_*` with legacy alias). Remaining open questions
+are tracked in docs/decisions.md; the list below is kept for
+history where it does not contradict that file.
 
 ## Inherited-code debt to verify in Stage 1
 - Whether inherited shares/grants enforce authorization centrally or per

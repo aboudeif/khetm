@@ -23,11 +23,12 @@ use open_drive_core::services::libraries::{
     JoinRequestBody, SectionRequest, TransferOwnershipRequest, UpdateLibraryRequest,
     UpdateSectionRequest, add_content, assign_responsible, cancel_join_request, cover_bytes,
     create_library, create_section, decide_join_request, delete_cover, delete_library,
-    delete_section, get_library, invite_member, join_library, leave_library, list_content,
-    list_invitations, list_join_requests, list_libraries_page, list_members_page,
-    list_responsibilities, list_sections, my_invitations, my_join_requests, node_libraries,
-    remove_content, remove_member, remove_responsible, request_join, respond_invitation,
-    revoke_invitation, set_cover, transfer_ownership, update_library, update_section,
+    delete_section, get_library, invite_member, join_library, leave_library, list_content_page,
+    list_invitations_page, list_join_requests_page, list_libraries_page, list_members_page,
+    list_responsibilities_page, list_sections_page, my_invitations_page, my_join_requests_page,
+    node_libraries, remove_content, remove_member, remove_responsible, request_join,
+    respond_invitation, revoke_invitation, set_cover, transfer_ownership, update_library,
+    update_section,
 };
 
 use super::auth::{CurrentUser, read_actor, request_meta};
@@ -123,6 +124,14 @@ pub fn routes(state: AppState) -> Router<AppState> {
             "/libraries/{id}/cover",
             get(get_cover_handler).delete(delete_cover_handler),
         )
+}
+
+/// Cursor pagination query shared by the Wave 3 paginated lists
+/// (§2.18): `?page_size=&page_token=`.
+#[derive(Debug, Deserialize)]
+struct PageQuery {
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -267,10 +276,18 @@ async fn sections_handler(
     State(state): State<AppState>,
     user: Option<CurrentUser>,
     Path(library_id): Path<String>,
+    Query(query): Query<PageQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     let actor = read_actor(&user, SCOPE_FILES_READ)?;
-    let items = list_sections(&state.db, &actor, &library_id).await?;
-    Ok(Json(json!({ "items": items })))
+    let page = list_sections_page(
+        &state.db,
+        &actor,
+        &library_id,
+        query.page_token.as_deref(),
+        query.page_size,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 async fn create_section_handler(
@@ -323,10 +340,18 @@ async fn responsibilities_handler(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(library_id): Path<String>,
+    Query(query): Query<PageQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_responsibilities(&state.db, &user.as_actor(), &library_id).await?;
-    Ok(Json(json!({ "items": items })))
+    let page = list_responsibilities_page(
+        &state.db,
+        &user.as_actor(),
+        &library_id,
+        query.page_token.as_deref(),
+        query.page_size,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 async fn assign_responsible_handler(
@@ -366,7 +391,10 @@ async fn remove_responsible_handler(
 struct ContentQuery {
     /// Section id, or `none` for the unsectioned area; absent = all.
     section_id: Option<String>,
+    /// Legacy page-size alias; `page_size` wins when both are sent.
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn content_handler(
@@ -381,15 +409,16 @@ async fn content_handler(
         Some("none") => Some(None),
         Some(id) => Some(Some(id)),
     };
-    let items = list_content(
+    let page = list_content_page(
         &state.db,
         &actor,
         &library_id,
         section_filter,
-        query.limit.unwrap_or(200),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 async fn add_content_handler(
@@ -427,6 +456,8 @@ async fn remove_content_handler(
 #[derive(Debug, Deserialize)]
 struct StatusQuery {
     status: Option<String>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn request_join_handler(
@@ -450,14 +481,16 @@ async fn join_requests_handler(
     Query(query): Query<StatusQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_join_requests(
+    let page = list_join_requests_page(
         &state.db,
         &user.as_actor(),
         &library_id,
         query.status.as_deref(),
+        query.page_token.as_deref(),
+        query.page_size,
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 async fn approve_join_handler(
@@ -532,14 +565,16 @@ async fn invitations_handler(
     Query(query): Query<StatusQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_invitations(
+    let page = list_invitations_page(
         &state.db,
         &user.as_actor(),
         &library_id,
         query.status.as_deref(),
+        query.page_token.as_deref(),
+        query.page_size,
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 async fn revoke_invitation_handler(
@@ -564,10 +599,17 @@ async fn revoke_invitation_handler(
 async fn my_invitations_handler(
     State(state): State<AppState>,
     user: CurrentUser,
+    Query(query): Query<PageQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_READ)?;
-    let items = my_invitations(&state.db, &user.as_actor()).await?;
-    Ok(Json(json!({ "items": items })))
+    let page = my_invitations_page(
+        &state.db,
+        &user.as_actor(),
+        query.page_token.as_deref(),
+        query.page_size,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 async fn accept_invitation_handler(
@@ -599,10 +641,17 @@ async fn decline_invitation_handler(
 async fn my_join_requests_handler(
     State(state): State<AppState>,
     user: CurrentUser,
+    Query(query): Query<PageQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_READ)?;
-    let items = my_join_requests(&state.db, &user.as_actor()).await?;
-    Ok(Json(json!({ "items": items })))
+    let page = my_join_requests_page(
+        &state.db,
+        &user.as_actor(),
+        query.page_token.as_deref(),
+        query.page_size,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(page)?))
 }
 
 async fn transfer_ownership_handler(

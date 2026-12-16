@@ -40,7 +40,7 @@ use crate::error::{AppError, AppResult};
 use crate::hash::{hash_bytes, sha256_hex};
 use crate::permissions::{self, Capability, SharingMode};
 use crate::storage::BlobStore;
-use crate::types::{Cursor, Id, Page, PatchField};
+use crate::types::{Cursor, Id, Page, PatchField, SortedCursor};
 
 use super::feed::{ActivityType, NewActivity};
 use super::{Actor, RequestMeta};
@@ -1177,39 +1177,90 @@ pub async fn remove_member(
     Ok(())
 }
 
-/// List sections of a viewable library, in display order.
+/// List sections of a viewable library, in display order
+/// (first page; see [`list_sections_page`]).
 pub async fn list_sections(
     db: &Db,
     actor: &Actor,
     library_id: &str,
 ) -> AppResult<Vec<LibrarySection>> {
+    Ok(list_sections_page(db, actor, library_id, None, None)
+        .await?
+        .items)
+}
+
+/// Cursor-paginated sections (Wave 3, §2.18), display order
+/// `(position, id)`. The cursor key is the position, so reordering
+/// sections mid-pagination may repeat/skip a section — acceptable
+/// for an owner-managed, usually short list, and documented in
+/// docs/api.md.
+pub async fn list_sections_page(
+    db: &Db,
+    actor: &Actor,
+    library_id: &str,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<LibrarySection>> {
     let (library, _ctx) = require_viewable(db, actor, library_id).await?;
-    let rows: Vec<(String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(SortedCursor::decode).transpose()?;
+    let mut qb = sqlx::QueryBuilder::new(
         "SELECT s.id, s.name, s.description, s.position, s.created_at, s.updated_at, \
          (SELECT COUNT(*) FROM library_content_references r WHERE r.section_id = s.id) \
-         FROM library_sections s WHERE s.library_id = ? \
-         ORDER BY s.position ASC, s.created_at ASC, s.id ASC",
-    )
-    .bind(&library.id)
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, name, description, position, created_at, updated_at, content_count)| {
-                LibrarySection {
-                    id,
-                    library_id: library.id.clone(),
-                    name,
-                    description,
-                    position,
-                    content_count,
-                    created_at,
-                    updated_at,
-                }
-            },
-        )
-        .collect())
+         FROM library_sections s WHERE s.library_id = ",
+    );
+    qb.push_bind(library.id.clone());
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (s.position > ");
+        qb.push_bind(cursor.key_i64()?);
+        qb.push(" OR (s.position = ");
+        qb.push_bind(cursor.key_i64()?);
+        qb.push(" AND s.id > ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY s.position ASC, s.id ASC LIMIT ");
+    qb.push_bind(page_size as i64 + crate::config::PAGE_OVERFETCH_ROWS);
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, String, i64, i64, i64, i64)> =
+        qb.build_query_as().fetch_all(db.pool()).await?;
+    let has_more = rows.len() > page_size;
+    let mut rows = rows;
+    if has_more {
+        rows.truncate(page_size);
+    }
+    let next_page_token = if has_more {
+        rows.last().map(|row| {
+            SortedCursor {
+                key: serde_json::json!(row.3),
+                id: row.0.clone(),
+            }
+            .encode()
+        })
+    } else {
+        None
+    };
+    Ok(Page {
+        items: rows
+            .into_iter()
+            .map(
+                |(id, name, description, position, created_at, updated_at, content_count)| {
+                    LibrarySection {
+                        id,
+                        library_id: library.id.clone(),
+                        name,
+                        description,
+                        position,
+                        content_count,
+                        created_at,
+                        updated_at,
+                    }
+                },
+            )
+            .collect(),
+        next_page_token,
+    })
 }
 
 /// Create a section. Owner, admin, or whole-library responsible.
@@ -1393,34 +1444,70 @@ pub async fn delete_section(
     Ok(())
 }
 
-/// List responsible assignments of a viewable library.
+/// List responsible assignments of a viewable library
+/// (first page; see [`list_responsibilities_page`]).
 pub async fn list_responsibilities(
     db: &Db,
     actor: &Actor,
     library_id: &str,
 ) -> AppResult<Vec<Responsibility>> {
-    let (library, _ctx) = require_viewable(db, actor, library_id).await?;
-    let rows: Vec<(String, String, Option<String>, String, i64)> = sqlx::query_as(
-        "SELECT id, user_id, section_id, created_by, created_at \
-         FROM library_responsibilities WHERE library_id = ? \
-         ORDER BY created_at ASC, id ASC",
+    Ok(
+        list_responsibilities_page(db, actor, library_id, None, None)
+            .await?
+            .items,
     )
-    .bind(&library.id)
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, user_id, section_id, created_by, created_at)| Responsibility {
-                id,
-                library_id: library.id.clone(),
-                user_id,
-                section_id,
-                created_by,
-                created_at,
-            },
-        )
-        .collect())
+}
+
+/// Cursor-paginated responsibilities (Wave 3, §2.18), assignment
+/// order `(created_at, id)` ascending.
+pub async fn list_responsibilities_page(
+    db: &Db,
+    actor: &Actor,
+    library_id: &str,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<Responsibility>> {
+    let (library, _ctx) = require_viewable(db, actor, library_id).await?;
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT id, user_id, section_id, created_by, created_at \
+         FROM library_responsibilities WHERE library_id = ",
+    );
+    qb.push_bind(library.id.clone());
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (created_at > ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (created_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND id > ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY created_at ASC, id ASC LIMIT ");
+    qb.push_bind(page_size as i64 + crate::config::PAGE_OVERFETCH_ROWS);
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, Option<String>, String, i64)> =
+        qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.4, row.0.clone()));
+    Ok(Page {
+        items: page
+            .items
+            .into_iter()
+            .map(
+                |(id, user_id, section_id, created_by, created_at)| Responsibility {
+                    id,
+                    library_id: library.id.clone(),
+                    user_id,
+                    section_id,
+                    created_by,
+                    created_at,
+                },
+            )
+            .collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Assign a responsible. Owner or admin only (unresolved decision
@@ -1758,12 +1845,8 @@ pub async fn remove_content(
     Ok(())
 }
 
-/// List a library's content references the caller can read.
-/// References to nodes the caller cannot read (Selected content for
-/// non-members, blocked/trashed nodes) are omitted entirely — no
-/// metadata leakage (unresolved decision #2, safe default).
-/// `section_id`: `None` = all, `Some(None)` = unsectioned only,
-/// `Some(Some(id))` = one section.
+/// List library content the caller can read (first page; see
+/// [`list_content_page`]). Kept for internal callers/tests.
 pub async fn list_content(
     db: &Db,
     actor: &Actor,
@@ -1771,46 +1854,139 @@ pub async fn list_content(
     section_id: Option<Option<&str>>,
     limit: i64,
 ) -> AppResult<Vec<ContentReference>> {
-    let (library, _ctx) = require_viewable(db, actor, library_id).await?;
-    let rows: Vec<(String, Option<String>, String, String, String, i64)> = sqlx::query_as(
-        "SELECT id, section_id, node_kind, node_id, added_by, created_at \
-             FROM library_content_references WHERE library_id = ? \
-             ORDER BY created_at DESC, id DESC LIMIT ?",
+    Ok(
+        list_content_page(db, actor, library_id, section_id, None, Some(limit))
+            .await?
+            .items,
     )
-    .bind(&library.id)
-    .bind(limit.clamp(1, 500))
-    .fetch_all(db.pool())
-    .await?;
-    let mut out = Vec::new();
-    for (id, ref_section_id, node_kind, node_id, added_by, created_at) in rows {
+}
+
+/// Cursor-paginated library content (Wave 3, §2.18/§2.21).
+///
+/// The section filter runs in SQL (it used to filter in memory
+/// after a bounded fetch, silently underfilling pages). Rows are
+/// then permission-filtered through the central engine — Selected
+/// content never appears to non-members — so the scan continues in
+/// bounded batches until the page fills or references run out;
+/// the cursor always advances past scanned rows, so no row is
+/// repeated or skipped across pages. Node metadata is loaded with
+/// one joined query per batch instead of one query per reference
+/// (the old N+1); the per-node `can(Read)` engine check remains
+/// authoritative.
+pub async fn list_content_page(
+    db: &Db,
+    actor: &Actor,
+    library_id: &str,
+    section_id: Option<Option<&str>>,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<ContentReference>> {
+    let (library, _ctx) = require_viewable(db, actor, library_id).await?;
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let mut scan: Option<Cursor> = cursor.map(Cursor::decode).transpose()?;
+    let mut out: Vec<ContentReference> = Vec::new();
+    let mut next_page_token: Option<String> = None;
+    loop {
+        let batch = (page_size - out.len()) as i64 + crate::config::PAGE_OVERFETCH_ROWS;
+        let mut qb = sqlx::QueryBuilder::new(
+            "SELECT r.id, r.section_id, r.node_kind, r.node_id, r.added_by, r.created_at, \
+             COALESCE(f.owner_id, d.owner_id), COALESCE(f.name, d.name), \
+             COALESCE(f.sharing_mode, d.sharing_mode), \
+             COALESCE(f.is_blocked, d.is_blocked), COALESCE(f.is_deleted, d.is_deleted) \
+             FROM library_content_references r \
+             LEFT JOIN files f ON r.node_kind = 'file' AND f.id = r.node_id \
+             LEFT JOIN folders d ON r.node_kind = 'folder' AND d.id = r.node_id \
+             WHERE r.library_id = ",
+        );
+        qb.push_bind(library.id.clone());
         match section_id {
-            Some(None) if ref_section_id.is_some() => continue,
-            Some(Some(wanted)) if ref_section_id.as_deref() != Some(wanted) => continue,
-            _ => {}
+            Some(None) => {
+                qb.push(" AND r.section_id IS NULL");
+            }
+            Some(Some(wanted)) => {
+                qb.push(" AND r.section_id = ");
+                qb.push_bind(wanted.to_string());
+            }
+            None => {}
         }
-        let Some(node) = load_node(db, &node_kind, &node_id).await? else {
-            continue;
-        };
-        if node.is_deleted || node.is_blocked {
-            continue;
+        if let Some(cursor) = &scan {
+            qb.push(" AND (r.created_at < ");
+            qb.push_bind(cursor.created_at_ms);
+            qb.push(" OR (r.created_at = ");
+            qb.push_bind(cursor.created_at_ms);
+            qb.push(" AND r.id < ");
+            qb.push_bind(cursor.id.clone());
+            qb.push("))");
         }
-        if !permissions::can(db, Some(actor), &node_kind, &node_id, Capability::Read).await? {
-            continue;
+        qb.push(" ORDER BY r.created_at DESC, r.id DESC LIMIT ");
+        qb.push_bind(batch);
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        )> = qb.build_query_as().fetch_all(db.pool()).await?;
+        let exhausted = (rows.len() as i64) < batch;
+        let mut last_scanned: Option<Cursor> = None;
+        for row in rows {
+            let (id, ref_section_id, node_kind, node_id, added_by, created_at) =
+                (row.0, row.1, row.2, row.3, row.4, row.5);
+            last_scanned = Some(Cursor {
+                created_at_ms: created_at,
+                id: id.clone(),
+            });
+            let (Some(owner_id), Some(name), Some(mode)) = (row.6, row.7, row.8) else {
+                continue; // node row gone; reference is dangling
+            };
+            if row.9.unwrap_or(0) != 0 || row.10.unwrap_or(0) != 0 {
+                continue; // blocked or trashed
+            }
+            if !permissions::can(db, Some(actor), &node_kind, &node_id, Capability::Read).await? {
+                continue;
+            }
+            out.push(ContentReference {
+                id,
+                library_id: library.id.clone(),
+                section_id: ref_section_id,
+                node_kind,
+                node_id,
+                node_name: name,
+                node_owner_id: owner_id,
+                sharing_mode: SharingMode::from_db_value(&mode)?,
+                added_by,
+                created_at,
+            });
+            if out.len() == page_size {
+                break;
+            }
         }
-        out.push(ContentReference {
-            id,
-            library_id: library.id.clone(),
-            section_id: ref_section_id,
-            node_kind,
-            node_id,
-            node_name: node.name,
-            node_owner_id: node.owner_id,
-            sharing_mode: node.mode,
-            added_by,
-            created_at,
-        });
+        if out.len() == page_size {
+            // More may follow unless the batch was exhausted exactly
+            // at the page boundary; the cursor resumes after the
+            // last scanned reference either way.
+            if !exhausted {
+                next_page_token = last_scanned.map(|c| c.encode());
+            }
+            break;
+        }
+        if exhausted {
+            break;
+        }
+        scan = last_scanned;
     }
-    Ok(out)
+    Ok(Page {
+        items: out,
+        next_page_token,
+    })
 }
 
 /// Whether a node is referenced by any library. The permission
@@ -1977,40 +2153,100 @@ async fn pending_join_request(
     Ok(row.map(to_join_request))
 }
 
-/// List join requests for deciders (owner, admin, or whole-library
-/// responsible). `status` filters; default `pending`.
+/// List join requests for deciders (first page; see
+/// [`list_join_requests_page`]).
 pub async fn list_join_requests(
     db: &Db,
     actor: &Actor,
     library_id: &str,
     status: Option<&str>,
 ) -> AppResult<Vec<LibraryJoinRequest>> {
+    Ok(
+        list_join_requests_page(db, actor, library_id, status, None, None)
+            .await?
+            .items,
+    )
+}
+
+/// Cursor-paginated join requests for deciders (owner, admin, or
+/// whole-library responsible). `status` filters; default `pending`.
+/// Oldest first — deciders work the queue in arrival order.
+pub async fn list_join_requests_page(
+    db: &Db,
+    actor: &Actor,
+    library_id: &str,
+    status: Option<&str>,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<LibraryJoinRequest>> {
     let (library, ctx) = require_viewable(db, actor, library_id).await?;
     if !ctx.manages_whole(actor, &library) {
         return Err(AppError::Forbidden);
     }
-    let status = status.unwrap_or("pending");
-    let rows: Vec<JoinRequestRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{JOIN_REQUEST_SELECT} WHERE r.library_id = ? AND r.status = ? \
-         ORDER BY r.created_at ASC, r.id ASC LIMIT 200"
-    )))
-    .bind(library_id)
-    .bind(status)
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows.into_iter().map(to_join_request).collect())
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut sql = format!("{JOIN_REQUEST_SELECT} WHERE r.library_id = ? AND r.status = ?");
+    if cursor.is_some() {
+        sql.push_str(" AND (r.created_at > ? OR (r.created_at = ? AND r.id > ?))");
+    }
+    sql.push_str(" ORDER BY r.created_at ASC, r.id ASC LIMIT ?");
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(library_id)
+        .bind(status.unwrap_or("pending"));
+    if let Some(cursor) = &cursor {
+        query = query
+            .bind(cursor.created_at_ms)
+            .bind(cursor.created_at_ms)
+            .bind(&cursor.id);
+    }
+    let rows: Vec<JoinRequestRow> = query
+        .bind(page_size as i64 + crate::config::PAGE_OVERFETCH_ROWS)
+        .fetch_all(db.pool())
+        .await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.7, row.0.clone()));
+    Ok(Page {
+        items: page.items.into_iter().map(to_join_request).collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
-/// The caller's own join requests, newest first.
+/// The caller's own join requests (first page).
 pub async fn my_join_requests(db: &Db, actor: &Actor) -> AppResult<Vec<LibraryJoinRequest>> {
-    let rows: Vec<JoinRequestRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{JOIN_REQUEST_SELECT} WHERE r.user_id = ? \
-         ORDER BY r.created_at DESC, r.id DESC LIMIT 200"
-    )))
-    .bind(&actor.user_id)
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows.into_iter().map(to_join_request).collect())
+    Ok(my_join_requests_page(db, actor, None, None).await?.items)
+}
+
+/// Cursor-paginated own join requests, newest first.
+pub async fn my_join_requests_page(
+    db: &Db,
+    actor: &Actor,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<LibraryJoinRequest>> {
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut sql = format!("{JOIN_REQUEST_SELECT} WHERE r.user_id = ?");
+    if cursor.is_some() {
+        sql.push_str(" AND (r.created_at < ? OR (r.created_at = ? AND r.id < ?))");
+    }
+    sql.push_str(" ORDER BY r.created_at DESC, r.id DESC LIMIT ?");
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(&actor.user_id);
+    if let Some(cursor) = &cursor {
+        query = query
+            .bind(cursor.created_at_ms)
+            .bind(cursor.created_at_ms)
+            .bind(&cursor.id);
+    }
+    let rows: Vec<JoinRequestRow> = query
+        .bind(page_size as i64 + crate::config::PAGE_OVERFETCH_ROWS)
+        .fetch_all(db.pool())
+        .await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.7, row.0.clone()));
+    Ok(Page {
+        items: page.items.into_iter().map(to_join_request).collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Approve or reject a pending join request (owner, admin, or
@@ -2274,26 +2510,60 @@ async fn pending_invitation(
     Ok(row.map(to_invitation))
 }
 
-/// List a library's invitations (managers only). Default `pending`.
+/// List a library's invitations (first page; managers only).
 pub async fn list_invitations(
     db: &Db,
     actor: &Actor,
     library_id: &str,
     status: Option<&str>,
 ) -> AppResult<Vec<LibraryInvitation>> {
+    Ok(
+        list_invitations_page(db, actor, library_id, status, None, None)
+            .await?
+            .items,
+    )
+}
+
+/// Cursor-paginated library invitations (managers only), oldest
+/// first. Default status `pending`.
+pub async fn list_invitations_page(
+    db: &Db,
+    actor: &Actor,
+    library_id: &str,
+    status: Option<&str>,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<LibraryInvitation>> {
     let (library, ctx) = require_viewable(db, actor, library_id).await?;
     if !ctx.manages_whole(actor, &library) {
         return Err(AppError::Forbidden);
     }
-    let rows: Vec<InvitationRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{INVITATION_SELECT} WHERE i.library_id = ? AND i.status = ? \
-         ORDER BY i.created_at ASC, i.id ASC LIMIT 200"
-    )))
-    .bind(library_id)
-    .bind(status.unwrap_or("pending"))
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows.into_iter().map(to_invitation).collect())
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut sql = format!("{INVITATION_SELECT} WHERE i.library_id = ? AND i.status = ?");
+    if cursor.is_some() {
+        sql.push_str(" AND (i.created_at > ? OR (i.created_at = ? AND i.id > ?))");
+    }
+    sql.push_str(" ORDER BY i.created_at ASC, i.id ASC LIMIT ?");
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(library_id)
+        .bind(status.unwrap_or("pending"));
+    if let Some(cursor) = &cursor {
+        query = query
+            .bind(cursor.created_at_ms)
+            .bind(cursor.created_at_ms)
+            .bind(&cursor.id);
+    }
+    let rows: Vec<InvitationRow> = query
+        .bind(page_size as i64 + crate::config::PAGE_OVERFETCH_ROWS)
+        .fetch_all(db.pool())
+        .await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.8, row.0.clone()));
+    Ok(Page {
+        items: page.items.into_iter().map(to_invitation).collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Revoke a pending invitation (managers only).
@@ -2338,15 +2608,42 @@ pub async fn revoke_invitation(
 /// library's name to the invitee even when the library is
 /// members-only — that is the point of inviting.
 pub async fn my_invitations(db: &Db, actor: &Actor) -> AppResult<Vec<LibraryInvitation>> {
-    let rows: Vec<InvitationRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{INVITATION_SELECT} WHERE i.user_id = ? AND i.status = 'pending' \
-         AND l.is_blocked = 0 \
-         ORDER BY i.created_at DESC, i.id DESC LIMIT 200"
-    )))
-    .bind(&actor.user_id)
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows.into_iter().map(to_invitation).collect())
+    Ok(my_invitations_page(db, actor, None, None).await?.items)
+}
+
+/// Cursor-paginated own pending invitations, newest first.
+pub async fn my_invitations_page(
+    db: &Db,
+    actor: &Actor,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<Page<LibraryInvitation>> {
+    let page_size =
+        crate::types::clamp_page_size(limit, i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut sql = format!(
+        "{INVITATION_SELECT} WHERE i.user_id = ? AND i.status = 'pending' AND l.is_blocked = 0"
+    );
+    if cursor.is_some() {
+        sql.push_str(" AND (i.created_at < ? OR (i.created_at = ? AND i.id < ?))");
+    }
+    sql.push_str(" ORDER BY i.created_at DESC, i.id DESC LIMIT ?");
+    let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(&actor.user_id);
+    if let Some(cursor) = &cursor {
+        query = query
+            .bind(cursor.created_at_ms)
+            .bind(cursor.created_at_ms)
+            .bind(&cursor.id);
+    }
+    let rows: Vec<InvitationRow> = query
+        .bind(page_size as i64 + crate::config::PAGE_OVERFETCH_ROWS)
+        .fetch_all(db.pool())
+        .await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.8, row.0.clone()));
+    Ok(Page {
+        items: page.items.into_iter().map(to_invitation).collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Accept or decline the caller's pending invitation. Accepting

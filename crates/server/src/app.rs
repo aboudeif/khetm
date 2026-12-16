@@ -94,6 +94,7 @@ pub fn build_router(state: AppState) -> Router {
     let mut router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics))
         // The legacy `/v1` prefix was removed in Phase 1, Batch 6
         // (atomic cutover, no alias). Any former `/v1…` path answers
         // 404 with the standard error body, never the SPA fallback:
@@ -138,7 +139,11 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             crate::middleware::dynamic_cors,
         ))
-        .layer(from_fn(crate::middleware::security_headers))
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::middleware::security_headers,
+        ))
+        .layer(from_fn_with_state(state, crate::middleware::observability))
 }
 
 /// Fallback for unmatched `/api/v1/*` paths: the standard 404 error
@@ -155,21 +160,113 @@ async fn legacy_v1_gone() -> open_drive_core::error::AppError {
     open_drive_core::error::AppError::NotFound
 }
 
-/// Liveness endpoint: `{"status":"ok"}`. Used by the e2e smoke test and
-/// by orchestrators (Docker healthcheck, Caddy).
-async fn healthz() -> impl IntoResponse {
-    (StatusCode::OK, axum::Json(json!({ "status": "ok" })))
+/// Liveness endpoint: `{"status":"ok",...}` with version and
+/// environment for smoke tests (§2.23). No secrets, no counts —
+/// that is what the authenticated `/metrics` is for.
+async fn healthz(axum::extract::State(state): axum::extract::State<AppState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+            "environment": state.config.environment,
+        })),
+    )
+}
+
+/// Prometheus text metrics (§2.23). Disabled (404) unless
+/// `KHETM_METRICS_TOKEN` is set; when set, requires
+/// `Authorization: Bearer <token>`. Metrics are never served
+/// unauthenticated: counts and job state are operational data.
+async fn metrics(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let Some(expected) = &state.config.metrics_token else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let presented = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    // Compare hashes so the comparison time does not depend on how
+    // many leading characters match.
+    let authorized = presented.is_some_and(|token| {
+        open_drive_core::hash::sha256_hex(token.as_bytes())
+            == open_drive_core::hash::sha256_hex(expected.as_bytes())
+    });
+    if !authorized {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    }
+    let count = |sql: &'static str| {
+        let pool = state.db.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or(-1)
+        }
+    };
+    let users = count("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL").await;
+    let files = count("SELECT COUNT(*) FROM files WHERE is_deleted = 0").await;
+    let libraries = count("SELECT COUNT(*) FROM libraries").await;
+    let posts = count("SELECT COUNT(*) FROM posts WHERE deleted_at IS NULL").await;
+    let jobs_pending =
+        count("SELECT COUNT(*) FROM jobs WHERE status IN ('pending', 'failed')").await;
+    let jobs_dead = count("SELECT COUNT(*) FROM jobs WHERE status = 'dead'").await;
+    let body = format!(
+        "# HELP khetm_uptime_seconds Seconds since process start.\n\
+         # TYPE khetm_uptime_seconds gauge\n\
+         khetm_uptime_seconds {}\n\
+         # HELP khetm_http_requests_total Responses served.\n\
+         # TYPE khetm_http_requests_total counter\n\
+         khetm_http_requests_total {}\n\
+         # HELP khetm_http_errors_total 5xx responses served.\n\
+         # TYPE khetm_http_errors_total counter\n\
+         khetm_http_errors_total {}\n\
+         # HELP khetm_users Active user accounts.\n\
+         # TYPE khetm_users gauge\n\
+         khetm_users {users}\n\
+         # HELP khetm_files Non-trashed files.\n\
+         # TYPE khetm_files gauge\n\
+         khetm_files {files}\n\
+         # HELP khetm_libraries Libraries.\n\
+         # TYPE khetm_libraries gauge\n\
+         khetm_libraries {libraries}\n\
+         # HELP khetm_posts Published posts.\n\
+         # TYPE khetm_posts gauge\n\
+         khetm_posts {posts}\n\
+         # HELP khetm_jobs Jobs by status.\n\
+         # TYPE khetm_jobs gauge\n\
+         khetm_jobs{{status=\"pending\"}} {jobs_pending}\n\
+         khetm_jobs{{status=\"dead\"}} {jobs_dead}\n",
+        state.metrics.uptime_secs(),
+        state.metrics.requests_total(),
+        state.metrics.errors_total(),
+    );
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 /// Readiness is deliberately small but checks the dependency needed by
 /// every authenticated product route: the database connection pool.
 async fn readyz(axum::extract::State(state): axum::extract::State<AppState>) -> impl IntoResponse {
+    let dirs_ok = state.config.blob_root.is_dir() && state.config.staging_dir.is_dir();
     match sqlx::query_scalar::<_, i64>("SELECT 1")
         .fetch_one(state.db.pool())
         .await
     {
-        Ok(_) => (StatusCode::OK, axum::Json(json!({ "status": "ready" }))).into_response(),
-        Err(_) => (
+        Ok(_) if dirs_ok => {
+            (StatusCode::OK, axum::Json(json!({ "status": "ready" }))).into_response()
+        }
+        _ => (
             StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(json!({ "code": "unavailable" })),
         )

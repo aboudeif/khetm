@@ -1,9 +1,9 @@
-# Khetm — Feature Status vs Plan (2026-12-16, after UI Wave 2)
+# Khetm — Feature Status vs Plan (2026-12-16, after Wave 3)
 
 | Capability | Status |
 |---|---|
 | File/folder upload, organize, versions, trash | Inherited, present |
-| File sharing (inherited shares/grants) | Present; target model pending verification |
+| File sharing (link shares/grants) | Present, evaluated through the permission engine |
 | Private / Selected / Public modes | Stage 1, implemented |
 | Centralized permission engine (Allow/Deny/No Rule) | Stage 1, implemented |
 | Read vs Download capabilities | Stage 1, implemented |
@@ -31,7 +31,20 @@
 
 - Live media transport (WebRTC/HLS), recording, and provider integration are not implemented; sessions expose a provider-agnostic external join URL only.
 - Anyone who can read the associated content may start a live session or debate around it, including Selected content they can access; visibility follows the content (decision #3 default, open to revisit).
-- Moderation mechanisms and UI exist (including account suspension, copyright intake and appeals), but review policy and copyright procedure are not defined — policy decision #10.
+- Moderation mechanisms and UI exist (including account suspension, copyright intake and appeals); procedure is documented in docs/moderation-copyright.md, but there is no automatic repeat-infringement policy — that remains an owner decision, not an invented auto-policy.
 - The post composer's attachment picker uses the attachable-files endpoint (own + public) with cursor load-more and upload-new (Wave 2).
 - Non-English/Arabic translation quality has not had native-speaker review (key/placeholder parity is complete and CI-gated since UI-6).
 - Wave 1 enriched the social DTOs and added cursor pagination; Wave 2 consumes them across feed, search, content, libraries, profiles, live, debates, contributions, notifications and moderation. Library management member pickers still load the first members page for select lists.
+
+## Wave 3 additions (ops / security / performance / docs)
+
+| Capability | Status |
+|---|---|
+| Cursor pagination | Complete for growing collections, including library content, sections, responsibilities, join requests, invitations and blocks (Wave 3). Section order is `(position, id)`; reordering mid-pagination may repeat/skip a section |
+| Idempotency | `Idempotency-Key` replay protection on post creation (claim protocol, 7-day retention); tus upload creation already idempotent; reactions/follows are naturally idempotent |
+| Account export / deletion | Implemented: `GET /me/export` (JSON, capped sections flagged when truncated), `DELETE /me` password-confirmed anonymization; Settings → Security UI. See docs/privacy.md |
+| Environments / config validation | `KHETM_ENV` development/staging/production; production fails closed without a ≥32-char secret and https public URL; `KHETM_*` aliases for every setting |
+| Observability | JSON log option, access logs without query strings, `/healthz` + `/readyz`, token-gated Prometheus `/metrics` (disabled unless `KHETM_METRICS_TOKEN` set) |
+| Security headers / cache | CSP, nosniff, referrer/permissions policy, HSTS on https, API no-store, immutable fingerprinted assets; HTML/SVG/JS uploads never render inline |
+| Backup / restore / smoke | `scripts/backup.sh`, `scripts/restore.sh`, `scripts/smoke-test.sh`; restore drill performed locally with evidence (docs/operations.md) |
+| Performance | Library-content N+1 removed (joined batch + SQL section filter), pagination indexes (migration 0047), request timeout for JSON API, lazy grid thumbnails. See docs/performance.md |
