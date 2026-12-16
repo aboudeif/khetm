@@ -58,11 +58,21 @@ use crate::error::{AppError, AppResult};
 /// Services never parse credentials themselves; they receive this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
-    /// The caller's user id.
+    /// The caller's user id. Empty only for [`Actor::anonymous`];
+    /// services must check `is_anonymous` rather than comparing ids.
     pub user_id: String,
     /// Whether the caller is an admin (sees all activity rows, may
     /// moderate any comment, may revoke any share — FR-L6, FR-M4).
     pub is_admin: bool,
+    /// Anonymous public reader (§2.8): may read Public content and
+    /// public libraries/profiles/posts, never mutate, never inherit
+    /// grants, memberships, follows or blocks.
+    pub is_anonymous: bool,
+    /// API-key root-folder confinement: when set, the caller may
+    /// only reach the root folder subtree (in addition to scopes
+    /// and the permission engine — never a grant). `None` for
+    /// sessions, API JWTs and unconfined keys.
+    pub root_folder_id: Option<String>,
 }
 
 impl Actor {
@@ -71,8 +81,117 @@ impl Actor {
         Self {
             user_id: user_id.to_string(),
             is_admin,
+            is_anonymous: false,
+            root_folder_id: None,
         }
     }
+
+    /// The anonymous public reader.
+    pub fn anonymous() -> Self {
+        Self {
+            user_id: String::new(),
+            is_admin: false,
+            is_anonymous: true,
+            root_folder_id: None,
+        }
+    }
+
+    /// Attach API-key root-folder confinement.
+    pub fn with_root_folder(mut self, root_folder_id: Option<String>) -> Self {
+        self.root_folder_id = root_folder_id;
+        self
+    }
+
+    /// Reject anonymous callers on mutation paths.
+    pub fn require_authenticated(&self) -> AppResult<()> {
+        if self.is_anonymous {
+            Err(AppError::Unauthorized)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Avatar URL for a user who has set one, else `None`. Single
+/// construction site for every social summary DTO (B-07).
+pub fn avatar_url(user_id: &str, avatar_blob_hash: Option<&str>) -> Option<String> {
+    avatar_blob_hash.map(|_| format!("/api/v1/users/{user_id}/avatar"))
+}
+
+/// Whether `folder_id` is the confinement root or a descendant of
+/// it (ancestor walk, depth-capped like path resolution).
+pub async fn folder_within_root(db: &Db, root_folder_id: &str, folder_id: &str) -> AppResult<bool> {
+    let mut current = Some(folder_id.to_string());
+    for _ in 0..=FILE_PATH_MAX_DEPTH {
+        let Some(id) = current else {
+            return Ok(false);
+        };
+        if id == root_folder_id {
+            return Ok(true);
+        }
+        current = sqlx::query_scalar("SELECT parent_id FROM folders WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(db.pool())
+            .await?
+            .flatten();
+    }
+    Ok(false)
+}
+
+/// Whether a file/folder node lies inside the confinement root.
+pub async fn node_within_root(
+    db: &Db,
+    root_folder_id: &str,
+    node_kind: &str,
+    node_id: &str,
+) -> AppResult<bool> {
+    match node_kind {
+        "folder" => folder_within_root(db, root_folder_id, node_id).await,
+        "file" => {
+            let folder_id: Option<String> =
+                sqlx::query_scalar("SELECT folder_id FROM files WHERE id = ?")
+                    .bind(node_id)
+                    .fetch_optional(db.pool())
+                    .await?;
+            match folder_id {
+                Some(folder_id) => folder_within_root(db, root_folder_id, &folder_id).await,
+                None => Ok(false),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Enforce the actor's root confinement for one node, when set.
+/// Outside nodes answer `NotFound` (no existence oracle).
+pub async fn ensure_actor_node_within_root(
+    db: &Db,
+    actor: &Actor,
+    node_kind: &str,
+    node_id: &str,
+) -> AppResult<()> {
+    if let Some(root) = &actor.root_folder_id
+        && !node_within_root(db, root, node_kind, node_id).await?
+    {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// Enforce root confinement for an id that may be a file or a
+/// folder (bulk body id lists, where the path carries no id).
+pub async fn ensure_actor_any_node_within_root(
+    db: &Db,
+    actor: &Actor,
+    node_id: &str,
+) -> AppResult<()> {
+    if let Some(root) = &actor.root_folder_id
+        && !node_within_root(db, root, "file", node_id).await?
+        && !node_within_root(db, root, "folder", node_id).await?
+    {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
 }
 
 /// Request-scoped metadata carried into audit events (FR-L3): source IP,
@@ -323,6 +442,52 @@ pub async fn folder_snapshot(
     segments.reverse();
     let path = segments.join("/");
     Ok((Some(name), Some(path)))
+}
+
+/// Enforce a capability on content associated with a social
+/// activity (post/live/debate/contribution node): file/folder go
+/// through the permission engine (B-03 — Comment/Broadcast/Debate
+/// defaults and explicit Deny rules apply); a library the caller
+/// can see grants its readers the interaction defaults, mirroring
+/// Public-file readers. Unreadable content answers `NotFound`
+/// (no existence oracle); readable-but-denied answers `Forbidden`.
+pub async fn require_associated_capability(
+    db: &Db,
+    actor: &Actor,
+    node_kind: &str,
+    node_id: &str,
+    capability: crate::permissions::Capability,
+) -> AppResult<()> {
+    actor.require_authenticated()?;
+    match node_kind {
+        "file" | "folder" => {
+            ensure_actor_node_within_root(db, actor, node_kind, node_id).await?;
+            if !crate::permissions::can(
+                db,
+                Some(actor),
+                node_kind,
+                node_id,
+                crate::permissions::Capability::Read,
+            )
+            .await?
+            {
+                return Err(AppError::NotFound);
+            }
+            if crate::permissions::can(db, Some(actor), node_kind, node_id, capability).await? {
+                Ok(())
+            } else {
+                Err(AppError::Forbidden)
+            }
+        }
+        "library" => {
+            if actor.root_folder_id.is_some() {
+                return Err(AppError::Forbidden);
+            }
+            libraries::get_library(db, actor, node_id).await?;
+            Ok(())
+        }
+        _ => Err(AppError::validation_failed("share.invalid_node_kind")),
+    }
 }
 
 #[cfg(test)]

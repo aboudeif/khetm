@@ -1,15 +1,18 @@
-//! In-app notifications (doc 02 FR-M6).
+//! In-app notifications (doc 02 FR-M6; Khetm §2.15, B-09).
 //!
-//! Three kinds, and only three (FR-M6): a reply to your comment, an
-//! @mention of you, or a new top-level comment on a file you own or
-//! collaborate on. Email/push are post-MVP.
+//! Kinds: the inherited file-comment kinds, share grants, and the
+//! social kinds — follow, post comment/reaction, library
+//! invitation/join-request/membership, live started, debate
+//! started/argument, contribution created, moderation outcome and
+//! appeal decision. Email/push are post-MVP.
 //!
-//! A notification never grants access and is never written for a user
-//! without access: the comments service resolves recipients against file
-//! access first (FR-M2), and this module only inserts rows it is handed.
-//! Notifications are written in the same transaction as the comment that
-//! caused them, so a failed comment write leaves no orphan notification
-//! (NFR-R1).
+//! A notification never grants access. Recipients are resolved by
+//! the causing service against current access, rows are written in
+//! the same transaction as the causing change (NFR-R1), blocked
+//! pairs never notify each other, and listing re-checks target
+//! access: a notification whose target the recipient can no longer
+//! reach carries no navigation path (`target_accessible = false`),
+//! so revoked access is respected when opening old notifications.
 
 use std::collections::HashMap;
 
@@ -25,15 +28,22 @@ use crate::types::{Cursor, Id, Page, PageParams, SortOrder};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationKind {
-    /// Someone replied to your comment.
     Reply,
-    /// Someone @mentioned you in a comment.
     Mention,
-    /// Someone wrote a top-level comment on a file you own/collaborate on.
     TopLevel,
-    /// Someone shared a file or folder with you (FL-22: emitted when
-    /// a grant is created; never on revoke).
     ShareGranted,
+    Follow,
+    PostComment,
+    PostReaction,
+    LibraryInvitation,
+    LibraryJoinRequest,
+    LibraryMembership,
+    LiveStarted,
+    DebateStarted,
+    DebateArgument,
+    ContributionCreated,
+    ModerationOutcome,
+    ModerationAppeal,
 }
 
 impl NotificationKind {
@@ -44,29 +54,64 @@ impl NotificationKind {
             Self::Mention => "comment.mention",
             Self::TopLevel => "comment.top_level",
             Self::ShareGranted => "share.granted",
+            Self::Follow => "social.follow",
+            Self::PostComment => "post.comment",
+            Self::PostReaction => "post.reaction",
+            Self::LibraryInvitation => "library.invitation",
+            Self::LibraryJoinRequest => "library.join_request",
+            Self::LibraryMembership => "library.membership",
+            Self::LiveStarted => "live.started",
+            Self::DebateStarted => "debate.started",
+            Self::DebateArgument => "debate.argument",
+            Self::ContributionCreated => "contribution.created",
+            Self::ModerationOutcome => "moderation.outcome",
+            Self::ModerationAppeal => "moderation.appeal",
         }
     }
 
     /// Parse a stored string.
     pub fn from_db_value(value: &str) -> AppResult<Self> {
-        match value {
-            "comment.reply" => Ok(Self::Reply),
-            "comment.mention" => Ok(Self::Mention),
-            "comment.top_level" => Ok(Self::TopLevel),
-            "share.granted" => Ok(Self::ShareGranted),
-            _ => Err(AppError::validation_failed("notification.unknown_kind")),
-        }
+        Ok(match value {
+            "comment.reply" => Self::Reply,
+            "comment.mention" => Self::Mention,
+            "comment.top_level" => Self::TopLevel,
+            "share.granted" => Self::ShareGranted,
+            "social.follow" => Self::Follow,
+            "post.comment" => Self::PostComment,
+            "post.reaction" => Self::PostReaction,
+            "library.invitation" => Self::LibraryInvitation,
+            "library.join_request" => Self::LibraryJoinRequest,
+            "library.membership" => Self::LibraryMembership,
+            "live.started" => Self::LiveStarted,
+            "debate.started" => Self::DebateStarted,
+            "debate.argument" => Self::DebateArgument,
+            "contribution.created" => Self::ContributionCreated,
+            "moderation.outcome" => Self::ModerationOutcome,
+            "moderation.appeal" => Self::ModerationAppeal,
+            _ => return Err(AppError::validation_failed("notification.unknown_kind")),
+        })
     }
 }
 
 /// The authoritative list of notification kinds (NFR-C5: data, not an
-/// inline table in a handler). The migration's CHECK constraint mirrors
-/// this list.
-pub const NOTIFICATION_KINDS: [&str; 4] = [
+/// inline table in a handler). Migration 0046's CHECK mirrors this.
+pub const NOTIFICATION_KINDS: [&str; 16] = [
     "comment.reply",
     "comment.mention",
     "comment.top_level",
     "share.granted",
+    "social.follow",
+    "post.comment",
+    "post.reaction",
+    "library.invitation",
+    "library.join_request",
+    "library.membership",
+    "live.started",
+    "debate.started",
+    "debate.argument",
+    "contribution.created",
+    "moderation.outcome",
+    "moderation.appeal",
 ];
 
 /// One per-kind notification preference (FL-34 "final look"): whether
@@ -91,15 +136,42 @@ pub struct NotificationView {
     pub id: String,
     pub kind: String,
     pub file_id: String,
-    /// The shared folder's id, for `share.granted` notifications on
-    /// folders (FL-22). Absent for file notifications and comment
-    /// notifications; `file_id` is empty for folder grants.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
     pub file_name: Option<String>,
     pub comment_id: Option<String>,
+    /// Who caused the notification, when known.
+    pub actor_id: Option<String>,
+    pub actor_name: Option<String>,
+    pub actor_avatar_url: Option<String>,
+    /// Navigation target kind: `user` | `post` | `library` |
+    /// `live_session` | `debate` | `contribution` | `file` |
+    /// `folder` | `report` | `appeal`.
+    pub target_kind: Option<String>,
+    pub target_id: Option<String>,
+    /// Whether the recipient can still reach the target. When
+    /// false, `navigation_path` is withheld (revoked access).
+    pub target_accessible: bool,
+    /// In-app path for the target, present only when accessible.
+    pub navigation_path: Option<String>,
     pub is_read: bool,
     pub created_at: i64,
+}
+
+/// In-app navigation path for a notification target kind/id.
+/// Data, not per-handler string building (B-09).
+pub fn navigation_path(target_kind: &str, target_id: &str) -> Option<String> {
+    Some(match target_kind {
+        "user" => format!("/users/{target_id}"),
+        "post" => format!("/posts/{target_id}"),
+        "library" => format!("/libraries/{target_id}"),
+        "live_session" => format!("/live/{target_id}"),
+        "debate" => format!("/debates/{target_id}"),
+        "contribution" => format!("/contributions/{target_id}"),
+        "file" | "folder" => format!("/content/{target_id}"),
+        "report" | "appeal" => "/notifications".to_string(),
+        _ => return None,
+    })
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -110,23 +182,13 @@ struct NotificationRow {
     folder_id: Option<String>,
     file_name: Option<String>,
     comment_id: Option<String>,
+    actor_id: Option<String>,
+    actor_name: Option<String>,
+    actor_avatar_hash: Option<String>,
+    target_kind: Option<String>,
+    target_id: Option<String>,
     is_read: i64,
     created_at: i64,
-}
-
-impl NotificationRow {
-    fn into_view(self) -> NotificationView {
-        NotificationView {
-            id: self.id,
-            kind: self.kind,
-            file_id: self.file_id.unwrap_or_default(),
-            folder_id: self.folder_id,
-            file_name: self.file_name,
-            comment_id: self.comment_id,
-            is_read: self.is_read != 0,
-            created_at: self.created_at,
-        }
-    }
 }
 
 /// Whether `user_id` wants notifications of `kind`: `false` only when
@@ -167,14 +229,16 @@ pub async fn notify(
         return Ok(());
     }
     sqlx::query(
-        "INSERT INTO notifications (id, user_id, kind, file_id, folder_id, comment_id, is_read, created_at) \
-         VALUES (?, ?, ?, ?, NULL, ?, 0, ?)",
+        "INSERT INTO notifications (id, user_id, kind, file_id, folder_id, comment_id, actor_id, target_kind, target_id, is_read, created_at) \
+         VALUES (?, ?, ?, ?, NULL, ?, ?, 'file', ?, 0, ?)",
     )
     .bind(Id::new().to_string())
     .bind(recipient_id)
     .bind(kind.as_str())
     .bind(file_id)
     .bind(comment_id)
+    .bind(actor_id)
+    .bind(file_id)
     .bind(now_epoch_ms())
     .execute(&mut **tx)
     .await?;
@@ -201,16 +265,103 @@ pub async fn notify_share_granted(
         return Ok(());
     }
     sqlx::query(
-        "INSERT INTO notifications (id, user_id, kind, file_id, folder_id, comment_id, is_read, created_at) \
-         VALUES (?, ?, 'share.granted', ?, ?, NULL, 0, ?)",
+        "INSERT INTO notifications (id, user_id, kind, file_id, folder_id, comment_id, actor_id, target_kind, target_id, is_read, created_at) \
+         VALUES (?, ?, 'share.granted', ?, ?, NULL, ?, ?, ?, 0, ?)",
     )
     .bind(Id::new().to_string())
     .bind(recipient_id)
     .bind(file_id)
     .bind(folder_id)
+    .bind(actor_id)
+    .bind(if file_id.is_some() { "file" } else { "folder" })
+    .bind(file_id.or(folder_id))
     .bind(now_epoch_ms())
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// Insert a social notification inside the caller's transaction
+/// (B-09). No-ops for self-notification, a disabled kind, or a
+/// blocked pair (either direction). The caller resolves recipients
+/// against current access; listing re-checks access for navigation.
+pub async fn notify_social(
+    tx: &mut Transaction<'_, Sqlite>,
+    recipient_id: &str,
+    actor_id: &str,
+    kind: NotificationKind,
+    target_kind: &str,
+    target_id: &str,
+) -> AppResult<()> {
+    if recipient_id == actor_id || recipient_id.is_empty() {
+        return Ok(());
+    }
+    if !kind_enabled_in_tx(tx, recipient_id, kind.as_str()).await? {
+        return Ok(());
+    }
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_blocks \
+         WHERE (blocker_id = ? AND blocked_id = ?) \
+            OR (blocker_id = ? AND blocked_id = ?))",
+    )
+    .bind(recipient_id)
+    .bind(actor_id)
+    .bind(actor_id)
+    .bind(recipient_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if blocked {
+        return Ok(());
+    }
+    let (file_id, folder_id) = match target_kind {
+        "file" => (Some(target_id), None),
+        "folder" => (None, Some(target_id)),
+        _ => (None, None),
+    };
+    sqlx::query(
+        "INSERT INTO notifications (id, user_id, kind, file_id, folder_id, comment_id, actor_id, target_kind, target_id, is_read, created_at) \
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 0, ?)",
+    )
+    .bind(Id::new().to_string())
+    .bind(recipient_id)
+    .bind(kind.as_str())
+    .bind(file_id)
+    .bind(folder_id)
+    .bind(actor_id)
+    .bind(target_kind)
+    .bind(target_id)
+    .bind(now_epoch_ms())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Notify every follower of a user/file/library target (live,
+/// debate, contribution fan-out). Bounded by the follow graph;
+/// each recipient still passes the preference/block checks in
+/// [`notify_social`]. Recipients without target access are
+/// filtered at listing time for navigation, and the causing
+/// services only fan out for content followers could already see
+/// when they followed it.
+pub async fn notify_followers(
+    tx: &mut Transaction<'_, Sqlite>,
+    follow_target_kind: &str,
+    follow_target_id: &str,
+    actor_id: &str,
+    kind: NotificationKind,
+    target_kind: &str,
+    target_id: &str,
+) -> AppResult<()> {
+    let followers: Vec<String> = sqlx::query_scalar(
+        "SELECT follower_id FROM follows WHERE target_kind = ? AND target_id = ?",
+    )
+    .bind(follow_target_kind)
+    .bind(follow_target_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for follower in followers {
+        notify_social(tx, &follower, actor_id, kind, target_kind, target_id).await?;
+    }
     Ok(())
 }
 
@@ -281,9 +432,13 @@ pub async fn list_notifications(
     let page_size = params.page_size();
     let cursor = params.cursor()?;
     let mut query = sqlx::QueryBuilder::new(
-        "SELECT n.id, n.kind, n.file_id, n.folder_id, COALESCE(f.name, fo.name) AS file_name, n.comment_id, n.is_read, n.created_at \
+        "SELECT n.id, n.kind, n.file_id, n.folder_id, COALESCE(f.name, fo.name) AS file_name, \
+         n.comment_id, n.actor_id, u.display_name AS actor_name, \
+         u.avatar_blob_hash AS actor_avatar_hash, n.target_kind, n.target_id, \
+         n.is_read, n.created_at \
          FROM notifications n LEFT JOIN files f ON f.id = n.file_id \
-         LEFT JOIN folders fo ON fo.id = n.folder_id WHERE n.user_id = ",
+         LEFT JOIN folders fo ON fo.id = n.folder_id \
+         LEFT JOIN users u ON u.id = n.actor_id WHERE n.user_id = ",
     );
     query.push_bind(user_id);
     if let Some(cursor) = &cursor {
@@ -308,11 +463,44 @@ pub async fn list_notifications(
     query.push_bind(i64::from(page_size) + 1);
     let rows: Vec<NotificationRow> = query.build_query_as().fetch_all(db.pool()).await?;
     let has_more = rows.len() > page_size as usize;
-    let items: Vec<NotificationView> = rows
-        .into_iter()
-        .take(page_size as usize)
-        .map(NotificationRow::into_view)
-        .collect();
+    let actor = super::Actor::new(user_id, false);
+    let mut items: Vec<NotificationView> = Vec::new();
+    for row in rows.into_iter().take(page_size as usize) {
+        // Revoked access is respected: navigation is withheld when
+        // the recipient can no longer reach the target (§2.15).
+        let accessible = match (row.target_kind.as_deref(), row.target_id.as_deref()) {
+            (Some(kind), Some(id)) => target_accessible(db, &actor, kind, id).await?,
+            _ => false,
+        };
+        let navigation = if accessible {
+            match (row.target_kind.as_deref(), row.target_id.as_deref()) {
+                (Some(kind), Some(id)) => navigation_path(kind, id),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        items.push(NotificationView {
+            actor_avatar_url: match (&row.actor_id, &row.actor_avatar_hash) {
+                (Some(id), hash) => super::avatar_url(id, hash.as_deref()),
+                _ => None,
+            },
+            id: row.id,
+            kind: row.kind,
+            file_id: row.file_id.unwrap_or_default(),
+            folder_id: row.folder_id,
+            file_name: row.file_name,
+            comment_id: row.comment_id,
+            actor_id: row.actor_id,
+            actor_name: row.actor_name,
+            target_kind: row.target_kind,
+            target_id: row.target_id,
+            target_accessible: accessible,
+            navigation_path: navigation,
+            is_read: row.is_read != 0,
+            created_at: row.created_at,
+        });
+    }
     let next_page_token = if has_more {
         items.last().map(|last| {
             Cursor {
@@ -327,6 +515,47 @@ pub async fn list_notifications(
     Ok(Page {
         items,
         next_page_token,
+    })
+}
+
+/// Whether `actor` can still reach a notification target. Uses the
+/// same visibility rules as the target's own endpoints; unknown
+/// kinds are inaccessible rather than assumed reachable.
+async fn target_accessible(
+    db: &Db,
+    actor: &super::Actor,
+    target_kind: &str,
+    target_id: &str,
+) -> AppResult<bool> {
+    Ok(match target_kind {
+        "file" | "folder" => {
+            crate::permissions::can(
+                db,
+                Some(actor),
+                target_kind,
+                target_id,
+                crate::permissions::Capability::Read,
+            )
+            .await?
+        }
+        "library" => super::libraries::get_library(db, actor, target_id)
+            .await
+            .is_ok(),
+        "post" => super::posts::get_post(db, actor, target_id).await.is_ok(),
+        "live_session" => super::live::get_session(db, actor, target_id).await.is_ok(),
+        "debate" => super::debates::get_debate(db, actor, target_id)
+            .await
+            .is_ok(),
+        "contribution" => super::contributions::get_contribution(db, actor, target_id)
+            .await
+            .is_ok(),
+        "user" => super::social::get_profile(db, actor, target_id)
+            .await
+            .is_ok(),
+        // Own reports/appeals and moderation outcomes addressed to
+        // the recipient are always openable by that recipient.
+        "report" | "appeal" => true,
+        _ => false,
     })
 }
 

@@ -29,7 +29,7 @@ use open_drive_core::services::comments::{
 };
 use open_drive_core::types::{PageParams, SortOrder};
 
-use super::auth::{CurrentUser, request_meta};
+use super::auth::{CurrentUser, read_actor, request_meta};
 use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Build the comments router.
@@ -66,11 +66,11 @@ pub struct ListCommentsQuery {
 
 async fn list_comments_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(file_id): Path<String>,
     Query(query): Query<ListCommentsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
     if let Some(sort) = query.sort.as_deref()
         && sort != "created_at"
     {
@@ -86,7 +86,7 @@ async fn list_comments_handler(
     };
     let page = list_comments(
         &state.db,
-        &user.as_actor(),
+        &actor,
         &file_id,
         &params,
         query.include_deleted,

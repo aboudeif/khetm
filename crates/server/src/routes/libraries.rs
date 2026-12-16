@@ -20,17 +20,17 @@ use open_drive_core::error::{AppError, AppResult};
 use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 use open_drive_core::services::libraries::{
     AddContentRequest, AssignResponsibleRequest, CreateLibraryRequest, InviteMemberRequest,
-    JoinRequestBody, SectionRequest, TransferOwnershipRequest, UpdateLibraryRequest, add_content,
-    assign_responsible, cancel_join_request, cover_bytes, create_library, create_section,
-    decide_join_request, delete_cover, delete_library, delete_section, get_library, invite_member,
-    join_library, leave_library, list_content, list_invitations, list_join_requests,
-    list_libraries, list_members, list_responsibilities, list_sections, my_invitations,
-    my_join_requests, remove_content, remove_member, remove_responsible, request_join,
-    respond_invitation, revoke_invitation, set_cover, transfer_ownership, update_library,
-    update_section,
+    JoinRequestBody, SectionRequest, TransferOwnershipRequest, UpdateLibraryRequest,
+    UpdateSectionRequest, add_content, assign_responsible, cancel_join_request, cover_bytes,
+    create_library, create_section, decide_join_request, delete_cover, delete_library,
+    delete_section, get_library, invite_member, join_library, leave_library, list_content,
+    list_invitations, list_join_requests, list_libraries_page, list_members_page,
+    list_responsibilities, list_sections, my_invitations, my_join_requests, node_libraries,
+    remove_content, remove_member, remove_responsible, request_join, respond_invitation,
+    revoke_invitation, set_cover, transfer_ownership, update_library, update_section,
 };
 
-use super::auth::{CurrentUser, request_meta};
+use super::auth::{CurrentUser, read_actor, request_meta};
 use crate::state::AppState;
 
 pub fn routes(state: AppState) -> Router<AppState> {
@@ -39,6 +39,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .saturating_add(MULTIPART_FORM_OVERHEAD_BYTES);
     Router::new()
         .route("/libraries", get(list_handler).post(create_handler))
+        .route("/nodes/{kind}/{id}/libraries", get(node_libraries_handler))
         .route(
             "/libraries/{id}",
             get(get_handler)
@@ -129,23 +130,28 @@ struct ListQuery {
     q: Option<String>,
     mine: Option<bool>,
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn list_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_libraries(
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_libraries_page(
         &state.db,
-        &user.as_actor(),
+        &actor,
         query.q.as_deref(),
         query.mine.unwrap_or(false),
-        query.limit.unwrap_or(100),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn create_handler(
@@ -162,11 +168,11 @@ async fn create_handler(
 
 async fn get_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(library_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let library = get_library(&state.db, &user.as_actor(), &library_id).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let library = get_library(&state.db, &actor, &library_id).await?;
     Ok(Json(serde_json::to_value(library)?))
 }
 
@@ -219,14 +225,30 @@ async fn leave_handler(
     Ok(Json(json!({ "left": true })))
 }
 
+#[derive(Debug, Deserialize)]
+struct MembersQuery {
+    page_size: Option<i64>,
+    page_token: Option<String>,
+}
+
 async fn members_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(library_id): Path<String>,
+    Query(query): Query<MembersQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_members(&state.db, &user.as_actor(), &library_id).await?;
-    Ok(Json(json!({ "items": items })))
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_members_page(
+        &state.db,
+        &actor,
+        &library_id,
+        query.page_token.as_deref(),
+        query.page_size.unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn remove_member_handler(
@@ -243,11 +265,11 @@ async fn remove_member_handler(
 
 async fn sections_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(library_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_sections(&state.db, &user.as_actor(), &library_id).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let items = list_sections(&state.db, &actor, &library_id).await?;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -269,7 +291,7 @@ async fn update_section_handler(
     user: CurrentUser,
     Path((library_id, section_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(req): Json<SectionRequest>,
+    Json(req): Json<UpdateSectionRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_WRITE)?;
     let meta = request_meta(&headers);
@@ -349,11 +371,11 @@ struct ContentQuery {
 
 async fn content_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(library_id): Path<String>,
     Query(query): Query<ContentQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
     let section_filter = match query.section_id.as_deref() {
         None => None,
         Some("none") => Some(None),
@@ -361,7 +383,7 @@ async fn content_handler(
     };
     let items = list_content(
         &state.db,
-        &user.as_actor(),
+        &actor,
         &library_id,
         section_filter,
         query.limit.unwrap_or(200),
@@ -653,12 +675,11 @@ async fn put_cover_handler(
 
 async fn get_cover_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(library_id): Path<String>,
 ) -> AppResult<Response> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let Some((bytes, mime)) =
-        cover_bytes(&state.db, &state.blobs, &user.as_actor(), &library_id).await?
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let Some((bytes, mime)) = cover_bytes(&state.db, &state.blobs, &actor, &library_id).await?
     else {
         return Err(AppError::NotFound);
     };
@@ -684,4 +705,32 @@ async fn delete_cover_handler(
     let meta = request_meta(&headers);
     delete_cover(&state.db, &user.as_actor(), &meta, &library_id).await?;
     Ok(Json(json!({ "cover_url": null })))
+}
+
+#[derive(Debug, Deserialize)]
+struct NodeLibrariesQuery {
+    page_size: Option<i64>,
+    page_token: Option<String>,
+}
+
+/// `GET /nodes/{kind}/{id}/libraries` (B-06), authorization-aware.
+async fn node_libraries_handler(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((kind, node_id)): Path<(String, String)>,
+    Query(query): Query<NodeLibrariesQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = node_libraries(
+        &state.db,
+        &actor,
+        &kind,
+        &node_id,
+        query.page_token.as_deref(),
+        query.page_size.unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }

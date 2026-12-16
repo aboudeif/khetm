@@ -5,6 +5,32 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Backend core (production-ready Wave 1): secure admin bootstrap
+  (`KHETM_ADMIN_EMAIL` + `KHETM_ADMIN_BOOTSTRAP_TOKEN`, or
+  `--bootstrap-admin <email>` CLI; first registrant is never silently
+  admin); centralized enforcement of Comment/Broadcast/Debate/Share/
+  Print capabilities (Allow overrides Deny, No Rule is not Deny,
+  Blocked highest, Follow never grants Read) including a print
+  endpoint; anonymous read-only access to Public content with Download
+  and Print as separate capabilities; authorization-aware
+  `GET /nodes/{kind}/{id}/libraries`; enriched social/attachment/
+  library/node/search DTOs (avatars, covers, follower counts,
+  attachment metadata, PDF page count); cursor pagination for
+  libraries, members, posts, comments, live sessions/messages,
+  debates/arguments, contributions and social lists; social
+  notifications (follow, comment, reaction, library invite/membership,
+  live, debate, contribution, moderation outcome/appeal) with
+  access-aware navigation; related posts including
+  attachment-associated posts; attachable-file discovery (own + Public)
+  consumed by the composers; tri-state PATCH semantics (explicit null
+  clears optional fields); moderation completion (expanded report
+  targets, structured copyright intake, appeals, audit-trail listing);
+  API-key root-folder confinement on general routes. Live/debate lists
+  now order by creation time for stable pagination. Contracts:
+  `docs/architecture/backend-core-wave1.md`. No version bump.
+
 ### Changed
 
 - Khetm foundation fork (2026-12-12): Khetm (Ancient Egyptian ḫtm,

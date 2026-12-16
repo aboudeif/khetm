@@ -70,6 +70,14 @@ refer to the Open Drive repository linked above for the general shape
 of the inherited codebase, and expect names, configuration, and
 commands to change as the fork is rebranded and developed.
 
+The first administrator is provisioned explicitly — the first
+registrant is never silently made admin. Set `KHETM_ADMIN_EMAIL` and
+`KHETM_ADMIN_BOOTSTRAP_TOKEN` (at least 32 characters) before first
+registration and present the token when registering that email, or run
+the server once with `--bootstrap-admin <email>` to promote an existing
+account. See
+[`docs/architecture/backend-core-wave1.md`](docs/architecture/backend-core-wave1.md).
+
 ## Upstream sync
 
 Improvements from Open Drive can be merged into Khetm: Open Drive is

@@ -856,6 +856,18 @@ pub struct CreateApiKeyParams<'a> {
     pub user_agent: Option<&'a str>,
 }
 
+/// Constant-time byte comparison for the bootstrap token.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 impl AuthService {
     /// Build a service from its pieces.
     pub fn new(db: Db, config: Arc<Config>, rate_limiter: RateLimiter) -> Self {
@@ -904,6 +916,29 @@ impl AuthService {
         actor_ip: Option<&str>,
         user_agent: Option<&str>,
     ) -> AppResult<(UserProfile, CreatedSession, String)> {
+        self.register_with_bootstrap(email, password, display_name, None, actor_ip, user_agent)
+            .await
+    }
+
+    /// Register, honouring the one-time admin bootstrap (B-01):
+    /// when the operator configured `KHETM_ADMIN_EMAIL` +
+    /// `KHETM_ADMIN_BOOTSTRAP_TOKEN`, the account registering with
+    /// that email and presenting the token becomes the first admin
+    /// — but only while no admin exists yet. The first registrant
+    /// is never silently made admin; a supplied token that does
+    /// not match the configured email/token pair (or bootstrap is
+    /// not configured) fails generically. The token is never
+    /// logged or stored.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_with_bootstrap(
+        &self,
+        email: &str,
+        password: &str,
+        display_name: Option<&str>,
+        admin_bootstrap_token: Option<&str>,
+        actor_ip: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> AppResult<(UserProfile, CreatedSession, String)> {
         let key = register_rate_limit_key(actor_ip.unwrap_or("unknown"));
         if self.rate_limiter.is_limited(
             &key,
@@ -924,19 +959,53 @@ impl AuthService {
                 .unwrap_or(DISPLAY_NAME_FALLBACK)
                 .to_string(),
         };
+        // Bootstrap decision (B-01): a presented token must match
+        // the configured pair exactly, else generic failure.
+        let bootstrap_requested = admin_bootstrap_token.is_some();
+        if bootstrap_requested {
+            let matches = match (
+                &self.config.admin_bootstrap_email,
+                &self.config.admin_bootstrap_token,
+                admin_bootstrap_token,
+            ) {
+                (Some(configured_email), Some(configured_token), Some(presented)) => {
+                    configured_email.eq_ignore_ascii_case(&email)
+                        && constant_time_eq(configured_token.as_bytes(), presented.as_bytes())
+                }
+                _ => false,
+            };
+            if !matches {
+                return Err(AppError::validation_failed("auth.bootstrap_invalid"));
+            }
+        }
         let password_hash = hash_password(password)?;
         let user_id = Id::new().to_string();
         let now_ms = now_epoch_ms();
         let mut tx = self.db.pool().begin().await?;
+        // Only the first admin may be bootstrapped: once any admin
+        // exists the token is spent.
+        let role = if bootstrap_requested {
+            let admin_exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE role = 'admin')")
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if admin_exists {
+                return Err(AppError::validation_failed("auth.bootstrap_invalid"));
+            }
+            "admin"
+        } else {
+            "user"
+        };
         let created = sqlx::query(
             "INSERT INTO users (id, email, password_hash, display_name, role, \
              quota_bytes, compression_preset, settings, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, 'user', NULL, ?, '{}', ?, ?)",
+             VALUES (?, ?, ?, ?, ?, NULL, ?, '{}', ?, ?)",
         )
         .bind(&user_id)
         .bind(&email)
         .bind(&password_hash)
         .bind(&display_name)
+        .bind(role)
         .bind(COMPRESSION_PRESET_DEFAULT)
         .bind(now_ms)
         .bind(now_ms)
@@ -958,7 +1027,7 @@ impl AuthService {
                 Outcome::Success,
                 actor_ip,
                 user_agent,
-                Value::Null,
+                serde_json::json!({ "role": role, "admin_bootstrap": bootstrap_requested }),
             ),
         )
         .await?;
@@ -966,6 +1035,46 @@ impl AuthService {
         let profile = self.get_profile(&user_id).await?;
         let api_jwt = self.issue_api_jwt(&user_id).await?;
         Ok((profile, session, api_jwt))
+    }
+
+    /// Promote an existing account to admin by email (B-01 CLI
+    /// path: `--bootstrap-admin <email>`). Operator shell access
+    /// is the security boundary; the promotion is audited.
+    /// Returns false when no account has that email.
+    pub async fn promote_admin_by_email(&self, email: &str) -> AppResult<bool> {
+        let email = validate_email(email)?;
+        let mut tx = self.db.pool().begin().await?;
+        let updated = sqlx::query(
+            "UPDATE users SET role = 'admin', updated_at = ? \
+             WHERE lower(email) = lower(?)",
+        )
+        .bind(now_epoch_ms())
+        .bind(&email)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Ok(false);
+        }
+        let user_id: Option<String> =
+            sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower(?)")
+                .bind(&email)
+                .fetch_optional(&mut *tx)
+                .await?;
+        crate::audit::record(
+            &mut tx,
+            &auth_event(
+                "admin.bootstrap_promoted",
+                user_id.as_deref(),
+                Outcome::Success,
+                None,
+                None,
+                serde_json::json!({ "via": "cli" }),
+            ),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Log a user in (FR-A1, FR-A4). On success creates a web session
@@ -3302,5 +3411,104 @@ mod tests {
             .login("ada@example.com", TEST_PASSWORD, None, None)
             .await
             .expect("login after unsuspension");
+    }
+
+    #[tokio::test]
+    async fn admin_bootstrap_requires_configured_email_and_token() {
+        // No bootstrap configured: first registrant is a plain user,
+        // and presenting a token fails generically (B-01).
+        let service = test_service().await;
+        let (profile, _, _) = service
+            .register("first@example.com", TEST_PASSWORD, None, None, None)
+            .await
+            .expect("register");
+        assert_eq!(profile.role, "user");
+        assert!(
+            service
+                .register_with_bootstrap(
+                    "second@example.com",
+                    TEST_PASSWORD,
+                    None,
+                    Some("x".repeat(40).as_str()),
+                    None,
+                    None,
+                )
+                .await
+                .is_err()
+        );
+
+        // Configured bootstrap: matching email + token -> admin;
+        // wrong token -> error; once an admin exists the token no
+        // longer promotes.
+        let pool = SqlitePool::connect("sqlite::memory:").await.expect("pool");
+        sqlx::migrate!("../../migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        let mut vars = std::collections::HashMap::new();
+        vars.insert("OPEN_DRIVE_SECRET_KEY".to_string(), TEST_SECRET.to_string());
+        vars.insert(
+            "KHETM_ADMIN_EMAIL".to_string(),
+            "root@example.com".to_string(),
+        );
+        vars.insert("KHETM_ADMIN_BOOTSTRAP_TOKEN".to_string(), "t".repeat(40));
+        let config = Arc::new(Config::from_map(&vars).expect("config"));
+        let service = AuthService::new(Db::from_pool(pool), config, RateLimiter::new());
+        assert!(
+            service
+                .register_with_bootstrap(
+                    "root@example.com",
+                    TEST_PASSWORD,
+                    None,
+                    Some("wrong-token-wrong-token-wrong-token-1"),
+                    None,
+                    None,
+                )
+                .await
+                .is_err()
+        );
+        let (profile, _, _) = service
+            .register_with_bootstrap(
+                "Root@Example.com",
+                TEST_PASSWORD,
+                None,
+                Some("t".repeat(40).as_str()),
+                None,
+                None,
+            )
+            .await
+            .expect("bootstrap register");
+        assert_eq!(profile.role, "admin");
+        assert!(
+            service
+                .register_with_bootstrap(
+                    "root2@example.com",
+                    TEST_PASSWORD,
+                    None,
+                    Some("t".repeat(40).as_str()),
+                    None,
+                    None,
+                )
+                .await
+                .is_err()
+        );
+        // CLI promotion path.
+        let (plain, _, _) = service
+            .register("plain@example.com", TEST_PASSWORD, None, None, None)
+            .await
+            .expect("plain register");
+        assert_eq!(plain.role, "user");
+        assert!(
+            service
+                .promote_admin_by_email("plain@example.com")
+                .await
+                .expect("promote")
+        );
+        assert!(
+            !service
+                .promote_admin_by_email("ghost@example.com")
+                .await
+                .expect("promote ghost")
+        );
     }
 }

@@ -40,7 +40,7 @@ use crate::error::{AppError, AppResult};
 use crate::hash::{hash_bytes, sha256_hex};
 use crate::permissions::{self, Capability, SharingMode};
 use crate::storage::BlobStore;
-use crate::types::Id;
+use crate::types::{Cursor, Id, Page, PatchField};
 
 use super::feed::{ActivityType, NewActivity};
 use super::{Actor, RequestMeta};
@@ -55,6 +55,8 @@ pub const LIBRARY_DESCRIPTION_MAX_CHARS: usize = 2000;
 pub struct Library {
     pub id: String,
     pub owner_id: String,
+    pub owner_name: String,
+    pub owner_avatar_url: Option<String>,
     pub name: String,
     pub description: String,
     pub cover_blob_hash: Option<String>,
@@ -66,6 +68,8 @@ pub struct Library {
     /// `open` | `approval` | `invitation`.
     pub membership_policy: String,
     pub member_count: i64,
+    pub follower_count: i64,
+    pub is_following: bool,
     pub section_count: i64,
     pub content_count: i64,
     /// Whether the caller is a member (the owner always is).
@@ -103,6 +107,7 @@ pub struct LibrarySection {
 pub struct LibraryMember {
     pub user_id: String,
     pub display_name: String,
+    pub avatar_url: Option<String>,
     pub joined_at: i64,
     pub is_owner: bool,
     pub is_responsible_whole: bool,
@@ -149,13 +154,30 @@ pub struct CreateLibraryRequest {
     pub membership_policy: Option<String>,
 }
 
-/// Update-library request body; absent fields stay unchanged.
+/// Update-library request body. Tri-state (B-12): absent =
+/// unchanged, explicit null clears description (name, visibility
+/// and policy cannot be cleared), value = set.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateLibraryRequest {
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub visibility: Option<String>,
-    pub membership_policy: Option<String>,
+    #[serde(default)]
+    pub name: PatchField<String>,
+    #[serde(default)]
+    pub description: PatchField<String>,
+    #[serde(default)]
+    pub visibility: PatchField<String>,
+    #[serde(default)]
+    pub membership_policy: PatchField<String>,
+}
+
+/// Update-section request body (tri-state like library update).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateSectionRequest {
+    #[serde(default)]
+    pub name: PatchField<String>,
+    #[serde(default)]
+    pub description: PatchField<String>,
+    #[serde(default)]
+    pub position: PatchField<i64>,
 }
 
 /// Create/update-section request body.
@@ -212,6 +234,7 @@ pub struct LibraryJoinRequest {
     pub library_name: String,
     pub user_id: String,
     pub display_name: String,
+    pub avatar_url: Option<String>,
     pub message: String,
     /// `pending` | `approved` | `rejected` | `cancelled`.
     pub status: String,
@@ -228,6 +251,7 @@ pub struct LibraryInvitation {
     pub library_name: String,
     pub user_id: String,
     pub display_name: String,
+    pub avatar_url: Option<String>,
     pub invited_by: String,
     pub invited_by_name: String,
     /// `pending` | `accepted` | `declined` | `revoked`.
@@ -459,12 +483,40 @@ async fn to_library_dto(
     .bind(&actor.user_id)
     .fetch_one(db.pool())
     .await?;
+    let owner_row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT display_name, avatar_blob_hash FROM users WHERE id = ?")
+            .bind(&library.owner_id)
+            .fetch_optional(db.pool())
+            .await?;
+    let (owner_name, owner_avatar_url) = match owner_row {
+        Some((name, hash)) => (name, super::avatar_url(&library.owner_id, hash.as_deref())),
+        None => (String::new(), None),
+    };
+    let follower_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM follows WHERE target_kind = 'library' AND target_id = ?",
+    )
+    .bind(&library.id)
+    .fetch_one(db.pool())
+    .await?;
+    let is_following: bool = !actor.is_anonymous
+        && sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM follows WHERE follower_id = ? \
+             AND target_kind = 'library' AND target_id = ?)",
+        )
+        .bind(&actor.user_id)
+        .bind(&library.id)
+        .fetch_one(db.pool())
+        .await?;
     let cover_url = library
         .cover_blob_hash
         .as_ref()
         .map(|_| format!("/api/v1/libraries/{}/cover", library.id));
     Ok(Library {
-        is_owner: library.owner_id == actor.user_id,
+        is_owner: library.owner_id == actor.user_id && !actor.is_anonymous,
+        owner_name,
+        owner_avatar_url,
+        follower_count,
+        is_following,
         id: library.id,
         owner_id: library.owner_id,
         name: library.name,
@@ -568,38 +620,224 @@ pub async fn list_libraries(
     mine_only: bool,
     limit: i64,
 ) -> AppResult<Vec<Library>> {
-    let pattern = format!("%{}%", query.unwrap_or("").trim());
-    let rows: Vec<LibraryRow> = sqlx::query_as(
-        "SELECT l.id, l.owner_id, l.name, l.description, l.cover_blob_hash, \
-         l.cover_blob_owner_id, l.visibility, l.membership_policy, l.is_blocked, \
-         l.created_at, l.updated_at \
-         FROM libraries l \
-         WHERE (l.is_blocked = 0 OR ? = 1) \
-           AND (l.visibility = 'public' \
-                OR EXISTS(SELECT 1 FROM library_members m \
-                          WHERE m.library_id = l.id AND m.user_id = ?) \
-                OR ? = 1) \
-           AND (? = 0 OR EXISTS(SELECT 1 FROM library_members m2 \
-                                WHERE m2.library_id = l.id AND m2.user_id = ?)) \
-           AND (l.name LIKE ? OR l.description LIKE ?) \
-         ORDER BY l.created_at DESC, l.id DESC LIMIT ?",
+    Ok(
+        list_libraries_page(db, actor, query, mine_only, None, limit)
+            .await?
+            .items,
     )
-    .bind(i64::from(actor.is_admin))
-    .bind(&actor.user_id)
-    .bind(i64::from(actor.is_admin))
-    .bind(i64::from(mine_only))
-    .bind(&actor.user_id)
-    .bind(&pattern)
-    .bind(&pattern)
-    .bind(limit.clamp(1, 200))
-    .fetch_all(db.pool())
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let ctx = viewer_context(db, actor, &row.id).await?;
-        out.push(to_library_dto(db, actor, row, ctx).await?);
+}
+
+/// Cursor-paginated library list (B-08): one aggregated query for
+/// the whole page (counts, owner identity, follow/member state) —
+/// no per-row viewer-context or count queries.
+pub async fn list_libraries_page(
+    db: &Db,
+    actor: &Actor,
+    query: Option<&str>,
+    mine_only: bool,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<Library>> {
+    let pattern = format!("%{}%", query.unwrap_or("").trim());
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    #[derive(sqlx::FromRow)]
+    struct ListRow {
+        id: String,
+        owner_id: String,
+        owner_name: String,
+        owner_avatar_hash: Option<String>,
+        name: String,
+        description: String,
+        cover_blob_hash: Option<String>,
+        visibility: String,
+        membership_policy: String,
+        member_count: i64,
+        follower_count: i64,
+        section_count: i64,
+        content_count: i64,
+        is_member: i64,
+        is_following: i64,
+        is_responsible_whole: i64,
+        responsible_section_ids: Option<String>,
+        join_request_status: Option<String>,
+        has_pending_invitation: i64,
+        created_at: i64,
+        updated_at: i64,
     }
-    Ok(out)
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT l.id, l.owner_id, u.display_name AS owner_name, \
+         u.avatar_blob_hash AS owner_avatar_hash, l.name, l.description, \
+         l.cover_blob_hash, l.visibility, l.membership_policy, \
+         (SELECT COUNT(*) FROM library_members m WHERE m.library_id = l.id) AS member_count, \
+         (SELECT COUNT(*) FROM follows f WHERE f.target_kind = 'library' AND f.target_id = l.id) AS follower_count, \
+         (SELECT COUNT(*) FROM library_sections s WHERE s.library_id = l.id) AS section_count, \
+         (SELECT COUNT(*) FROM library_content_references r WHERE r.library_id = l.id) AS content_count, \
+         EXISTS(SELECT 1 FROM library_members m WHERE m.library_id = l.id AND m.user_id = ",
+    );
+    qb.push_bind(actor.user_id.clone());
+    qb.push(") AS is_member, EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = ");
+    qb.push_bind(actor.user_id.clone());
+    qb.push(
+        " AND f.target_kind = 'library' AND f.target_id = l.id) AS is_following, \
+         EXISTS(SELECT 1 FROM library_responsibilities rp WHERE rp.library_id = l.id \
+                AND rp.user_id = ",
+    );
+    qb.push_bind(actor.user_id.clone());
+    qb.push(
+        " AND rp.section_id IS NULL) AS is_responsible_whole, \
+         (SELECT GROUP_CONCAT(rp.section_id) FROM library_responsibilities rp \
+          WHERE rp.library_id = l.id AND rp.user_id = ",
+    );
+    qb.push_bind(actor.user_id.clone());
+    qb.push(
+        " AND rp.section_id IS NOT NULL) AS responsible_section_ids, \
+         (SELECT jr.status FROM library_join_requests jr \
+          WHERE jr.library_id = l.id AND jr.user_id = ",
+    );
+    qb.push_bind(actor.user_id.clone());
+    qb.push(
+        " ORDER BY jr.created_at DESC, jr.id DESC LIMIT 1) AS join_request_status, \
+         EXISTS(SELECT 1 FROM library_invitations i WHERE i.library_id = l.id \
+                AND i.user_id = ",
+    );
+    qb.push_bind(actor.user_id.clone());
+    qb.push(
+        " AND i.status = 'pending') AS has_pending_invitation, \
+         l.created_at, l.updated_at \
+         FROM libraries l JOIN users u ON u.id = l.owner_id \
+         WHERE (l.is_blocked = 0 OR ",
+    );
+    qb.push_bind(i64::from(actor.is_admin));
+    qb.push(" = 1) AND (l.visibility = 'public' OR EXISTS(SELECT 1 FROM library_members m WHERE m.library_id = l.id AND m.user_id = ");
+    qb.push_bind(actor.user_id.clone());
+    qb.push(") OR ");
+    qb.push_bind(i64::from(actor.is_admin));
+    qb.push(" = 1) AND (");
+    qb.push_bind(i64::from(mine_only));
+    qb.push(" = 0 OR EXISTS(SELECT 1 FROM library_members m2 WHERE m2.library_id = l.id AND m2.user_id = ");
+    qb.push_bind(actor.user_id.clone());
+    qb.push(")) AND (l.name LIKE ");
+    qb.push_bind(pattern.clone());
+    qb.push(" OR l.description LIKE ");
+    qb.push_bind(pattern);
+    qb.push(")");
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (l.created_at < ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (l.created_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND l.id < ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY l.created_at DESC, l.id DESC LIMIT ");
+    qb.push_bind(page_size as i64 + 1);
+    let rows: Vec<ListRow> = qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.created_at, row.id.clone()));
+    Ok(Page {
+        items: page
+            .items
+            .into_iter()
+            .map(|row| Library {
+                cover_url: row
+                    .cover_blob_hash
+                    .as_ref()
+                    .map(|_| format!("/api/v1/libraries/{}/cover", row.id)),
+                owner_avatar_url: super::avatar_url(
+                    &row.owner_id,
+                    row.owner_avatar_hash.as_deref(),
+                ),
+                is_owner: row.owner_id == actor.user_id && !actor.is_anonymous,
+                is_member: row.is_member != 0,
+                is_following: row.is_following != 0 && !actor.is_anonymous,
+                is_responsible_whole: row.is_responsible_whole != 0,
+                responsible_section_ids: row
+                    .responsible_section_ids
+                    .map(|joined| joined.split(',').map(str::to_string).collect())
+                    .unwrap_or_default(),
+                has_pending_invitation: row.has_pending_invitation != 0,
+                id: row.id,
+                owner_id: row.owner_id,
+                owner_name: row.owner_name,
+                name: row.name,
+                description: row.description,
+                cover_blob_hash: row.cover_blob_hash,
+                visibility: row.visibility,
+                membership_policy: row.membership_policy,
+                member_count: row.member_count,
+                follower_count: row.follower_count,
+                section_count: row.section_count,
+                content_count: row.content_count,
+                join_request_status: row.join_request_status,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            })
+            .collect(),
+        next_page_token: page.next_page_token,
+    })
+}
+
+/// Libraries that reference a node and are visible to the caller
+/// (B-06). The caller must be able to read the node itself;
+/// otherwise `NotFound` (no existence oracle). Only libraries the
+/// caller may see are returned — public ones, plus their
+/// memberships (anonymous callers see public ones only).
+pub async fn node_libraries(
+    db: &Db,
+    actor: &Actor,
+    node_kind: &str,
+    node_id: &str,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<super::feed::LibrarySummary>> {
+    if !matches!(node_kind, "file" | "folder") {
+        return Err(AppError::validation_failed("library.invalid_node_kind"));
+    }
+    if !permissions::can(db, Some(actor), node_kind, node_id, Capability::Read).await? {
+        return Err(AppError::NotFound);
+    }
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT DISTINCT l.id, l.created_at FROM libraries l \
+         JOIN library_content_references r ON r.library_id = l.id \
+         WHERE r.node_kind = ",
+    );
+    qb.push_bind(node_kind.to_string());
+    qb.push(" AND r.node_id = ");
+    qb.push_bind(node_id.to_string());
+    qb.push(" AND (l.is_blocked = 0 OR ");
+    qb.push_bind(i64::from(actor.is_admin));
+    qb.push(" = 1) AND (l.visibility = 'public' OR EXISTS(SELECT 1 FROM library_members m WHERE m.library_id = l.id AND m.user_id = ");
+    qb.push_bind(actor.user_id.clone());
+    qb.push(") OR ");
+    qb.push_bind(i64::from(actor.is_admin));
+    qb.push(" = 1)");
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (l.created_at < ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (l.created_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND l.id < ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY l.created_at DESC, l.id DESC LIMIT ");
+    qb.push_bind(page_size as i64 + 1);
+    let rows: Vec<(String, i64)> = qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.1, row.0.clone()));
+    let ids: Vec<String> = page.items.iter().map(|row| row.0.clone()).collect();
+    let summaries = super::feed::load_library_summaries(db, actor, &ids).await?;
+    Ok(Page {
+        items: ids
+            .iter()
+            .filter_map(|id| summaries.get(id).cloned())
+            .collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Fetch one library the caller may see.
@@ -618,17 +856,37 @@ pub async fn update_library(
 ) -> AppResult<Library> {
     let (mut library, ctx) = require_viewable(db, actor, library_id).await?;
     require_owner_or_admin(actor, &library)?;
-    if let Some(name) = &req.name {
-        library.name = validate_name(name, "library.invalid_name")?;
+    match &req.name {
+        PatchField::Absent => {}
+        PatchField::Clear => return Err(AppError::validation_failed("library.invalid_name")),
+        PatchField::Set(name) => library.name = validate_name(name, "library.invalid_name")?,
     }
-    if let Some(description) = &req.description {
-        library.description = validate_description(description)?;
+    match &req.description {
+        PatchField::Absent => {}
+        PatchField::Clear => library.description = String::new(),
+        PatchField::Set(description) => {
+            library.description = validate_description(description)?;
+        }
     }
-    if let Some(visibility) = &req.visibility {
-        library.visibility = validate_visibility(visibility)?.to_string();
+    match &req.visibility {
+        PatchField::Absent => {}
+        PatchField::Clear => {
+            return Err(AppError::validation_failed("library.invalid_visibility"));
+        }
+        PatchField::Set(visibility) => {
+            library.visibility = validate_visibility(visibility)?.to_string();
+        }
     }
-    if let Some(policy) = &req.membership_policy {
-        library.membership_policy = validate_membership_policy(policy)?.to_string();
+    match &req.membership_policy {
+        PatchField::Absent => {}
+        PatchField::Clear => {
+            return Err(AppError::validation_failed(
+                "library.invalid_membership_policy",
+            ));
+        }
+        PatchField::Set(policy) => {
+            library.membership_policy = validate_membership_policy(policy)?.to_string();
+        }
     }
     library.updated_at = now_epoch_ms();
     let event = library_event(actor, meta, "library.updated", &library, json!({}));
@@ -683,6 +941,7 @@ pub async fn join_library(
     meta: &RequestMeta,
     library_id: &str,
 ) -> AppResult<Library> {
+    actor.require_authenticated()?;
     let (library, ctx) = require_viewable(db, actor, library_id).await?;
     if ctx.is_member {
         return to_library_dto(db, actor, library, ctx).await;
@@ -700,7 +959,7 @@ pub async fn join_library(
             ));
         }
     }
-    add_member(
+    let joined = add_member(
         db,
         actor,
         meta,
@@ -709,6 +968,19 @@ pub async fn join_library(
         "library.member_joined",
     )
     .await?;
+    if joined {
+        let mut tx = db.pool().begin().await?;
+        super::notifications::notify_social(
+            &mut tx,
+            &library.owner_id,
+            &actor.user_id,
+            super::notifications::NotificationKind::LibraryMembership,
+            "library",
+            &library.id,
+        )
+        .await?;
+        tx.commit().await?;
+    }
     let ctx = viewer_context(db, actor, library_id).await?;
     to_library_dto(db, actor, library, ctx).await
 }
@@ -796,29 +1068,70 @@ pub async fn list_members(
     actor: &Actor,
     library_id: &str,
 ) -> AppResult<Vec<LibraryMember>> {
+    Ok(list_members_page(db, actor, library_id, None, 200)
+        .await?
+        .items)
+}
+
+/// Cursor-paginated members (B-08), join order, one query.
+pub async fn list_members_page(
+    db: &Db,
+    actor: &Actor,
+    library_id: &str,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<LibraryMember>> {
     let (library, _ctx) = require_viewable(db, actor, library_id).await?;
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT m.user_id, u.display_name, m.joined_at \
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT m.user_id, u.display_name, u.avatar_blob_hash, m.joined_at, \
+         EXISTS(SELECT 1 FROM library_responsibilities rp \
+                WHERE rp.library_id = m.library_id AND rp.user_id = m.user_id \
+                  AND rp.section_id IS NULL), \
+         (SELECT GROUP_CONCAT(rp.section_id) FROM library_responsibilities rp \
+          WHERE rp.library_id = m.library_id AND rp.user_id = m.user_id \
+            AND rp.section_id IS NOT NULL) \
          FROM library_members m JOIN users u ON u.id = m.user_id \
-         WHERE m.library_id = ? ORDER BY m.joined_at ASC, m.user_id ASC",
-    )
-    .bind(&library.id)
-    .fetch_all(db.pool())
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for (user_id, display_name, joined_at) in rows {
-        let member_actor = Actor::new(&user_id, false);
-        let ctx = viewer_context(db, &member_actor, &library.id).await?;
-        out.push(LibraryMember {
-            is_owner: library.owner_id == user_id,
-            user_id,
-            display_name,
-            joined_at,
-            is_responsible_whole: ctx.is_responsible_whole,
-            responsible_section_ids: ctx.responsible_section_ids,
-        });
+         WHERE m.library_id = ",
+    );
+    qb.push_bind(library.id.clone());
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (m.joined_at > ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (m.joined_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND m.user_id > ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
     }
-    Ok(out)
+    qb.push(" ORDER BY m.joined_at ASC, m.user_id ASC LIMIT ");
+    qb.push_bind(page_size as i64 + 1);
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, Option<String>, i64, i64, Option<String>)> =
+        qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.3, row.0.clone()));
+    Ok(Page {
+        items: page
+            .items
+            .into_iter()
+            .map(
+                |(user_id, display_name, hash, joined_at, whole, sections)| LibraryMember {
+                    avatar_url: super::avatar_url(&user_id, hash.as_deref()),
+                    is_owner: library.owner_id == user_id,
+                    user_id,
+                    display_name,
+                    joined_at,
+                    is_responsible_whole: whole != 0,
+                    responsible_section_ids: sections
+                        .map(|joined| joined.split(',').map(str::to_string).collect())
+                        .unwrap_or_default(),
+                },
+            )
+            .collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Remove a member. Owner or admin only; the owner cannot be
@@ -963,24 +1276,43 @@ pub async fn update_section(
     meta: &RequestMeta,
     library_id: &str,
     section_id: &str,
-    req: &SectionRequest,
+    req: &UpdateSectionRequest,
 ) -> AppResult<LibrarySection> {
     let (library, ctx) = require_viewable(db, actor, library_id).await?;
     if !ctx.manages_scope(actor, &library, Some(section_id)) {
         return Err(AppError::Forbidden);
     }
-    let name = validate_name(&req.name, "library.invalid_section_name")?;
-    let description = validate_description(&req.description)?;
-    let existing: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT position, created_at FROM library_sections \
+    let existing: Option<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT name, description, position, created_at FROM library_sections \
          WHERE id = ? AND library_id = ?",
     )
     .bind(section_id)
     .bind(&library.id)
     .fetch_optional(db.pool())
     .await?;
-    let (old_position, created_at) = existing.ok_or(AppError::NotFound)?;
-    let position = req.position.unwrap_or(old_position);
+    let (old_name, old_description, old_position, created_at) =
+        existing.ok_or(AppError::NotFound)?;
+    let name = match &req.name {
+        PatchField::Absent => old_name,
+        PatchField::Clear => {
+            return Err(AppError::validation_failed("library.invalid_section_name"));
+        }
+        PatchField::Set(name) => validate_name(name, "library.invalid_section_name")?,
+    };
+    let description = match &req.description {
+        PatchField::Absent => old_description,
+        PatchField::Clear => String::new(),
+        PatchField::Set(description) => validate_description(description)?,
+    };
+    let position = match &req.position {
+        PatchField::Absent => old_position,
+        PatchField::Clear => {
+            return Err(AppError::validation_failed(
+                "library.invalid_section_position",
+            ));
+        }
+        PatchField::Set(position) => *position,
+    };
     let now = now_epoch_ms();
     let event = library_event(
         actor,
@@ -1512,6 +1844,7 @@ type JoinRequestRow = (
     i64,
     Option<String>,
     Option<i64>,
+    Option<String>,
 );
 
 fn to_join_request(row: JoinRequestRow) -> LibraryJoinRequest {
@@ -1526,8 +1859,10 @@ fn to_join_request(row: JoinRequestRow) -> LibraryJoinRequest {
         created_at,
         decided_by,
         decided_at,
+        avatar_hash,
     ) = row;
     LibraryJoinRequest {
+        avatar_url: super::avatar_url(&user_id, avatar_hash.as_deref()),
         id,
         library_id,
         library_name,
@@ -1542,7 +1877,8 @@ fn to_join_request(row: JoinRequestRow) -> LibraryJoinRequest {
 }
 
 const JOIN_REQUEST_SELECT: &str = "SELECT r.id, r.library_id, l.name, r.user_id, \
-    u.display_name, r.message, r.status, r.created_at, r.decided_by, r.decided_at \
+    u.display_name, r.message, r.status, r.created_at, r.decided_by, r.decided_at, \
+    u.avatar_blob_hash \
     FROM library_join_requests r \
     JOIN libraries l ON l.id = r.library_id \
     JOIN users u ON u.id = r.user_id";
@@ -1595,6 +1931,31 @@ pub async fn request_join(
     .execute(&mut *tx)
     .await?;
     audit_record(&mut tx, &event).await?;
+    // Notify owner + whole-library responsibles (B-09).
+    let deciders: Vec<String> = sqlx::query_scalar(
+        "SELECT user_id FROM library_responsibilities \
+         WHERE library_id = ? AND section_id IS NULL",
+    )
+    .bind(library_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut recipients = vec![library.owner_id.clone()];
+    for decider in deciders {
+        if !recipients.contains(&decider) {
+            recipients.push(decider);
+        }
+    }
+    for recipient in recipients {
+        super::notifications::notify_social(
+            &mut tx,
+            &recipient,
+            &actor.user_id,
+            super::notifications::NotificationKind::LibraryJoinRequest,
+            "library",
+            library_id,
+        )
+        .await?;
+    }
     tx.commit().await?;
     pending_join_request(db, library_id, &actor.user_id)
         .await?
@@ -1724,6 +2085,15 @@ pub async fn decide_join_request(
         }
     }
     audit_record(&mut tx, &event).await?;
+    super::notifications::notify_social(
+        &mut tx,
+        &request.user_id,
+        &actor.user_id,
+        super::notifications::NotificationKind::LibraryMembership,
+        "library",
+        library_id,
+    )
+    .await?;
     tx.commit().await?;
     let row: Option<JoinRequestRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{JOIN_REQUEST_SELECT} WHERE r.id = ?"
@@ -1779,6 +2149,7 @@ type InvitationRow = (
     String,
     i64,
     Option<i64>,
+    Option<String>,
 );
 
 fn to_invitation(row: InvitationRow) -> LibraryInvitation {
@@ -1786,6 +2157,7 @@ fn to_invitation(row: InvitationRow) -> LibraryInvitation {
         id: row.0,
         library_id: row.1,
         library_name: row.2,
+        avatar_url: super::avatar_url(&row.3, row.10.as_deref()),
         user_id: row.3,
         display_name: row.4,
         invited_by: row.5,
@@ -1798,7 +2170,7 @@ fn to_invitation(row: InvitationRow) -> LibraryInvitation {
 
 const INVITATION_SELECT: &str = "SELECT i.id, i.library_id, l.name, i.user_id, \
     u.display_name, i.invited_by, inv.display_name, i.status, i.created_at, \
-    i.responded_at \
+    i.responded_at, u.avatar_blob_hash \
     FROM library_invitations i \
     JOIN libraries l ON l.id = i.library_id \
     JOIN users u ON u.id = i.user_id \
@@ -1872,6 +2244,15 @@ pub async fn invite_member(
     .execute(&mut *tx)
     .await?;
     audit_record(&mut tx, &event).await?;
+    super::notifications::notify_social(
+        &mut tx,
+        &req.user_id,
+        &actor.user_id,
+        super::notifications::NotificationKind::LibraryInvitation,
+        "library",
+        library_id,
+    )
+    .await?;
     tx.commit().await?;
     pending_invitation(db, library_id, &req.user_id)
         .await?
@@ -2041,6 +2422,17 @@ pub async fn respond_invitation(
         }
     }
     audit_record(&mut tx, &event).await?;
+    if accept {
+        super::notifications::notify_social(
+            &mut tx,
+            &library.owner_id,
+            &actor.user_id,
+            super::notifications::NotificationKind::LibraryMembership,
+            "library",
+            &library.id,
+        )
+        .await?;
+    }
     tx.commit().await?;
     let row: Option<InvitationRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{INVITATION_SELECT} WHERE i.id = ?"
@@ -2938,5 +3330,99 @@ mod tests {
                 .expect("read")
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn node_libraries_are_authorization_aware_and_libraries_paginate() {
+        let db = test_db().await;
+        seed_user(&db, "alice").await;
+        seed_user(&db, "bob").await;
+        seed_file(&db, "alice", "pub-file", "public").await;
+        seed_file(&db, "alice", "priv-file", "private").await;
+        let alice = Actor::new("alice", false);
+        let bob = Actor::new("bob", false);
+        let anon = Actor::anonymous();
+        let meta = RequestMeta::default();
+
+        let public_lib = create_library(&db, &alice, &meta, &create_req("Public Lib"))
+            .await
+            .expect("public lib");
+        let members_lib = create_library(
+            &db,
+            &alice,
+            &meta,
+            &CreateLibraryRequest {
+                name: "Members Lib".to_string(),
+                description: String::new(),
+                visibility: Some("members".to_string()),
+                membership_policy: Some("invitation".to_string()),
+            },
+        )
+        .await
+        .expect("members lib");
+        for library in [&public_lib, &members_lib] {
+            add_content(
+                &db,
+                &alice,
+                &meta,
+                &library.id,
+                &AddContentRequest {
+                    node_kind: "file".to_string(),
+                    node_id: "pub-file".to_string(),
+                    section_id: None,
+                },
+            )
+            .await
+            .expect("add content");
+        }
+        // Anonymous + non-member see only the public library (B-06);
+        // the owner sees both; a private node is NotFound to others.
+        let anon_page = node_libraries(&db, &anon, "file", "pub-file", None, 50)
+            .await
+            .expect("anon node libraries");
+        assert_eq!(anon_page.items.len(), 1);
+        assert_eq!(anon_page.items[0].id, public_lib.id);
+        let bob_page = node_libraries(&db, &bob, "file", "pub-file", None, 50)
+            .await
+            .expect("bob node libraries");
+        assert_eq!(bob_page.items.len(), 1);
+        let alice_page = node_libraries(&db, &alice, "file", "pub-file", None, 50)
+            .await
+            .expect("alice node libraries");
+        assert_eq!(alice_page.items.len(), 2);
+        assert!(
+            node_libraries(&db, &bob, "file", "priv-file", None, 50)
+                .await
+                .is_err()
+        );
+
+        // Cursor walk over libraries: no duplicates or skips (B-08).
+        for index in 0..5 {
+            create_library(
+                &db,
+                &alice,
+                &meta,
+                &create_req(&format!("Walk Lib {index}")),
+            )
+            .await
+            .expect("walk lib");
+        }
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = list_libraries_page(&db, &alice, None, false, cursor.as_deref(), 3)
+                .await
+                .expect("libraries page");
+            seen.extend(page.items.iter().map(|library| library.id.clone()));
+            cursor = page.next_page_token;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 7);
+        let mut deduped = seen.clone();
+        deduped.sort();
+        deduped.dedup();
+        assert_eq!(deduped.len(), seen.len());
     }
 }

@@ -728,19 +728,31 @@ pub async fn create_share(
     let (role, expires_at) = validate_create_request(config, req, now_ms)?;
     let (file_id, folder_id, file_name, file_path) = match (&req.file_id, &req.folder_id) {
         (Some(file_id), None) => {
-            require_file_access(db, actor, file_id).await?;
+            // Share capability (B-03): owner/admin, or an explicit
+            // Share Allow rule.
+            super::require_associated_capability(
+                db,
+                actor,
+                "file",
+                file_id,
+                crate::permissions::Capability::Share,
+            )
+            .await?;
             let snapshot = file_snapshot(db, file_id).await?;
             (Some(file_id.clone()), None, snapshot.0, snapshot.1)
         }
         (None, Some(folder_id)) => {
-            match super::folder_owner_id(db, folder_id).await? {
-                None => return Err(AppError::NotFound),
-                Some(owner_id) => {
-                    if !actor.is_admin && owner_id != actor.user_id {
-                        return Err(AppError::Forbidden);
-                    }
-                }
+            if super::folder_owner_id(db, folder_id).await?.is_none() {
+                return Err(AppError::NotFound);
             }
+            super::require_associated_capability(
+                db,
+                actor,
+                "folder",
+                folder_id,
+                crate::permissions::Capability::Share,
+            )
+            .await?;
             let snapshot = folder_snapshot(db, folder_id).await?;
             (None, Some(folder_id.clone()), snapshot.0, snapshot.1)
         }

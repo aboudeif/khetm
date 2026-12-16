@@ -17,10 +17,10 @@ use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRIT
 use open_drive_core::services::debates::{
     CreateArgumentRequest, CreateDebateRequest, JoinDebateRequest, UpdateDebateRequest,
     create_argument, create_debate, delete_argument, delete_debate, get_debate, join_debate,
-    leave_debate, list_arguments, list_debates, set_debate_status, update_debate,
+    leave_debate, list_arguments_page, list_debates_page, set_debate_status, update_debate,
 };
 
-use super::auth::{CurrentUser, request_meta};
+use super::auth::{CurrentUser, read_actor, request_meta};
 use crate::routes::rate_limit::{check_social_write, rate_limited_response};
 use crate::state::AppState;
 
@@ -53,24 +53,29 @@ struct ListQuery {
     node_kind: Option<String>,
     node_id: Option<String>,
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn list_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_debates(
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_debates_page(
         &state.db,
-        &user.as_actor(),
+        &actor,
         query.status.as_deref(),
         query.node_kind.as_deref(),
         query.node_id.as_deref(),
-        query.limit.unwrap_or(50),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn create_handler(
@@ -90,11 +95,11 @@ async fn create_handler(
 
 async fn get_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(debate_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let debate = get_debate(&state.db, &user.as_actor(), &debate_id).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let debate = get_debate(&state.db, &actor, &debate_id).await?;
     Ok(Json(serde_json::to_value(debate)?))
 }
 
@@ -176,23 +181,28 @@ async fn leave_handler(
 #[derive(Debug, Deserialize)]
 struct ArgumentsQuery {
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn arguments_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(debate_id): Path<String>,
     Query(query): Query<ArgumentsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_arguments(
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_arguments_page(
         &state.db,
-        &user.as_actor(),
+        &actor,
         &debate_id,
-        query.limit.unwrap_or(200),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn create_argument_handler(

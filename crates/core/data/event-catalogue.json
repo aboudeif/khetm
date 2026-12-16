@@ -9,7 +9,8 @@
       "admin.role_revoked",
       "admin.settings_changed",
       "admin.quota_changed",
-      "admin.user_unsuspended"
+      "admin.user_unsuspended",
+      "admin.bootstrap_promoted"
     ],
     "authentication": [
       "auth.login_success",
@@ -141,6 +142,8 @@
     "trust": [
       "report.created",
       "moderation.action",
+      "moderation.appeal_created",
+      "moderation.appeal_decided",
       "user.blocked",
       "user.unblocked"
     ]

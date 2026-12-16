@@ -132,6 +132,11 @@ struct RegisterRequest {
     email: String,
     password: String,
     display_name: Option<String>,
+    /// One-time first-admin bootstrap token (B-01), when the
+    /// operator configured `KHETM_ADMIN_EMAIL` +
+    /// `KHETM_ADMIN_BOOTSTRAP_TOKEN`. Never logged.
+    #[serde(default)]
+    admin_bootstrap_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -366,10 +371,11 @@ async fn register(
     Json(body): Json<RegisterRequest>,
 ) -> Result<(StatusCode, HeaderMap, Json<Value>), AppError> {
     let (user, session, api_jwt) = service(&state)
-        .register(
+        .register_with_bootstrap(
             &body.email,
             &body.password,
             body.display_name.as_deref(),
+            body.admin_bootstrap_token.as_deref(),
             Some(&client_ip(&headers)),
             user_agent(&headers).as_deref(),
         )

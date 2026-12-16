@@ -41,16 +41,16 @@ pub struct CurrentUser {
     /// delete, share and upload.
     pub scopes: Vec<String>,
     /// The API key's optional root-folder restriction (`None` = whole
-    /// drive; always `None` for session / API JWT). Plumbed through
-    /// for future confinement work; general routes do not confine to
-    /// it yet (upload-token minting already does, in the service).
+    /// drive; always `None` for session / API JWT). Enforced by the
+    /// root-confinement middleware plus service checks (upload-token
+    /// minting already enforced it in the service).
     pub root_folder_id: Option<String>,
 }
 
 impl CurrentUser {
     /// Convert into the service-layer [`Actor`].
     pub fn as_actor(&self) -> Actor {
-        Actor::new(&self.id, self.is_admin)
+        Actor::new(&self.id, self.is_admin).with_root_folder(self.root_folder_id.clone())
     }
 
     /// Whether this credential grants `scope`.
@@ -227,4 +227,106 @@ pub fn error_response(err: AppError) -> Response {
         "message": err.message_key(),
     });
     (status, axum::Json(body)).into_response()
+}
+
+/// First path segments a root-confined API key may reach: the
+/// file/folder surface plus search, uploads and share management
+/// for nodes inside the root. Everything else (social, libraries,
+/// account, notifications, moderation, …) is denied — confinement
+/// is in addition to scopes, never a grant.
+const ROOT_CONFINED_SURFACES: &[&str] = &[
+    "nodes", "files", "folders", "trash", "search", "uploads", "shares", "jobs", "activity",
+];
+
+/// Root-folder confinement middleware (API keys with
+/// `root_folder_id`): denies non-file surfaces, checks node ids in
+/// the path against the root subtree, and confines the node
+/// listing to the root when no parent is given. Body-carried
+/// targets (move destination, folder parent, share/grant target,
+/// upload folder) are checked in the services via
+/// `Actor::root_folder_id`.
+pub async fn root_confinement_middleware(
+    axum::extract::State(state): axum::extract::State<crate::state::AppState>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(user) = request.extensions().get::<CurrentUser>().cloned() else {
+        return next.run(request).await;
+    };
+    let Some(root) = user.root_folder_id.clone() else {
+        return next.run(request).await;
+    };
+    let path = request.uri().path().to_string();
+    let rest = path.strip_prefix("/api/v1").unwrap_or(&path);
+    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(first) = segments.first() else {
+        return next.run(request).await;
+    };
+    if !ROOT_CONFINED_SURFACES.contains(first) {
+        return AppError::Forbidden.into_response();
+    }
+    // Node-id path check: /nodes/{id}/…, /files/{id}/…,
+    // /trash/{id}/… (literal sub-actions excluded).
+    if matches!(*first, "nodes" | "files" | "trash")
+        && let Some(id) = segments.get(1)
+        && !matches!(*id, "download-zip" | "restore" | "delete")
+    {
+        let kind = if *first == "files" { "file" } else { "folder" };
+        let within = if *first == "files" {
+            open_drive_core::services::node_within_root(&state.db, &root, "file", id).await
+        } else {
+            // Nodes/trash ids may be files or folders.
+            match open_drive_core::services::node_within_root(&state.db, &root, "file", id).await {
+                Ok(true) => Ok(true),
+                _ => open_drive_core::services::node_within_root(&state.db, &root, kind, id).await,
+            }
+        };
+        match within {
+            Ok(true) => {}
+            _ => return AppError::NotFound.into_response(),
+        }
+    }
+    // Node listing without a parent lists the confinement root,
+    // not the drive root; an explicit parent must be inside.
+    if *first == "nodes" && segments.len() == 1 {
+        let query = request.uri().query().unwrap_or("").to_string();
+        let parent = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("parent_id="))
+            .map(str::to_string);
+        match parent {
+            Some(parent_id) => {
+                let within =
+                    open_drive_core::services::folder_within_root(&state.db, &root, &parent_id)
+                        .await;
+                if !matches!(within, Ok(true)) {
+                    return AppError::NotFound.into_response();
+                }
+            }
+            None => {
+                let new_query = if query.is_empty() {
+                    format!("parent_id={root}")
+                } else {
+                    format!("{query}&parent_id={root}")
+                };
+                if let Ok(uri) = format!("{}?{}", request.uri().path(), new_query).parse() {
+                    *request.uri_mut() = uri;
+                }
+            }
+        }
+    }
+    next.run(request).await
+}
+
+/// Actor for a public read endpoint (§2.8): authenticated callers
+/// keep scope enforcement; anonymous callers get the anonymous
+/// actor, for whom services expose Public content only.
+pub fn read_actor(user: &Option<CurrentUser>, scope: &str) -> AppResult<Actor> {
+    match user {
+        Some(user) => {
+            user.require_scope(scope)?;
+            Ok(user.as_actor())
+        }
+        None => Ok(Actor::anonymous()),
+    }
 }

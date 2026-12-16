@@ -263,14 +263,21 @@ const FEED_SCAN_MAX: usize = 2000;
 pub struct ActorSummary {
     pub id: String,
     pub name: String,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LibrarySummary {
     pub id: String,
     pub name: String,
+    pub description: String,
+    pub cover_url: Option<String>,
+    pub owner_id: String,
+    pub owner_name: String,
+    pub owner_avatar_url: Option<String>,
     pub visibility: String,
     pub member_count: i64,
+    pub follower_count: i64,
     pub is_member: bool,
     pub is_following: bool,
 }
@@ -286,6 +293,16 @@ pub struct NodeSummary {
     pub category: Option<String>,
     /// Current-version size for files; `None` for folders.
     pub size_bytes: Option<i64>,
+    pub owner_id: String,
+    pub owner_name: String,
+    pub owner_avatar_url: Option<String>,
+    pub mime_type: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub thumbnail_status: Option<String>,
+    pub page_count: Option<i64>,
+    /// Follow state/count (files only; folders are not followable).
+    pub is_following: bool,
+    pub follower_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -293,6 +310,7 @@ pub struct PostSummary {
     pub id: String,
     pub author_id: String,
     pub author_name: String,
+    pub author_avatar_url: Option<String>,
     pub body: String,
     pub node_kind: Option<String>,
     pub node_id: Option<String>,
@@ -314,6 +332,7 @@ pub struct LiveSummary {
     pub status: String,
     pub host_id: String,
     pub host_name: String,
+    pub host_avatar_url: Option<String>,
     pub node_kind: String,
     pub node_id: String,
     pub viewer_count: i64,
@@ -336,6 +355,7 @@ pub struct DebateSummary {
     pub status: String,
     pub creator_id: String,
     pub creator_name: String,
+    pub creator_avatar_url: Option<String>,
     pub node_kind: String,
     pub node_id: String,
     pub participant_count: i64,
@@ -352,6 +372,7 @@ pub struct ContributionSummary {
     pub title: String,
     pub author_id: String,
     pub author_name: String,
+    pub author_avatar_url: Option<String>,
     pub node_kind: String,
     pub node_id: String,
     pub original_author: String,
@@ -927,7 +948,7 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
             user_ids.push(id.clone());
         }
     }
-    let user_names = load_user_names(db, &user_ids).await?;
+    let user_names = load_user_identities(db, &user_ids).await?;
 
     // Libraries.
     let library_ids: Vec<String> = rows
@@ -976,7 +997,7 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
             _ => None,
         })
         .collect();
-    let nodes = load_node_summaries(db, &node_keys).await?;
+    let nodes = load_node_summaries(db, actor, &node_keys).await?;
 
     let mut items = Vec::new();
     for row in rows {
@@ -985,7 +1006,13 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
             category: activity_type.category(),
             activity_type,
             actor: ActorSummary {
-                name: user_names.get(&row.actor_id).cloned().unwrap_or_default(),
+                name: user_names
+                    .get(&row.actor_id)
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_default(),
+                avatar_url: user_names
+                    .get(&row.actor_id)
+                    .and_then(|(_, avatar)| avatar.clone()),
                 id: row.actor_id.clone(),
             },
             library: row
@@ -1018,7 +1045,11 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
             },
             target_user: if row.target_kind.as_deref() == Some("user") {
                 row.target_id.as_ref().map(|id| ActorSummary {
-                    name: user_names.get(id).cloned().unwrap_or_default(),
+                    name: user_names
+                        .get(id)
+                        .map(|(name, _)| name.clone())
+                        .unwrap_or_default(),
+                    avatar_url: user_names.get(id).and_then(|(_, avatar)| avatar.clone()),
                     id: id.clone(),
                 })
             } else {
@@ -1032,18 +1063,30 @@ async fn hydrate(db: &Db, actor: &Actor, rows: Vec<ActivityRow>) -> AppResult<Ve
     Ok(items)
 }
 
-pub(crate) async fn load_user_names(db: &Db, ids: &[String]) -> AppResult<HashMap<String, String>> {
+pub(crate) async fn load_user_identities(
+    db: &Db,
+    ids: &[String],
+) -> AppResult<HashMap<String, (String, Option<String>)>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut query = sqlx::QueryBuilder::new("SELECT id, display_name FROM users WHERE id IN (");
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT id, display_name, avatar_blob_hash FROM users WHERE id IN (",
+    );
     let mut separated = query.separated(", ");
     for id in ids {
         separated.push_bind(id);
     }
     separated.push_unseparated(")");
-    let rows: Vec<(String, String)> = query.build_query_as().fetch_all(db.pool()).await?;
-    Ok(rows.into_iter().collect())
+    let rows: Vec<(String, String, Option<String>)> =
+        query.build_query_as().fetch_all(db.pool()).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, hash)| {
+            let avatar = super::avatar_url(&id, hash.as_deref());
+            (id, (name, avatar))
+        })
+        .collect())
 }
 
 pub(crate) async fn load_library_summaries(
@@ -1054,47 +1097,75 @@ pub(crate) async fn load_library_summaries(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        name: String,
+        description: String,
+        cover_blob_hash: Option<String>,
+        owner_id: String,
+        owner_name: String,
+        owner_avatar_hash: Option<String>,
+        visibility: String,
+        member_count: i64,
+        follower_count: i64,
+        is_member: bool,
+        is_following: bool,
+    }
     let mut query = sqlx::QueryBuilder::new(
-        "SELECT l.id, l.name, l.visibility, \
-         (SELECT COUNT(*) FROM library_members m WHERE m.library_id = l.id), \
+        "SELECT l.id, l.name, l.description, l.cover_blob_hash, l.owner_id, \
+         u.display_name AS owner_name, u.avatar_blob_hash AS owner_avatar_hash, \
+         l.visibility, \
+         (SELECT COUNT(*) FROM library_members m WHERE m.library_id = l.id) AS member_count, \
+         (SELECT COUNT(*) FROM follows f WHERE f.target_kind = 'library' \
+            AND f.target_id = l.id) AS follower_count, \
          EXISTS(SELECT 1 FROM library_members m \
                 WHERE m.library_id = l.id AND m.user_id = ",
     );
     query.push_bind(&actor.user_id);
     query.push(
-        "), \
+        ") AS is_member, \
          EXISTS(SELECT 1 FROM follows f \
                 WHERE f.follower_id = ",
     );
     query.push_bind(&actor.user_id);
     query.push(
-        " AND f.target_kind = 'library' AND f.target_id = l.id) \
-         FROM libraries l WHERE l.id IN (",
+        " AND f.target_kind = 'library' AND f.target_id = l.id) AS is_following \
+         FROM libraries l JOIN users u ON u.id = l.owner_id WHERE l.id IN (",
     );
     let mut separated = query.separated(", ");
     for id in ids {
         separated.push_bind(id);
     }
     separated.push_unseparated(")");
-    let rows: Vec<(String, String, String, i64, bool, bool)> =
-        query.build_query_as().fetch_all(db.pool()).await?;
+    let rows: Vec<Row> = query.build_query_as().fetch_all(db.pool()).await?;
     Ok(rows
         .into_iter()
-        .map(
-            |(id, name, visibility, member_count, is_member, is_following)| {
-                (
-                    id.clone(),
-                    LibrarySummary {
-                        id,
-                        name,
-                        visibility,
-                        member_count,
-                        is_member,
-                        is_following,
-                    },
-                )
-            },
-        )
+        .map(|row| {
+            (
+                row.id.clone(),
+                LibrarySummary {
+                    cover_url: row
+                        .cover_blob_hash
+                        .as_ref()
+                        .map(|_| format!("/api/v1/libraries/{}/cover", row.id)),
+                    owner_avatar_url: super::avatar_url(
+                        &row.owner_id,
+                        row.owner_avatar_hash.as_deref(),
+                    ),
+                    id: row.id,
+                    name: row.name,
+                    description: row.description,
+                    owner_id: row.owner_id,
+                    owner_name: row.owner_name,
+                    visibility: row.visibility,
+                    member_count: row.member_count,
+                    follower_count: row.follower_count,
+                    is_member: row.is_member,
+                    is_following: row.is_following,
+                },
+            )
+        })
         .collect())
 }
 
@@ -1113,6 +1184,7 @@ pub(crate) async fn load_live_summaries(
         status: String,
         host_id: String,
         host_name: String,
+        host_avatar_hash: Option<String>,
         node_kind: String,
         node_id: String,
         scheduled_at: Option<i64>,
@@ -1122,7 +1194,7 @@ pub(crate) async fn load_live_summaries(
     }
     let mut query = sqlx::QueryBuilder::new(
         "SELECT s.id, s.title, s.description, s.status, s.host_id, \
-         u.display_name AS host_name, s.node_kind, s.node_id, \
+         u.display_name AS host_name, u.avatar_blob_hash AS host_avatar_hash, s.node_kind, s.node_id, \
          s.scheduled_at, s.started_at, s.join_url, \
          (SELECT COUNT(*) FROM live_participants p \
           WHERE p.session_id = s.id AND p.left_at IS NULL) AS viewer_count \
@@ -1145,6 +1217,10 @@ pub(crate) async fn load_live_summaries(
                     title: row.title,
                     description: row.description,
                     status: row.status,
+                    host_avatar_url: super::avatar_url(
+                        &row.host_id,
+                        row.host_avatar_hash.as_deref(),
+                    ),
                     host_id: row.host_id,
                     host_name: row.host_name,
                     node_kind: row.node_kind,
@@ -1174,6 +1250,7 @@ pub(crate) async fn load_debate_summaries(
         status: String,
         creator_id: String,
         creator_name: String,
+        creator_avatar_hash: Option<String>,
         node_kind: String,
         node_id: String,
         created_at: i64,
@@ -1182,7 +1259,7 @@ pub(crate) async fn load_debate_summaries(
     }
     let mut query = sqlx::QueryBuilder::new(
         "SELECT d.id, d.title, d.description, d.status, d.creator_id, \
-         u.display_name AS creator_name, d.node_kind, d.node_id, d.created_at, \
+         u.display_name AS creator_name, u.avatar_blob_hash AS creator_avatar_hash, d.node_kind, d.node_id, d.created_at, \
          (SELECT COUNT(*) FROM debate_participants p \
           WHERE p.debate_id = d.id) AS participant_count, \
          (SELECT COUNT(*) FROM debate_arguments a \
@@ -1206,6 +1283,10 @@ pub(crate) async fn load_debate_summaries(
                     title: row.title,
                     description: row.description,
                     status: row.status,
+                    creator_avatar_url: super::avatar_url(
+                        &row.creator_id,
+                        row.creator_avatar_hash.as_deref(),
+                    ),
                     creator_id: row.creator_id,
                     creator_name: row.creator_name,
                     node_kind: row.node_kind,
@@ -1233,6 +1314,7 @@ pub(crate) async fn load_contribution_summaries(
         title: String,
         author_id: String,
         author_name: String,
+        author_avatar_hash: Option<String>,
         node_kind: String,
         node_id: String,
         original_author: String,
@@ -1240,7 +1322,7 @@ pub(crate) async fn load_contribution_summaries(
     }
     let mut query = sqlx::QueryBuilder::new(
         "SELECT c.id, c.kind, c.title, c.author_id, \
-         u.display_name AS author_name, c.node_kind, c.node_id, \
+         u.display_name AS author_name, u.avatar_blob_hash AS author_avatar_hash, c.node_kind, c.node_id, \
          c.original_author, c.created_at \
          FROM contributions c JOIN users u ON u.id = c.author_id \
          WHERE c.deleted_at IS NULL AND c.status = 'published' AND c.id IN (",
@@ -1260,6 +1342,10 @@ pub(crate) async fn load_contribution_summaries(
                     id: row.id,
                     kind: row.kind,
                     title: row.title,
+                    author_avatar_url: super::avatar_url(
+                        &row.author_id,
+                        row.author_avatar_hash.as_deref(),
+                    ),
                     author_id: row.author_id,
                     author_name: row.author_name,
                     node_kind: row.node_kind,
@@ -1272,7 +1358,7 @@ pub(crate) async fn load_contribution_summaries(
         .collect())
 }
 
-async fn load_post_summaries(
+pub(crate) async fn load_post_summaries(
     db: &Db,
     actor: &Actor,
     ids: &[String],
@@ -1285,13 +1371,14 @@ async fn load_post_summaries(
         id: String,
         author_id: String,
         author_name: String,
+        author_avatar_hash: Option<String>,
         body: String,
         node_kind: Option<String>,
         node_id: Option<String>,
         created_at: i64,
     }
     let mut query = sqlx::QueryBuilder::new(
-        "SELECT p.id, p.author_id, u.display_name AS author_name, p.body, \
+        "SELECT p.id, p.author_id, u.display_name AS author_name, u.avatar_blob_hash AS author_avatar_hash, p.body, \
          p.node_kind, p.node_id, p.created_at \
          FROM posts p JOIN users u ON u.id = p.author_id \
          WHERE p.deleted_at IS NULL AND p.id IN (",
@@ -1348,34 +1435,62 @@ async fn load_post_summaries(
         let mine: Vec<(String, String)> = query.build_query_as().fetch_all(db.pool()).await?;
         my_reactions.extend(mine);
 
-        // Attachments the caller can read (batched engine check).
-        let mut query = sqlx::QueryBuilder::new(
-            "SELECT a.post_id, a.file_id, f.name, f.sharing_mode \
-             FROM post_attachments a JOIN files f ON f.id = a.file_id \
+        // Attachments the caller can read (batched engine check),
+        // with enriched metadata (B-07).
+        let sql = format!(
+            "SELECT a.post_id, {} FROM post_attachments a \
+             JOIN files f ON f.id = a.file_id \
+             LEFT JOIN versions v ON v.id = f.current_version_id \
              WHERE f.is_deleted = 0 AND f.is_blocked = 0 AND a.post_id IN (",
+            super::posts::ATTACHMENT_COLUMNS
         );
+        let mut query = sqlx::QueryBuilder::new(sql);
         let mut separated = query.separated(", ");
         for id in &post_ids {
             separated.push_bind(*id);
         }
         separated.push_unseparated(") ORDER BY a.position ASC, a.file_id ASC");
-        let rows_att: Vec<(String, String, String, String)> =
-            query.build_query_as().fetch_all(db.pool()).await?;
+        #[allow(clippy::type_complexity)]
+        let rows_att: Vec<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<i64>,
+            String,
+            i64,
+            Option<i64>,
+        )> = query.build_query_as().fetch_all(db.pool()).await?;
         let att_keys: Vec<(String, String)> = rows_att
             .iter()
-            .map(|(_, file_id, _, _)| ("file".to_string(), file_id.clone()))
+            .map(|(_, file_id, ..)| ("file".to_string(), file_id.clone()))
             .collect();
         let readable = permissions::readable_nodes(db, actor, &att_keys).await?;
-        for (post_id, file_id, name, mode) in rows_att {
+        for (
+            post_id,
+            file_id,
+            name,
+            mode,
+            owner_id,
+            mime,
+            category,
+            size,
+            status,
+            artwork,
+            pages,
+        ) in rows_att
+        {
             if readable.contains(&("file".to_string(), file_id.clone())) {
                 attachments
                     .entry(post_id)
                     .or_default()
-                    .push(super::posts::AttachmentView {
-                        file_id,
-                        name,
-                        sharing_mode: SharingMode::from_db_value(&mode)?,
-                    });
+                    .push(super::posts::attachment_view(
+                        file_id, name, &mode, owner_id, mime, category, size, status, artwork,
+                        pages,
+                    )?);
             }
         }
     }
@@ -1391,6 +1506,10 @@ async fn load_post_summaries(
                     my_reaction: my_reactions.get(&row.id).cloned(),
                     attachments: attachments.remove(&row.id).unwrap_or_default(),
                     id: row.id,
+                    author_avatar_url: super::avatar_url(
+                        &row.author_id,
+                        row.author_avatar_hash.as_deref(),
+                    ),
                     author_id: row.author_id,
                     author_name: row.author_name,
                     body: row.body,
@@ -1405,6 +1524,7 @@ async fn load_post_summaries(
 
 pub(crate) async fn load_node_summaries(
     db: &Db,
+    actor: &Actor,
     keys: &[(String, String)],
 ) -> AppResult<HashMap<(String, String), NodeSummary>> {
     let mut out = HashMap::new();
@@ -1419,52 +1539,126 @@ pub(crate) async fn load_node_summaries(
         .map(|(_, id)| id.as_str())
         .collect();
     if !file_ids.is_empty() {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            id: String,
+            name: String,
+            sharing_mode: String,
+            category: String,
+            size_bytes: Option<i64>,
+            owner_id: String,
+            owner_name: String,
+            owner_avatar_hash: Option<String>,
+            mime_type: Option<String>,
+            thumbnail_status: String,
+            has_artwork: i64,
+            page_count: Option<i64>,
+            is_following: bool,
+            follower_count: i64,
+        }
         let mut query = sqlx::QueryBuilder::new(
-            "SELECT f.id, f.name, f.sharing_mode, f.category, v.size_bytes \
+            "SELECT f.id, f.name, f.sharing_mode, f.category, v.size_bytes, \
+             f.owner_id, u.display_name AS owner_name, \
+             u.avatar_blob_hash AS owner_avatar_hash, \
+             COALESCE(f.detected_mime, f.extension_mime) AS mime_type, \
+             f.thumbnail_status, f.has_artwork, f.page_count, \
+             EXISTS(SELECT 1 FROM follows fo WHERE fo.follower_id = ",
+        );
+        query.push_bind(&actor.user_id);
+        query.push(
+            " AND fo.target_kind = 'file' AND fo.target_id = f.id) AS is_following, \
+             (SELECT COUNT(*) FROM follows fc WHERE fc.target_kind = 'file' \
+                AND fc.target_id = f.id) AS follower_count \
              FROM files f LEFT JOIN versions v ON v.id = f.current_version_id \
-             WHERE f.id IN (",
+             JOIN users u ON u.id = f.owner_id WHERE f.id IN (",
         );
         let mut separated = query.separated(", ");
         for id in &file_ids {
             separated.push_bind(*id);
         }
         separated.push_unseparated(")");
-        let rows: Vec<(String, String, String, String, Option<i64>)> =
-            query.build_query_as().fetch_all(db.pool()).await?;
-        for (id, name, mode, category, size_bytes) in rows {
+        let rows: Vec<Row> = query.build_query_as().fetch_all(db.pool()).await?;
+        for row in rows {
+            let thumbnail_url = if row.category == "image"
+                || ((row.category == "audio" || row.category == "video") && row.has_artwork != 0)
+            {
+                Some(format!(
+                    "files/{}/thumbnail?size={}",
+                    row.id,
+                    crate::config::THUMBNAIL_GRID_PX
+                ))
+            } else {
+                None
+            };
             out.insert(
-                ("file".to_string(), id.clone()),
+                ("file".to_string(), row.id.clone()),
                 NodeSummary {
                     kind: "file".to_string(),
-                    id,
-                    name,
-                    sharing_mode: SharingMode::from_db_value(&mode)?,
-                    category: Some(category),
-                    size_bytes,
+                    owner_avatar_url: super::avatar_url(
+                        &row.owner_id,
+                        row.owner_avatar_hash.as_deref(),
+                    ),
+                    id: row.id,
+                    name: row.name,
+                    sharing_mode: SharingMode::from_db_value(&row.sharing_mode)?,
+                    category: Some(row.category),
+                    size_bytes: row.size_bytes,
+                    owner_id: row.owner_id,
+                    owner_name: row.owner_name,
+                    mime_type: row.mime_type,
+                    thumbnail_url,
+                    thumbnail_status: Some(row.thumbnail_status),
+                    page_count: row.page_count,
+                    is_following: row.is_following,
+                    follower_count: row.follower_count,
                 },
             );
         }
     }
     if !folder_ids.is_empty() {
-        let mut query =
-            sqlx::QueryBuilder::new("SELECT id, name, sharing_mode FROM folders WHERE id IN (");
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            id: String,
+            name: String,
+            sharing_mode: String,
+            owner_id: String,
+            owner_name: String,
+            owner_avatar_hash: Option<String>,
+        }
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT fo.id, fo.name, fo.sharing_mode, fo.owner_id, \
+             u.display_name AS owner_name, u.avatar_blob_hash AS owner_avatar_hash \
+             FROM folders fo JOIN users u ON u.id = fo.owner_id WHERE fo.id IN (",
+        );
         let mut separated = query.separated(", ");
         for id in &folder_ids {
             separated.push_bind(*id);
         }
         separated.push_unseparated(")");
-        let rows: Vec<(String, String, String)> =
-            query.build_query_as().fetch_all(db.pool()).await?;
-        for (id, name, mode) in rows {
+        let rows: Vec<Row> = query.build_query_as().fetch_all(db.pool()).await?;
+        for row in rows {
             out.insert(
-                ("folder".to_string(), id.clone()),
+                ("folder".to_string(), row.id.clone()),
                 NodeSummary {
                     kind: "folder".to_string(),
-                    id,
-                    name,
-                    sharing_mode: SharingMode::from_db_value(&mode)?,
+                    owner_avatar_url: super::avatar_url(
+                        &row.owner_id,
+                        row.owner_avatar_hash.as_deref(),
+                    ),
+                    id: row.id,
+                    name: row.name,
+                    sharing_mode: SharingMode::from_db_value(&row.sharing_mode)?,
                     category: None,
                     size_bytes: None,
+                    owner_id: row.owner_id,
+                    owner_name: row.owner_name,
+                    mime_type: None,
+                    thumbnail_url: None,
+                    thumbnail_status: None,
+                    page_count: None,
+                    // Folders are not followable (approved model).
+                    is_following: false,
+                    follower_count: 0,
                 },
             );
         }

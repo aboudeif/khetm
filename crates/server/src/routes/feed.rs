@@ -14,7 +14,7 @@ use open_drive_core::error::AppResult;
 use open_drive_core::services::auth_service::SCOPE_FILES_READ;
 use open_drive_core::services::feed::{FEED_PAGE_DEFAULT, FeedCategory, Wall, wall_feed};
 
-use super::auth::CurrentUser;
+use super::auth::{CurrentUser, read_actor};
 use crate::state::AppState;
 
 pub fn routes(_state: AppState) -> Router<AppState> {
@@ -34,15 +34,17 @@ struct FeedQuery {
 
 async fn wall_response(
     state: &AppState,
-    user: &CurrentUser,
+    user: &Option<CurrentUser>,
     wall: Wall,
     query: FeedQuery,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
+    // Discover/personal/library walls are public reads (§2.8);
+    // the Following wall requires authentication (handler checks).
+    let actor = read_actor(user, SCOPE_FILES_READ)?;
     let category = FeedCategory::parse(query.category.as_deref().unwrap_or("all"))?;
     let page = wall_feed(
         &state.db,
-        &user.as_actor(),
+        &actor,
         &wall,
         category,
         query.cursor.as_deref(),
@@ -54,7 +56,7 @@ async fn wall_response(
 
 async fn discover_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Query(query): Query<FeedQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     wall_response(&state, &user, Wall::Discover, query).await
@@ -65,12 +67,12 @@ async fn following_handler(
     user: CurrentUser,
     Query(query): Query<FeedQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    wall_response(&state, &user, Wall::Following, query).await
+    wall_response(&state, &Some(user), Wall::Following, query).await
 }
 
 async fn personal_wall_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(user_id): Path<String>,
     Query(query): Query<FeedQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
@@ -79,7 +81,7 @@ async fn personal_wall_handler(
 
 async fn library_wall_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(library_id): Path<String>,
     Query(query): Query<FeedQuery>,
 ) -> AppResult<Json<serde_json::Value>> {

@@ -67,7 +67,7 @@ use open_drive_core::services::media::ThumbnailStore;
 use open_drive_core::services::versions::{list_versions, restore_version};
 use open_drive_core::types::{Id, PageParams, SortOrder, SortedCursor};
 
-use super::auth::{CurrentUser, request_meta};
+use super::auth::{CurrentUser, read_actor, request_meta};
 use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 
 /// Content-Type used when no detected MIME is stored yet (Stream 4's
@@ -95,6 +95,7 @@ pub fn routes_api_v1(state: AppState) -> Router<AppState> {
         )
         .route("/files/{id}/content", get(download_handler))
         .route("/files/{id}/download", get(download_attachment_handler))
+        .route("/files/{id}/print", get(print_handler))
         .route("/files/{id}/versions", get(list_versions_handler))
         .route(
             "/files/{id}/versions/{version_id}/restore",
@@ -213,14 +214,15 @@ async fn list_page(
 
 pub(crate) async fn get_item_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let mut item = get_item(&state.db, &user.as_actor(), &id).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let user_id = actor.user_id.clone();
+    let mut item = get_item(&state.db, &actor, &id).await?;
     match &mut item {
         ListItem::File(file) => {
-            enrich_file_favorites(&state.db, &user.id, std::slice::from_mut(file)).await?;
+            enrich_file_favorites(&state.db, &user_id, std::slice::from_mut(file)).await?;
         }
         ListItem::Folder(folder) => {
             // Aggregates are computed over the folder's owner's rows
@@ -234,7 +236,7 @@ pub(crate) async fn get_item_handler(
                 false,
             )
             .await?;
-            enrich_folder_favorites(&state.db, &user.id, std::slice::from_mut(&mut **folder))
+            enrich_folder_favorites(&state.db, &user_id, std::slice::from_mut(&mut **folder))
                 .await?;
         }
     }
@@ -276,15 +278,15 @@ where
 
 pub(crate) async fn download_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(query): Query<DownloadQuery>,
 ) -> AppResult<Response> {
-    user.require_scope(SCOPE_FILES_READ)?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
     download_inner(
         &state,
-        &user,
+        &actor,
         &id,
         &headers,
         query.variant.as_deref(),
@@ -300,13 +302,39 @@ pub(crate) async fn download_handler(
 /// given, is ignored because the answer is always a download.
 pub(crate) async fn download_attachment_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(query): Query<DownloadQuery>,
 ) -> AppResult<Response> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    download_inner(&state, &user, &id, &headers, query.variant.as_deref(), true).await
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    download_inner(
+        &state,
+        &actor,
+        &id,
+        &headers,
+        query.variant.as_deref(),
+        true,
+    )
+    .await
+}
+
+/// `GET /api/v1/files/{id}/print` (B-03): inline bytes gated by
+/// the Print capability, separate from Download.
+pub(crate) async fn print_handler(
+    State(state): State<AppState>,
+    user: Option<CurrentUser>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let target =
+        open_drive_core::services::files::load_print_target(&state.db, &actor, &id).await?;
+    let content_type = target
+        .detected_mime
+        .clone()
+        .unwrap_or_else(|| FALLBACK_CONTENT_TYPE.to_string());
+    serve_download(&state, &target, &headers, &content_type, false).await
 }
 
 /// Shared download implementation for [`download_handler`] and
@@ -317,13 +345,13 @@ pub(crate) async fn download_attachment_handler(
 /// inline (no `Content-Disposition` header).
 async fn download_inner(
     state: &AppState,
-    user: &CurrentUser,
+    actor: &open_drive_core::services::Actor,
     id: &str,
     headers: &HeaderMap,
     variant: Option<&str>,
     attachment: bool,
 ) -> AppResult<Response> {
-    match load_download_variant(&state.db, &user.as_actor(), id, variant, attachment).await {
+    match load_download_variant(&state.db, actor, id, variant, attachment).await {
         Ok(target) => {
             let content_type = target
                 .detected_mime
@@ -336,7 +364,7 @@ async fn download_inner(
             // (The activity service owns the read side; the write here uses the
             // same audit::record API.)
             let db = state.db.clone();
-            let actor = user.as_actor();
+            let actor = actor.clone();
             let file_id = target.file_id.clone();
             let file_name = target.name.clone();
             tokio::spawn(async move {
@@ -367,7 +395,7 @@ async fn download_inner(
         // to fall through here as a JSON 404, which a browser following
         // a `download` link saved as a `.json` file (2026-12-09). Any
         // other error propagates unchanged.
-        Err(AppError::NotFound) => serve_folder_zip(state, user, id, headers).await,
+        Err(AppError::NotFound) => serve_folder_zip(state, actor, id, headers).await,
         Err(err) => Err(err),
     }
 }
@@ -382,11 +410,11 @@ async fn download_inner(
 /// shared with them (FL-21).
 async fn serve_folder_zip(
     state: &AppState,
-    user: &CurrentUser,
+    actor: &open_drive_core::services::Actor,
     folder_id: &str,
     headers: &HeaderMap,
 ) -> AppResult<Response> {
-    let actor = user.as_actor();
+    let actor = actor.clone();
     let (folder_name, entries) = collect_folder_zip_entries(&state.db, &actor, folder_id).await?;
     let mut event = open_drive_core::audit::ActivityEvent::file_action(
         &actor.user_id,

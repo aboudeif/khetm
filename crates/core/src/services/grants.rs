@@ -491,9 +491,17 @@ pub async fn create_grant(
     let (node_kind, owner_id) = resolve_node_owner(db, node_id)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !actor.is_admin && owner_id != actor.user_id {
-        return Err(AppError::Forbidden);
-    }
+    // Share capability (B-03): owner/admin, or explicit Share
+    // Allow. `owner_id` is resolved above for existence only.
+    let _ = &owner_id;
+    super::require_associated_capability(
+        db,
+        actor,
+        &node_kind,
+        node_id,
+        crate::permissions::Capability::Share,
+    )
+    .await?;
     if req.grantee_user_id == actor.user_id {
         return Err(AppError::validation_failed("share.grant_self"));
     }

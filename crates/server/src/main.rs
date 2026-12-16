@@ -91,6 +91,26 @@ async fn main() -> anyhow::Result<()> {
     let db = Db::connect(&config)
         .await
         .context("failed to open database and run migrations")?;
+
+    // Admin bootstrap CLI (B-01): `--bootstrap-admin <email>`
+    // promotes an already-registered account and exits without
+    // serving. Operator shell access is the security boundary.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(position) = args.iter().position(|arg| arg == "--bootstrap-admin") {
+        let email = args
+            .get(position + 1)
+            .context("--bootstrap-admin requires an email argument")?;
+        let service = open_drive_core::services::auth_service::AuthService::new(
+            db.clone(),
+            config.clone(),
+            open_drive_core::services::auth_service::RateLimiter::new(),
+        );
+        if service.promote_admin_by_email(email).await? {
+            println!("promoted {email} to admin");
+            return Ok(());
+        }
+        anyhow::bail!("no account registered with email {email}");
+    }
     let blobs = LocalBlobStore::new(config.blob_root.clone());
     let state = AppState::new(config.clone(), db, blobs);
 

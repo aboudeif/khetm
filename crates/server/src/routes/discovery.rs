@@ -16,7 +16,7 @@ use open_drive_core::services::discovery::{
     SEARCH_PAGE_DEFAULT, UnifiedType, discovery, unified_search,
 };
 
-use super::auth::CurrentUser;
+use super::auth::{CurrentUser, read_actor};
 use crate::state::AppState;
 
 pub fn routes(_state: AppState) -> Router<AppState> {
@@ -36,14 +36,14 @@ struct UnifiedSearchQuery {
 
 async fn unified_search_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Query(query): Query<UnifiedSearchQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
     let ty = UnifiedType::parse(query.ty.as_deref().unwrap_or("all"))?;
     let page = unified_search(
         &state.db,
-        &user.as_actor(),
+        &actor,
         &query.q,
         ty,
         query.cursor.as_deref(),
@@ -60,10 +60,10 @@ struct DiscoveryQuery {
 
 async fn discovery_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Query(query): Query<DiscoveryQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let found = discovery(&state.db, &user.as_actor(), query.limit.unwrap_or(5)).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let found = discovery(&state.db, &actor, query.limit.unwrap_or(5)).await?;
     Ok(Json(serde_json::to_value(found)?))
 }

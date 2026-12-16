@@ -229,6 +229,95 @@ impl Cursor {
     }
 }
 
+/// Tri-state optional field for PATCH semantics (B-12): absent =
+/// leave unchanged, explicit `null` = clear, value = set. Plain
+/// `Option<T>` cannot distinguish absent from null in serde.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum PatchField<T> {
+    #[default]
+    Absent,
+    Clear,
+    Set(T),
+}
+
+impl<T> PatchField<T> {
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+    /// Apply to a stored optional value.
+    pub fn apply(&self, current: &mut Option<T>)
+    where
+        T: Clone,
+    {
+        match self {
+            Self::Absent => {}
+            Self::Clear => *current = None,
+            Self::Set(value) => *current = Some(value.clone()),
+        }
+    }
+    /// Apply to a stored string where clearing means empty.
+    pub fn apply_string(&self, current: &mut String)
+    where
+        T: Clone + Into<String>,
+    {
+        match self {
+            Self::Absent => {}
+            Self::Clear => current.clear(),
+            Self::Set(value) => *current = value.clone().into(),
+        }
+    }
+}
+
+impl<'de, T> Deserialize<'de> for PatchField<T>
+where
+    T: Deserialize<'de>,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match Option::<T>::deserialize(deserializer)? {
+            Some(value) => Ok(Self::Set(value)),
+            None => Ok(Self::Clear),
+        }
+    }
+}
+
+// Deserialize helper note: `#[serde(default, deserialize_with =
+// "...")]` is unnecessary — `PatchField` defaults to Absent and
+// explicit null deserializes to Clear via the impl above.
+
+/// Build a cursor page from `page_size + 1` fetched rows ordered by
+/// `(created_at, id)`. `key` extracts that pair from a row.
+pub fn cursor_page<T>(
+    mut rows: Vec<T>,
+    page_size: usize,
+    key: impl Fn(&T) -> (i64, String),
+) -> Page<T> {
+    let has_more = rows.len() > page_size;
+    if has_more {
+        rows.truncate(page_size);
+    }
+    let next_page_token = if has_more {
+        rows.last().map(|last| {
+            let (created_at_ms, id) = key(last);
+            Cursor { created_at_ms, id }.encode()
+        })
+    } else {
+        None
+    };
+    Page {
+        items: rows,
+        next_page_token,
+    }
+}
+
+/// Clamp a client limit into the shared page-size bounds.
+pub fn clamp_page_size(limit: Option<i64>, default: i64) -> usize {
+    let value = limit.unwrap_or(default);
+    value.clamp(1, i64::from(PAGE_SIZE_MAX)) as usize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

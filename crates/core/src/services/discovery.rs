@@ -31,8 +31,9 @@ use crate::permissions;
 
 use super::Actor;
 use super::feed::{
-    DebateSummary, LibrarySummary, LiveSummary, NodeSummary, load_debate_summaries,
-    load_library_summaries, load_live_summaries, load_node_summaries,
+    ActorSummary, ContributionSummary, DebateSummary, LibrarySummary, LiveSummary, NodeSummary,
+    PostSummary, load_contribution_summaries, load_debate_summaries, load_library_summaries,
+    load_live_summaries, load_node_summaries, load_post_summaries, load_user_identities,
 };
 
 /// Entity-type filter for unified search (§9).
@@ -94,6 +95,13 @@ pub struct UnifiedHit {
     pub created_at: i64,
     pub library: Option<LibrarySummary>,
     pub node: Option<NodeSummary>,
+    /// Structured entity summaries (B-07): exactly the field
+    /// matching `kind` is populated when the entity is visible.
+    pub actor: Option<ActorSummary>,
+    pub post: Option<PostSummary>,
+    pub live: Option<LiveSummary>,
+    pub debate: Option<DebateSummary>,
+    pub contribution: Option<ContributionSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -192,13 +200,50 @@ pub async fn unified_search(
             .then_with(|| a.id.cmp(&b.id))
     });
     let total = hits.len();
-    let items: Vec<UnifiedHit> = hits.into_iter().skip(offset).take(limit).collect();
+    let mut items: Vec<UnifiedHit> = hits.into_iter().skip(offset).take(limit).collect();
+    enrich_hits(db, actor, &mut items).await?;
     let next_cursor = if offset + items.len() < total {
         Some(encode_offset((offset + items.len()) as i64))
     } else {
         None
     };
     Ok(UnifiedSearchPage { items, next_cursor })
+}
+
+/// Attach structured summaries to one page of hits (B-07), batched
+/// per kind. Visibility was already decided by the search arms.
+async fn enrich_hits(db: &Db, actor: &Actor, items: &mut [UnifiedHit]) -> AppResult<()> {
+    let ids_of = |kind: &str| -> Vec<String> {
+        items
+            .iter()
+            .filter(|hit| hit.kind == kind)
+            .map(|hit| hit.id.clone())
+            .collect()
+    };
+    let people = load_user_identities(db, &ids_of("user")).await?;
+    let posts = load_post_summaries(db, actor, &ids_of("post")).await?;
+    let live = load_live_summaries(db, &ids_of("live_session")).await?;
+    let debates = load_debate_summaries(db, &ids_of("debate")).await?;
+    let contributions = load_contribution_summaries(db, &ids_of("contribution")).await?;
+    for hit in items.iter_mut() {
+        match hit.kind.as_str() {
+            "user" => {
+                if let Some((name, avatar)) = people.get(&hit.id) {
+                    hit.actor = Some(ActorSummary {
+                        id: hit.id.clone(),
+                        name: name.clone(),
+                        avatar_url: avatar.clone(),
+                    });
+                }
+            }
+            "post" => hit.post = posts.get(&hit.id).cloned(),
+            "live_session" => hit.live = live.get(&hit.id).cloned(),
+            "debate" => hit.debate = debates.get(&hit.id).cloned(),
+            "contribution" => hit.contribution = contributions.get(&hit.id).cloned(),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 async fn search_files_arm(
@@ -247,7 +292,7 @@ async fn search_files_arm(
         .map(|id| ("file".to_string(), id.clone()))
         .collect();
     let readable = permissions::readable_nodes(db, actor, &keys).await?;
-    let summaries = load_node_summaries(db, &keys).await?;
+    let summaries = load_node_summaries(db, actor, &keys).await?;
     let created: HashMap<String, i64> = load_created_at(db, "files", &candidate_ids).await?;
 
     let mut hits = Vec::new();
@@ -267,6 +312,11 @@ async fn search_files_arm(
             created_at: created.get(&id).copied().unwrap_or(0),
             library: None,
             node: Some(node.clone()),
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id,
         });
     }
@@ -301,7 +351,7 @@ async fn search_folders_arm(
         .map(|id| ("folder".to_string(), id.clone()))
         .collect();
     let readable = permissions::readable_nodes(db, actor, &keys).await?;
-    let summaries = load_node_summaries(db, &keys).await?;
+    let summaries = load_node_summaries(db, actor, &keys).await?;
     let created: HashMap<String, i64> = load_created_at(db, "folders", &candidate_ids).await?;
 
     let mut hits = Vec::new();
@@ -321,6 +371,11 @@ async fn search_folders_arm(
             created_at: created.get(&id).copied().unwrap_or(0),
             library: None,
             node: Some(node.clone()),
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id,
         });
     }
@@ -390,6 +445,11 @@ async fn search_libraries_arm(
             created_at,
             library: summaries.get(&id).cloned(),
             node: None,
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id,
         })
         .collect())
@@ -435,6 +495,11 @@ async fn search_people_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResul
             created_at,
             library: None,
             node: None,
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id,
         })
         .collect())
@@ -514,6 +579,11 @@ async fn search_posts_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResult
             created_at: row.created_at,
             library: None,
             node: None,
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id: row.id,
         });
     }
@@ -589,6 +659,11 @@ async fn search_live_arm(db: &Db, actor: &Actor, terms: &[String]) -> AppResult<
             created_at: row.created_at,
             library: None,
             node: None,
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id: row.id,
         });
     }
@@ -665,6 +740,11 @@ async fn search_debates_arm(
             created_at: row.created_at,
             library: None,
             node: None,
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id: row.id,
         });
     }
@@ -742,6 +822,11 @@ async fn search_contributions_arm(
             created_at: row.created_at,
             library: None,
             node: None,
+            actor: None,
+            post: None,
+            live: None,
+            debate: None,
+            contribution: None,
             id: row.id,
         });
     }
@@ -754,6 +839,7 @@ async fn search_contributions_arm(
 pub struct SuggestedPerson {
     pub id: String,
     pub name: String,
+    pub avatar_url: Option<String>,
     pub bio: String,
     pub follower_count: i64,
     pub is_following: bool,
@@ -816,7 +902,7 @@ pub async fn discovery(db: &Db, actor: &Actor, limit: i64) -> AppResult<Discover
         .iter()
         .map(|id| ("file".to_string(), id.clone()))
         .collect();
-    let node_summaries = load_node_summaries(db, &keys).await?;
+    let node_summaries = load_node_summaries(db, actor, &keys).await?;
     let trending_files: Vec<NodeSummary> = keys
         .iter()
         .filter_map(|key| node_summaries.get(key).cloned())
@@ -824,10 +910,10 @@ pub async fn discovery(db: &Db, actor: &Actor, limit: i64) -> AppResult<Discover
 
     // People by follower count, excluding the caller and people
     // they already follow.
-    let people: Vec<(String, String, String, i64)> = sqlx::query_as(
+    let people: Vec<(String, String, String, i64, Option<String>)> = sqlx::query_as(
         "SELECT u.id, u.display_name, u.bio, \
          (SELECT COUNT(*) FROM follows f \
-          WHERE f.target_kind = 'user' AND f.target_id = u.id) AS followers \
+          WHERE f.target_kind = 'user' AND f.target_id = u.id) AS followers, u.avatar_blob_hash \
          FROM users u \
          WHERE u.id <> ? \
            AND NOT EXISTS(SELECT 1 FROM follows f2 \
@@ -844,13 +930,16 @@ pub async fn discovery(db: &Db, actor: &Actor, limit: i64) -> AppResult<Discover
     .await?;
     let suggested_people = people
         .into_iter()
-        .map(|(id, name, bio, follower_count)| SuggestedPerson {
-            id,
-            name,
-            bio,
-            follower_count,
-            is_following: false,
-        })
+        .map(
+            |(id, name, bio, follower_count, avatar_hash)| SuggestedPerson {
+                avatar_url: super::avatar_url(&id, avatar_hash.as_deref()),
+                id,
+                name,
+                bio,
+                follower_count,
+                is_following: false,
+            },
+        )
         .collect();
 
     // Live now: newest live sessions, visibility-filtered with a

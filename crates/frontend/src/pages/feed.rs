@@ -23,7 +23,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api::{
     ApiError, ContributionSummaryItem, DebateSummaryItem, DiscoveryResponse, FeedItem, FileItem,
     LibrarySummaryItem, LiveSummaryItem, PostDetailItem, PostSummaryItem, UnifiedHitItem,
-    create_post, fetch_discovery, fetch_feed, fetch_wall, get_post, list_files_all, unified_search,
+    create_post, fetch_discovery, fetch_feed, fetch_wall, get_post, unified_search,
 };
 use crate::components::content_social::{
     contribution_kind_key, debate_status_key, live_status_key,
@@ -1461,12 +1461,9 @@ fn SearchHitCard(hit: UnifiedHitItem) -> impl IntoView {
 /// Maximum attachments per post, mirroring the backend
 /// `POST_ATTACHMENTS_MAX`; the server remains the authority.
 const POST_ATTACHMENTS_MAX: usize = 10;
-/// Attachment-picker scan bound: pages of the caller's files
-/// searched per query (100 per page). Documented limit — there is
-/// no endpoint enumerating every attachable file (own + public),
-/// so the picker searches the caller's own files across all
-/// folders and says when the scan was truncated.
-const PICKER_MAX_PAGES: usize = 10;
+/// Attachment picker reads the attachable-discovery endpoint
+/// (own + other users' Public files, B-11) one cursor page at a
+/// time and says when more results exist.
 /// Picker results shown at once.
 const PICKER_MAX_RESULTS: usize = 20;
 
@@ -1514,42 +1511,37 @@ pub fn PostComposer(
         picker_error.set(None);
         picker_truncated.set(false);
         spawn_local(async move {
-            let needle = query_value.trim().to_lowercase();
-            let mut found: Vec<FileItem> = Vec::new();
-            let mut cursor: Option<String> = None;
-            let mut failure: Option<ApiError> = None;
-            let mut truncated = false;
-            for _ in 0..PICKER_MAX_PAGES {
-                match list_files_all(None, cursor.as_deref(), Some("updated_at"), Some("desc"))
-                    .await
+            let needle = query_value.trim().to_string();
+            let (mut found, truncated, failure): (Vec<FileItem>, bool, Option<ApiError>) =
+                match crate::api::list_attachable_files(
+                    (!needle.is_empty()).then_some(needle.as_str()),
+                    None,
+                )
+                .await
                 {
                     Ok(page) => {
-                        for item in page.items {
-                            if item.is_folder() {
-                                continue;
-                            }
-                            if needle.is_empty() || item.name.to_lowercase().contains(&needle) {
-                                found.push(item);
-                            }
-                        }
-                        cursor = page.next_page_token;
-                        if found.len() >= PICKER_MAX_RESULTS {
-                            truncated = cursor.is_some();
-                            break;
-                        }
-                        if cursor.is_none() {
-                            break;
-                        }
+                        let truncated = page.next_page_token.is_some();
+                        let found = page
+                            .items
+                            .into_iter()
+                            .map(|item| FileItem {
+                                id: item.file_id,
+                                name: item.name,
+                                kind: "file".to_string(),
+                                owner_id: item.owner_id,
+                                mime_type: item.mime_type,
+                                category: Some(item.category),
+                                size_bytes: u64::try_from(item.size_bytes.unwrap_or(0))
+                                    .unwrap_or(0),
+                                thumbnail_url: item.thumbnail_url,
+                                page_count: item.page_count,
+                                ..Default::default()
+                            })
+                            .collect();
+                        (found, truncated, None)
                     }
-                    Err(err) => {
-                        failure = Some(err);
-                        break;
-                    }
-                }
-            }
-            if cursor.is_some() && found.len() < PICKER_MAX_RESULTS {
-                truncated = true;
-            }
+                    Err(err) => (Vec::new(), false, Some(err)),
+                };
             if picker_generation.get() != generation {
                 return;
             }

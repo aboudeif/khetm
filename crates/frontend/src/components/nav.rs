@@ -98,7 +98,11 @@ const LAUNCHER_ITEMS: [(&str, &str, &str); 9] = [
 ];
 
 fn notification_text(item: &NotificationItem) -> String {
+    if !item.target_accessible {
+        return tr("notifications.unavailable");
+    }
     let file = item.file_name.as_deref().unwrap_or("");
+    let actor = item.actor_name.as_deref().unwrap_or("");
     match item.kind.as_str() {
         "comment.reply" => tr_params("notifications.reply", &[("file", file)]),
         "comment.mention" => tr_params("notifications.mention", &[("file", file)]),
@@ -106,7 +110,11 @@ fn notification_text(item: &NotificationItem) -> String {
         // (the server falls back to the folder name when the grant
         // is on a folder).
         "share.granted" => tr_params("notifications.share_granted", &[("file", file)]),
-        _ => tr_params("notifications.top_level", &[("file", file)]),
+        "comment.top_level" => tr_params("notifications.top_level", &[("file", file)]),
+        kind => {
+            let key = format!("notifications.text_{}", kind.replace('.', "_"));
+            tr_params(&key, &[("actor", actor), ("file", file)])
+        }
     }
 }
 
@@ -259,8 +267,10 @@ pub fn Nav() -> AnyView {
         let navigate = navigate.clone();
         Callback::new(move |item: NotificationItem| {
             let id = item.id.clone();
-            let file_id = item.file_id.clone();
+            let file_id = item.file_id.clone().unwrap_or_default();
             let folder_id = item.folder_id.clone();
+            let navigation_path = item.navigation_path.clone();
+            let target_accessible = item.target_accessible;
             let was_read = item.is_read;
             notif_open.set(false);
             if !was_read {
@@ -272,7 +282,19 @@ pub fn Nav() -> AnyView {
             }
             // FL-22: a grant on a folder opens the folder itself
             // (the notification carries `folder_id` for folder grants).
-            let dest = if let Some(folder) = folder_id {
+            // Server-provided navigation wins; revoked access
+            // (target_accessible = false) never navigates to it.
+            let dest = if target_accessible {
+                if let Some(path) = navigation_path {
+                    path
+                } else if let Some(folder) = folder_id {
+                    format!("/folders/{folder}")
+                } else if file_id.is_empty() {
+                    "/files".to_string()
+                } else {
+                    format!("/files?select={}", crate::api::url_encode(&file_id))
+                }
+            } else if let Some(folder) = folder_id {
                 format!("/folders/{folder}")
             } else if file_id.is_empty() {
                 "/files".to_string()

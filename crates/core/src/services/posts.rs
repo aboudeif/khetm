@@ -23,7 +23,7 @@ use crate::audit::{ActivityEvent, ActorKind, Outcome, record as audit_record};
 use crate::db::{Db, now_epoch_ms};
 use crate::error::{AppError, AppResult};
 use crate::permissions::{self, Capability, SharingMode};
-use crate::types::Id;
+use crate::types::{Cursor, Id, Page};
 
 use super::feed::{ActivityType, NewActivity};
 use super::{Actor, RequestMeta};
@@ -32,6 +32,8 @@ use super::{Actor, RequestMeta};
 pub const POST_BODY_MAX_CHARS: usize = 5000;
 /// Maximum file attachments per post.
 pub const POST_ATTACHMENTS_MAX: usize = 10;
+/// Candidate rows scanned per visibility batch in post listing.
+pub const POST_SCAN_BATCH: i64 = 200;
 /// The reaction catalog (plan §7.2: determined during
 /// implementation).
 pub const REACTION_KINDS: [&str; 3] = ["like", "love", "insightful"];
@@ -44,11 +46,71 @@ pub struct ReactionCount {
 }
 
 /// One file attachment on a post (only ones the caller can read).
+/// Enriched metadata (B-07) so cards render meaningful previews
+/// without extra requests; `page_count` is `None` when extraction
+/// has not determined it — never fabricated.
 #[derive(Debug, Clone, Serialize)]
 pub struct AttachmentView {
     pub file_id: String,
     pub name: String,
     pub sharing_mode: SharingMode,
+    pub owner_id: String,
+    pub mime_type: Option<String>,
+    pub category: String,
+    pub size_bytes: Option<i64>,
+    pub thumbnail_url: Option<String>,
+    pub thumbnail_status: String,
+    pub page_count: Option<i64>,
+}
+
+/// SQL fragment + row shape shared by every AttachmentView loader.
+/// Columns: file_id, name, sharing_mode, owner_id, mime, category,
+/// size, thumbnail_status, has_artwork, page_count.
+pub(crate) const ATTACHMENT_COLUMNS: &str = "f.id, f.name, f.sharing_mode, f.owner_id, \
+    COALESCE(f.detected_mime, f.extension_mime), f.category, v.size_bytes, \
+    f.thumbnail_status, f.has_artwork, f.page_count";
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attachment_view(
+    file_id: String,
+    name: String,
+    mode: &str,
+    owner_id: String,
+    mime_type: Option<String>,
+    category: String,
+    size_bytes: Option<i64>,
+    thumbnail_status: String,
+    has_artwork: i64,
+    page_count: Option<i64>,
+) -> AppResult<AttachmentView> {
+    let thumbnail_url = if category == "image"
+        || ((category == "audio" || category == "video") && has_artwork != 0)
+    {
+        Some(format!(
+            "files/{file_id}/thumbnail?size={}",
+            crate::config::THUMBNAIL_GRID_PX
+        ))
+    } else {
+        None
+    };
+    Ok(AttachmentView {
+        file_id,
+        name,
+        sharing_mode: SharingMode::from_db_value(mode)?,
+        owner_id,
+        mime_type: mime_type.map(|m| {
+            if m.eq_ignore_ascii_case("audio/m4a") {
+                "audio/mp4".to_string()
+            } else {
+                m
+            }
+        }),
+        category,
+        size_bytes,
+        thumbnail_url,
+        thumbnail_status,
+        page_count,
+    })
 }
 
 /// One post, as returned by the API.
@@ -57,6 +119,7 @@ pub struct PostView {
     pub id: String,
     pub author_id: String,
     pub author_name: String,
+    pub author_avatar_url: Option<String>,
     pub body: String,
     /// `file` | `folder` | `library` | null (standalone).
     pub node_kind: Option<String>,
@@ -77,6 +140,7 @@ pub struct PostCommentView {
     pub parent_comment_id: Option<String>,
     pub author_id: String,
     pub author_name: String,
+    pub author_avatar_url: Option<String>,
     pub body: String,
     pub edited_at: Option<i64>,
     pub reactions: Vec<ReactionCount>,
@@ -118,7 +182,7 @@ pub struct SetReactionRequest {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct PostRow {
+pub(crate) struct PostRow {
     id: String,
     author_id: String,
     body: String,
@@ -180,7 +244,7 @@ async fn load_post(db: &Db, post_id: &str) -> AppResult<Option<PostRow>> {
 }
 
 /// Whether the caller may see this post (see module docs).
-async fn can_view_post(db: &Db, actor: &Actor, post: &PostRow) -> AppResult<bool> {
+pub(crate) async fn can_view_post(db: &Db, actor: &Actor, post: &PostRow) -> AppResult<bool> {
     if post.deleted_at.is_some() {
         return Ok(false);
     }
@@ -246,29 +310,60 @@ async fn my_reaction(
     Ok(kind)
 }
 
+async fn author_identity(db: &Db, author_id: &str) -> AppResult<(String, Option<String>)> {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT display_name, avatar_blob_hash FROM users WHERE id = ?")
+            .bind(author_id)
+            .fetch_optional(db.pool())
+            .await?;
+    Ok(match row {
+        Some((name, hash)) => (name, super::avatar_url(author_id, hash.as_deref())),
+        None => (String::new(), None),
+    })
+}
+
 async fn to_post_view(db: &Db, actor: &Actor, post: PostRow) -> AppResult<PostView> {
-    let author_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-        .bind(&post.author_id)
-        .fetch_optional(db.pool())
-        .await?
-        .unwrap_or_default();
-    let attachment_rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT a.file_id, f.name, f.sharing_mode \
-         FROM post_attachments a JOIN files f ON f.id = a.file_id \
+    let (author_name, author_avatar_url) = author_identity(db, &post.author_id).await?;
+    let sql = format!(
+        "SELECT {ATTACHMENT_COLUMNS} FROM post_attachments a \
+         JOIN files f ON f.id = a.file_id \
+         LEFT JOIN versions v ON v.id = f.current_version_id \
          WHERE a.post_id = ? AND f.is_deleted = 0 AND f.is_blocked = 0 \
-         ORDER BY a.position ASC, a.file_id ASC",
-    )
-    .bind(&post.id)
-    .fetch_all(db.pool())
-    .await?;
+         ORDER BY a.position ASC, a.file_id ASC"
+    );
+    #[allow(clippy::type_complexity)]
+    let attachment_rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<i64>,
+        String,
+        i64,
+        Option<i64>,
+    )> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(&post.id)
+        .fetch_all(db.pool())
+        .await?;
     let mut attachments = Vec::new();
-    for (file_id, name, mode) in attachment_rows {
+    for (file_id, name, mode, owner_id, mime, category, size, thumb_status, artwork, pages) in
+        attachment_rows
+    {
         if permissions::can(db, Some(actor), "file", &file_id, Capability::Read).await? {
-            attachments.push(AttachmentView {
+            attachments.push(attachment_view(
                 file_id,
                 name,
-                sharing_mode: SharingMode::from_db_value(&mode)?,
-            });
+                &mode,
+                owner_id,
+                mime,
+                category,
+                size,
+                thumb_status,
+                artwork,
+                pages,
+            )?);
         }
     }
     let comment_count: i64 = sqlx::query_scalar(
@@ -283,6 +378,7 @@ async fn to_post_view(db: &Db, actor: &Actor, post: PostRow) -> AppResult<PostVi
         id: post.id,
         author_id: post.author_id,
         author_name,
+        author_avatar_url,
         body: post.body,
         node_kind: post.node_kind,
         node_id: post.node_id,
@@ -311,6 +407,89 @@ async fn validate_attachment(db: &Db, actor: &Actor, file_id: &str) -> AppResult
         return Err(AppError::Forbidden);
     }
     Ok(())
+}
+
+/// One attachable file (B-11): the enriched attachment shape plus
+/// whether the caller owns it.
+#[derive(Debug, Clone, Serialize)]
+pub struct AttachableFile {
+    #[serde(flatten)]
+    pub attachment: AttachmentView,
+    pub is_own: bool,
+    pub created_at: i64,
+}
+
+/// Search files the caller may attach to a post/contribution
+/// (B-11): their own live files plus other users' Public live
+/// files — exactly the set [`validate_attachment`] accepts, so
+/// discovery never offers a file creation would reject. Blocked
+/// and trashed files are excluded; name substring filter;
+/// cursor-paginated, newest first.
+pub async fn list_attachable_files(
+    db: &Db,
+    actor: &Actor,
+    query: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<AttachableFile>> {
+    actor.require_authenticated()?;
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let pattern = format!("%{}%", query.unwrap_or("").trim());
+    let mut qb = sqlx::QueryBuilder::new(format!(
+        "SELECT {ATTACHMENT_COLUMNS}, f.created_at FROM files f \
+         LEFT JOIN versions v ON v.id = f.current_version_id \
+         WHERE f.is_deleted = 0 AND f.is_blocked = 0 \
+           AND (f.owner_id = "
+    ));
+    qb.push_bind(actor.user_id.clone());
+    qb.push(" OR f.sharing_mode = 'public' OR ");
+    qb.push_bind(i64::from(actor.is_admin));
+    qb.push(" = 1) AND f.name LIKE ");
+    qb.push_bind(pattern);
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (f.created_at < ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (f.created_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND f.id < ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY f.created_at DESC, f.id DESC LIMIT ");
+    qb.push_bind(page_size as i64 + 1);
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<i64>,
+        String,
+        i64,
+        Option<i64>,
+        i64,
+    )> = qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.10, row.0.clone()));
+    let mut items = Vec::new();
+    for (fid, name, mode, owner, mime, cat, size, status, artwork, pages, created_at) in page.items
+    {
+        let is_own = owner == actor.user_id;
+        items.push(AttachableFile {
+            attachment: attachment_view(
+                fid, name, &mode, owner, mime, cat, size, status, artwork, pages,
+            )?,
+            is_own,
+            created_at,
+        });
+    }
+    Ok(Page {
+        items,
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Publish a post, standalone or associated with content the author
@@ -424,33 +603,128 @@ pub async fn list_posts(
     node_id: Option<&str>,
     limit: i64,
 ) -> AppResult<Vec<PostView>> {
-    let limit = limit.clamp(1, 100);
-    let rows: Vec<PostRow> = sqlx::query_as(
-        "SELECT id, author_id, body, node_kind, node_id, created_at, updated_at, deleted_at \
-         FROM posts WHERE deleted_at IS NULL \
-           AND (? IS NULL OR author_id = ?) \
-           AND (? IS NULL OR node_kind = ?) \
-           AND (? IS NULL OR node_id = ?) \
-         ORDER BY created_at DESC, id DESC LIMIT 500",
+    Ok(
+        list_posts_page(db, actor, author_id, node_kind, node_id, None, limit)
+            .await?
+            .items,
     )
-    .bind(author_id)
-    .bind(author_id)
-    .bind(node_kind)
-    .bind(node_kind)
-    .bind(node_id)
-    .bind(node_id)
-    .fetch_all(db.pool())
-    .await?;
-    let mut out = Vec::new();
-    for post in rows {
-        if out.len() >= usize::try_from(limit).unwrap_or(100) {
+}
+
+/// Cursor-paginated post list (B-08), newest first. Related-post
+/// semantics (B-10): filtering by a file node matches posts
+/// associated with it AND posts that merely attach it. Candidates
+/// are scanned in batches and visibility-filtered, so a page is
+/// filled whenever enough visible posts exist; the cursor resumes
+/// after the last scanned row (no duplicates, no skips).
+pub async fn list_posts_page(
+    db: &Db,
+    actor: &Actor,
+    author_id: Option<&str>,
+    node_kind: Option<&str>,
+    node_id: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<PostView>> {
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let mut scan: Option<Cursor> = match cursor {
+        Some(token) => Some(Cursor::decode(token)?),
+        None => None,
+    };
+    let mut items: Vec<PostView> = Vec::new();
+    let mut exhausted = false;
+    // Bounded scan: at most this many candidate batches per page.
+    const SCAN_BATCHES_MAX: usize = 20;
+    for _ in 0..SCAN_BATCHES_MAX {
+        if items.len() >= page_size {
             break;
         }
-        if can_view_post(db, actor, &post).await? {
-            out.push(to_post_view(db, actor, post).await?);
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT id, author_id, body, node_kind, node_id, created_at, updated_at, deleted_at \
+             FROM posts WHERE deleted_at IS NULL",
+        );
+        if let Some(author) = author_id {
+            query.push(" AND author_id = ");
+            query.push_bind(author.to_string());
+        }
+        if let (Some(kind), Some(id)) = (node_kind, node_id) {
+            if kind == "file" {
+                // Associated OR attachment-associated (B-10).
+                query.push(" AND ((node_kind = 'file' AND node_id = ");
+                query.push_bind(id.to_string());
+                query.push(
+                    ") OR EXISTS(SELECT 1 FROM post_attachments pa \
+                     WHERE pa.post_id = posts.id AND pa.file_id = ",
+                );
+                query.push_bind(id.to_string());
+                query.push("))");
+            } else {
+                query.push(" AND node_kind = ");
+                query.push_bind(kind.to_string());
+                query.push(" AND node_id = ");
+                query.push_bind(id.to_string());
+            }
+        }
+        if let Some(cursor) = &scan {
+            query.push(" AND (created_at < ");
+            query.push_bind(cursor.created_at_ms);
+            query.push(" OR (created_at = ");
+            query.push_bind(cursor.created_at_ms);
+            query.push(" AND id < ");
+            query.push_bind(cursor.id.clone());
+            query.push("))");
+        }
+        query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+        query.push_bind(POST_SCAN_BATCH + 1);
+        let rows: Vec<PostRow> = query.build_query_as().fetch_all(db.pool()).await?;
+        if rows.is_empty() {
+            exhausted = true;
+            break;
+        }
+        let batch_len = rows.len();
+        for post in rows {
+            scan = Some(Cursor {
+                created_at_ms: post.created_at,
+                id: post.id.clone(),
+            });
+            if items.len() >= page_size {
+                // Cursor must resume at the first unreturned row:
+                // step back by re-scanning from the last returned
+                // item instead. Handled below via items.last().
+                break;
+            }
+            if can_view_post(db, actor, &post).await? {
+                items.push(to_post_view(db, actor, post).await?);
+            }
+        }
+        if batch_len <= POST_SCAN_BATCH as usize {
+            // Last candidate batch; exhausted only if we consumed
+            // it without filling the page from a full batch.
+            if items.len() < page_size {
+                exhausted = true;
+            }
+            break;
         }
     }
-    Ok(out)
+    let next_page_token = if exhausted {
+        None
+    } else if items.len() >= page_size {
+        items.last().map(|last| {
+            Cursor {
+                created_at_ms: last.created_at,
+                id: last.id.clone(),
+            }
+            .encode()
+        })
+    } else {
+        // Scan budget spent before filling the page: resume after
+        // the last scanned candidate.
+        scan.map(|cursor| cursor.encode())
+    };
+    Ok(Page {
+        items,
+        next_page_token,
+    })
 }
 
 /// Edit a post's body. Author or admin only.
@@ -538,11 +812,7 @@ async fn to_comment_view(
     actor: &Actor,
     comment: CommentRow,
 ) -> AppResult<PostCommentView> {
-    let author_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-        .bind(&comment.author_id)
-        .fetch_optional(db.pool())
-        .await?
-        .unwrap_or_default();
+    let (author_name, author_avatar_url) = author_identity(db, &comment.author_id).await?;
     Ok(PostCommentView {
         reactions: reaction_counts(db, "post_comment", &comment.id).await?,
         my_reaction: my_reaction(db, actor, "post_comment", &comment.id).await?,
@@ -551,6 +821,7 @@ async fn to_comment_view(
         parent_comment_id: comment.parent_comment_id,
         author_id: comment.author_id,
         author_name,
+        author_avatar_url,
         body: comment.body,
         edited_at: comment.edited_at,
         created_at: comment.created_at,
@@ -567,21 +838,29 @@ pub async fn create_comment(
     post_id: &str,
     req: &CreateCommentRequest,
 ) -> AppResult<PostCommentView> {
+    actor.require_authenticated()?;
     let post = require_viewable_post(db, actor, post_id).await?;
+    // Comment capability on the associated content (B-03): an
+    // explicit Comment Deny blocks commenting even for readers.
+    if let (Some(kind), Some(id)) = (&post.node_kind, &post.node_id) {
+        super::require_associated_capability(db, actor, kind, id, Capability::Comment).await?;
+    }
     // User blocking (Stage 4): no commenting across a block.
     if super::trust::is_blocked_pair(db, &actor.user_id, &post.author_id).await? {
         return Err(AppError::Forbidden);
     }
     let body = validate_body(&req.body)?;
+    let mut reply_to_author: Option<String> = None;
     if let Some(parent_id) = &req.parent_comment_id {
-        let parent: Option<(String, Option<String>)> = sqlx::query_as(
-            "SELECT post_id, parent_comment_id FROM post_comments \
+        let parent: Option<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT post_id, parent_comment_id, author_id FROM post_comments \
              WHERE id = ? AND deleted_at IS NULL",
         )
         .bind(parent_id)
         .fetch_optional(db.pool())
         .await?;
-        let (parent_post_id, grandparent) = parent.ok_or(AppError::NotFound)?;
+        let (parent_post_id, grandparent, parent_author) = parent.ok_or(AppError::NotFound)?;
+        reply_to_author = Some(parent_author);
         if parent_post_id != post.id {
             return Err(AppError::NotFound);
         }
@@ -625,6 +904,28 @@ pub async fn create_comment(
     .execute(&mut *tx)
     .await?;
     audit_record(&mut tx, &event).await?;
+    // Social notifications (B-09): post author, plus the parent
+    // comment author on replies.
+    super::notifications::notify_social(
+        &mut tx,
+        &post.author_id,
+        &actor.user_id,
+        super::notifications::NotificationKind::PostComment,
+        "post",
+        &post.id,
+    )
+    .await?;
+    if let Some(parent_author) = &reply_to_author {
+        super::notifications::notify_social(
+            &mut tx,
+            parent_author,
+            &actor.user_id,
+            super::notifications::NotificationKind::PostComment,
+            "post",
+            &post.id,
+        )
+        .await?;
+    }
     tx.commit().await?;
     to_comment_view(db, actor, comment).await
 }
@@ -637,22 +938,52 @@ pub async fn list_comments(
     post_id: &str,
     limit: i64,
 ) -> AppResult<Vec<PostCommentView>> {
+    Ok(list_comments_page(db, actor, post_id, None, limit)
+        .await?
+        .items)
+}
+
+/// Cursor-paginated post comments (B-08), oldest first; cursor
+/// resumes strictly after `(created_at, id)`.
+pub async fn list_comments_page(
+    db: &Db,
+    actor: &Actor,
+    post_id: &str,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<PostCommentView>> {
     let post = require_viewable_post(db, actor, post_id).await?;
-    let rows: Vec<CommentRow> = sqlx::query_as(
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut query = sqlx::QueryBuilder::new(
         "SELECT id, post_id, parent_comment_id, author_id, body, edited_at, \
          created_at, updated_at FROM post_comments \
-         WHERE post_id = ? AND deleted_at IS NULL \
-         ORDER BY created_at ASC, id ASC LIMIT ?",
-    )
-    .bind(&post.id)
-    .bind(limit.clamp(1, 500))
-    .fetch_all(db.pool())
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for comment in rows {
-        out.push(to_comment_view(db, actor, comment).await?);
+         WHERE post_id = ",
+    );
+    query.push_bind(post.id.clone());
+    query.push(" AND deleted_at IS NULL");
+    if let Some(cursor) = &cursor {
+        query.push(" AND (created_at > ");
+        query.push_bind(cursor.created_at_ms);
+        query.push(" OR (created_at = ");
+        query.push_bind(cursor.created_at_ms);
+        query.push(" AND id > ");
+        query.push_bind(cursor.id.clone());
+        query.push("))");
     }
-    Ok(out)
+    query.push(" ORDER BY created_at ASC, id ASC LIMIT ");
+    query.push_bind(page_size as i64 + 1);
+    let rows: Vec<CommentRow> = query.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.created_at, row.id.clone()));
+    let mut items = Vec::with_capacity(page.items.len());
+    for comment in page.items {
+        items.push(to_comment_view(db, actor, comment).await?);
+    }
+    Ok(Page {
+        items,
+        next_page_token: page.next_page_token,
+    })
 }
 
 async fn load_comment(db: &Db, comment_id: &str) -> AppResult<Option<CommentRow>> {
@@ -760,7 +1091,7 @@ async fn require_reaction_target(
     target_kind: &str,
     target_id: &str,
     enforce_block: bool,
-) -> AppResult<Option<String>> {
+) -> AppResult<(String, Option<String>)> {
     let node_file = |kind: &Option<String>, id: &Option<String>| match (kind.as_deref(), id) {
         (Some("file"), Some(id)) => Some(id.clone()),
         _ => None,
@@ -795,7 +1126,7 @@ async fn require_reaction_target(
     if enforce_block && super::trust::is_blocked_pair(db, &actor.user_id, &author_id).await? {
         return Err(AppError::Forbidden);
     }
-    Ok(file_id)
+    Ok((author_id, file_id))
 }
 
 /// Audit event for a reaction change on any target kind.
@@ -840,7 +1171,9 @@ pub async fn set_reaction(
     if !REACTION_KINDS.contains(&req.kind.as_str()) {
         return Err(AppError::validation_failed("reaction.invalid_kind"));
     }
-    let file_id = require_reaction_target(db, actor, target_kind, target_id, true).await?;
+    actor.require_authenticated()?;
+    let (target_author, file_id) =
+        require_reaction_target(db, actor, target_kind, target_id, true).await?;
     let event = reaction_event(
         actor,
         meta,
@@ -851,6 +1184,14 @@ pub async fn set_reaction(
         json!({ "kind": req.kind }),
     );
     let mut tx = db.pool().begin().await?;
+    let previous: Option<String> = sqlx::query_scalar(
+        "SELECT kind FROM reactions WHERE target_kind = ? AND target_id = ? AND user_id = ?",
+    )
+    .bind(target_kind)
+    .bind(target_id)
+    .bind(&actor.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO reactions (target_kind, target_id, user_id, kind, created_at) \
          VALUES (?, ?, ?, ?, ?) \
@@ -865,6 +1206,39 @@ pub async fn set_reaction(
     .execute(&mut *tx)
     .await?;
     audit_record(&mut tx, &event).await?;
+    if previous.as_deref() != Some(req.kind.as_str()) {
+        // Notify the target author (B-09); navigation resolves to
+        // the post/debate containing the target.
+        let (nav_kind, nav_id) = match target_kind {
+            "post" => ("post", target_id.to_string()),
+            "post_comment" => {
+                let post_id: Option<String> =
+                    sqlx::query_scalar("SELECT post_id FROM post_comments WHERE id = ?")
+                        .bind(target_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                ("post", post_id.unwrap_or_else(|| target_id.to_string()))
+            }
+            "debate" => ("debate", target_id.to_string()),
+            _ => {
+                let debate_id: Option<String> =
+                    sqlx::query_scalar("SELECT debate_id FROM debate_arguments WHERE id = ?")
+                        .bind(target_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                ("debate", debate_id.unwrap_or_else(|| target_id.to_string()))
+            }
+        };
+        super::notifications::notify_social(
+            &mut tx,
+            &target_author,
+            &actor.user_id,
+            super::notifications::NotificationKind::PostReaction,
+            nav_kind,
+            &nav_id,
+        )
+        .await?;
+    }
     tx.commit().await?;
     reaction_counts(db, target_kind, target_id).await
 }
@@ -879,7 +1253,8 @@ pub async fn remove_reaction(
 ) -> AppResult<Vec<ReactionCount>> {
     let target_kind = validate_reaction_target(target_kind)?;
     // Removing one's own reaction stays allowed across a block.
-    let file_id = require_reaction_target(db, actor, target_kind, target_id, false).await?;
+    let (_author, file_id) =
+        require_reaction_target(db, actor, target_kind, target_id, false).await?;
     let event = reaction_event(
         actor,
         meta,
@@ -1137,5 +1512,100 @@ mod tests {
             .await
             .expect("now visible");
         assert_eq!(view.attachments.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn related_posts_include_attachment_associated_and_anonymous_reads_public() {
+        let db = test_db().await;
+        seed_user(&db, "alice").await;
+        seed_user(&db, "bob").await;
+        seed_file(&db, "alice", "pub-file", "public").await;
+        seed_file(&db, "alice", "priv-file", "private").await;
+        let alice = Actor::new("alice", false);
+        let bob = Actor::new("bob", false);
+        let anon = Actor::anonymous();
+        let meta = RequestMeta::default();
+
+        // Standalone post merely attaching the public file (B-10).
+        let mut req = post_req("attached only");
+        req.attachment_file_ids = vec!["pub-file".to_string()];
+        let attached = create_post(&db, &alice, &meta, &req)
+            .await
+            .expect("attached post");
+        assert_eq!(attached.attachments.len(), 1);
+        assert_eq!(attached.attachments[0].sharing_mode.as_str(), "public");
+        assert!(attached.attachments[0].owner_id == "alice");
+
+        let page = list_posts_page(&db, &anon, None, Some("file"), Some("pub-file"), None, 10)
+            .await
+            .expect("related page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, attached.id);
+
+        // Anonymous cannot see private-file posts or attach private
+        // files of others; attachable discovery lists own + public.
+        let mut req = post_req("private attached");
+        req.attachment_file_ids = vec!["priv-file".to_string()];
+        let private_post = create_post(&db, &alice, &meta, &req)
+            .await
+            .expect("private attached post");
+        // The standalone post itself is public social content, but
+        // its private attachment must not leak to non-readers.
+        let anon_view = get_post(&db, &anon, &private_post.id)
+            .await
+            .expect("standalone post is public");
+        assert!(anon_view.attachments.is_empty());
+        let bob_view = get_post(&db, &bob, &private_post.id)
+            .await
+            .expect("standalone post is public");
+        assert!(bob_view.attachments.is_empty());
+        let attachable = list_attachable_files(&db, &bob, None, None, 50)
+            .await
+            .expect("attachable");
+        let ids: Vec<&str> = attachable
+            .items
+            .iter()
+            .map(|item| item.attachment.file_id.as_str())
+            .collect();
+        assert!(ids.contains(&"pub-file"));
+        assert!(!ids.contains(&"priv-file"));
+        assert!(
+            list_attachable_files(&db, &anon, None, None, 50)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn posts_cursor_walk_has_no_duplicates_or_skips() {
+        let db = test_db().await;
+        seed_user(&db, "alice").await;
+        let alice = Actor::new("alice", false);
+        let meta = RequestMeta::default();
+        let mut created = Vec::new();
+        for index in 0..7 {
+            let post = create_post(&db, &alice, &meta, &post_req(&format!("post {index}")))
+                .await
+                .expect("post");
+            created.push(post.id);
+        }
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = list_posts_page(&db, &alice, None, None, None, cursor.as_deref(), 3)
+                .await
+                .expect("page");
+            seen.extend(page.items.iter().map(|post| post.id.clone()));
+            cursor = page.next_page_token;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), created.len());
+        let mut sorted_seen = seen.clone();
+        sorted_seen.sort();
+        let mut sorted_created = created.clone();
+        sorted_created.sort();
+        assert_eq!(sorted_seen, sorted_created);
     }
 }

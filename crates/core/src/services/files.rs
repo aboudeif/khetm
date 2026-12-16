@@ -174,6 +174,46 @@ pub struct Capabilities {
     pub can_favorite: bool,
     pub can_restore: bool,
     pub can_comment: bool,
+    /// Start a live session around this node (Broadcast, B-03).
+    pub can_broadcast: bool,
+    /// Start/join a debate around this node (Debate, B-03).
+    pub can_debate: bool,
+    /// Print this file (Print, B-03; folders: always false).
+    pub can_print: bool,
+}
+
+/// The permission engine's interaction decisions for one node,
+/// used to derive DTO capability flags (B-03) instead of
+/// hardcoding them per relationship.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EngineCapabilities {
+    pub download: bool,
+    pub comment: bool,
+    pub broadcast: bool,
+    pub debate: bool,
+    pub share: bool,
+    pub print: bool,
+}
+
+/// Evaluate every interaction capability for `actor` on one node
+/// through the centralized permission engine.
+pub async fn engine_capabilities(
+    db: &Db,
+    actor: &Actor,
+    node_kind: &str,
+    node_id: &str,
+) -> AppResult<EngineCapabilities> {
+    use crate::permissions::Capability as Cap;
+    Ok(EngineCapabilities {
+        download: crate::permissions::can(db, Some(actor), node_kind, node_id, Cap::Download)
+            .await?,
+        comment: crate::permissions::can(db, Some(actor), node_kind, node_id, Cap::Comment).await?,
+        broadcast: crate::permissions::can(db, Some(actor), node_kind, node_id, Cap::Broadcast)
+            .await?,
+        debate: crate::permissions::can(db, Some(actor), node_kind, node_id, Cap::Debate).await?,
+        share: crate::permissions::can(db, Some(actor), node_kind, node_id, Cap::Share).await?,
+        print: crate::permissions::can(db, Some(actor), node_kind, node_id, Cap::Print).await?,
+    })
 }
 
 impl Capabilities {
@@ -196,6 +236,9 @@ impl Capabilities {
                 can_favorite: true,
                 can_restore: false,
                 can_comment: true,
+                can_broadcast: true,
+                can_debate: true,
+                can_print: true,
             }
         }
     }
@@ -216,6 +259,8 @@ impl Capabilities {
             Self {
                 can_download: true,
                 can_share: true,
+                can_broadcast: true,
+                can_debate: true,
                 ..Self::default()
             }
         } else {
@@ -226,83 +271,86 @@ impl Capabilities {
                 can_delete: true,
                 can_share: true,
                 can_favorite: true,
+                can_broadcast: true,
+                can_debate: true,
                 ..Self::default()
             }
         }
     }
 
     /// Flags for a file shared with the caller via a grant (FL-21):
-    /// a viewer may download, favorite and comment; an editor may
-    /// additionally rename, move and delete. Sharing stays
-    /// owner-only, so `can_share` is always false here. Trashed
-    /// nodes are never visible to grantees, so no deleted branch.
-    pub fn for_granted_file(role: GrantRole) -> Self {
-        match role {
-            GrantRole::Viewer => Self {
-                can_download: true,
-                can_favorite: true,
-                can_comment: true,
-                ..Self::default()
-            },
-            GrantRole::Editor => Self {
-                can_download: true,
-                can_rename: true,
-                can_move: true,
-                can_delete: true,
-                can_favorite: true,
-                can_comment: true,
-                ..Self::default()
-            },
+    /// the grant role decides rename/move/delete; interaction
+    /// flags (download/comment/broadcast/debate/share/print) come
+    /// from the permission engine, so an explicit Deny rule is
+    /// reflected instead of hardcoded (B-03).
+    pub fn for_granted_file(role: GrantRole, engine: EngineCapabilities) -> Self {
+        let editor = matches!(role, GrantRole::Editor);
+        Self {
+            can_download: engine.download,
+            can_rename: editor,
+            can_move: editor,
+            can_delete: editor,
+            can_share: engine.share,
+            can_favorite: true,
+            can_restore: false,
+            can_comment: engine.comment,
+            can_broadcast: engine.broadcast,
+            can_debate: engine.debate,
+            can_print: engine.print,
         }
     }
 
-    /// Flags for a folder shared with the caller via a grant (FL-21,
-    /// FL-44): same split as [`Self::for_granted_file`], minus comments
-    /// (folders support no comments); favorites ARE supported, mirroring
-    /// files — a viewer may favorite a shared folder, an editor may
-    /// additionally rename, move and delete it.
-    pub fn for_granted_folder(role: GrantRole) -> Self {
-        match role {
-            GrantRole::Viewer => Self {
-                can_download: true,
-                can_favorite: true,
-                ..Self::default()
-            },
-            GrantRole::Editor => Self {
-                can_download: true,
-                can_rename: true,
-                can_move: true,
-                can_delete: true,
-                can_favorite: true,
-                ..Self::default()
-            },
+    /// Folder twin of [`Self::for_granted_file`] (no comments or
+    /// print on folders).
+    pub fn for_granted_folder(role: GrantRole, engine: EngineCapabilities) -> Self {
+        let editor = matches!(role, GrantRole::Editor);
+        Self {
+            can_download: engine.download,
+            can_rename: editor,
+            can_move: editor,
+            can_delete: editor,
+            can_share: engine.share,
+            can_favorite: true,
+            can_restore: false,
+            can_comment: false,
+            can_broadcast: engine.broadcast,
+            can_debate: engine.debate,
+            can_print: false,
         }
     }
 
     /// Flags for a file the caller may read without owning it and
-    /// without a grant (Phase UI-4): Public mode, a library
-    /// membership, or an explicit permission rule. Read access is
-    /// what lets the caller see the DTO at all; commenting and
-    /// favoriting follow read access (their services require read
-    /// only), while download is the permission engine's separate
-    /// Download decision, passed in by the caller — never inferred
-    /// from the sharing-mode label. Everything else stays
-    /// owner-only.
-    pub fn for_reader_file(can_download: bool) -> Self {
+    /// without a grant: Public mode, a library membership, or an
+    /// explicit permission rule. Every interaction flag is the
+    /// engine's decision (B-03); anonymous readers get
+    /// download/print only when the engine allows them, and never
+    /// favorite.
+    pub fn for_reader_file(engine: EngineCapabilities, authenticated: bool) -> Self {
         Self {
-            can_download,
-            can_favorite: true,
-            can_comment: true,
+            can_download: engine.download,
+            can_share: engine.share,
+            can_favorite: authenticated,
+            can_comment: engine.comment,
+            can_broadcast: engine.broadcast,
+            can_debate: engine.debate,
+            can_print: engine.print,
             ..Self::default()
         }
     }
 
-    /// Folder twin of [`Self::for_reader_file`]: no comments on
-    /// folders, and the root folder cannot be favorited.
-    pub fn for_reader_folder(can_download: bool, is_root: bool) -> Self {
+    /// Folder twin of [`Self::for_reader_file`]: no comments or
+    /// print on folders, and the root folder cannot be favorited.
+    pub fn for_reader_folder(
+        engine: EngineCapabilities,
+        is_root: bool,
+        authenticated: bool,
+    ) -> Self {
         Self {
-            can_download,
-            can_favorite: !is_root,
+            can_download: engine.download,
+            can_share: engine.share,
+            can_favorite: authenticated && !is_root,
+            can_broadcast: engine.broadcast,
+            can_debate: engine.debate,
             ..Self::default()
         }
     }
@@ -336,6 +384,22 @@ pub struct FileDto {
     pub id: String,
     pub folder_id: String,
     pub owner_id: String,
+    /// Owner display name (B-07).
+    #[serde(default)]
+    pub owner_name: String,
+    /// Owner avatar URL when set (B-07).
+    #[serde(default)]
+    pub owner_avatar_url: Option<String>,
+    /// Whether the caller follows this file (B-07).
+    #[serde(default)]
+    pub is_following: bool,
+    /// Follower count (B-07).
+    #[serde(default)]
+    pub follower_count: i64,
+    /// Page count for paged documents when extraction determined
+    /// it; `None` when unknown (never fabricated).
+    #[serde(default)]
+    pub page_count: Option<i64>,
     pub name: String,
     /// Node discriminator, always `"file"` on this DTO.
     #[serde(default)]
@@ -442,6 +506,18 @@ pub struct FolderDto {
     pub id: String,
     pub parent_id: Option<String>,
     pub owner_id: String,
+    /// Owner display name (B-07).
+    #[serde(default)]
+    pub owner_name: String,
+    /// Owner avatar URL when set (B-07).
+    #[serde(default)]
+    pub owner_avatar_url: Option<String>,
+    /// Folders are not followable: always false / 0, present for a
+    /// uniform node shape (B-07).
+    #[serde(default)]
+    pub is_following: bool,
+    #[serde(default)]
+    pub follower_count: i64,
     pub name: String,
     /// Node discriminator, always `"folder"` on this DTO.
     #[serde(default)]
@@ -561,6 +637,9 @@ pub(crate) struct FileRow {
     deleted_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
+    owner_name: String,
+    owner_avatar_hash: Option<String>,
+    page_count: Option<i64>,
 }
 
 impl From<FileRow> for FileDto {
@@ -587,6 +666,11 @@ impl From<FileRow> for FileDto {
             None
         };
         Self {
+            owner_avatar_url: super::avatar_url(&row.owner_id, row.owner_avatar_hash.as_deref()),
+            owner_name: row.owner_name,
+            is_following: false,
+            follower_count: 0,
+            page_count: row.page_count,
             id: row.id,
             folder_id: row.folder_id,
             owner_id: row.owner_id,
@@ -653,6 +737,10 @@ impl From<FolderRow> for FolderDto {
         let is_deleted = row.is_deleted != 0;
         let is_root = row.parent_id.is_none();
         Self {
+            owner_name: String::new(),
+            owner_avatar_url: None,
+            is_following: false,
+            follower_count: 0,
             id: row.id,
             parent_id: row.parent_id,
             owner_id: row.owner_id,
@@ -684,7 +772,10 @@ pub(crate) const FILE_COLUMNS: &str = "f.id, f.folder_id, f.owner_id, f.name, \
     f.current_version_id, \
     v.version AS current_version, f.metadata_version AS version, v.size_bytes AS size_bytes, \
     v.blob_hash AS checksum, f.sharing_mode, \
-    f.is_deleted, f.deleted_at, f.created_at, f.updated_at";
+    f.is_deleted, f.deleted_at, f.created_at, f.updated_at, \
+    (SELECT u.display_name FROM users u WHERE u.id = f.owner_id) AS owner_name, \
+    (SELECT u.avatar_blob_hash FROM users u WHERE u.id = f.owner_id) AS owner_avatar_hash, \
+    f.page_count";
 /// Join fragment for the current version of a file row.
 const FILE_VERSION_JOIN: &str = "FROM files f LEFT JOIN versions v ON v.id = f.current_version_id";
 
@@ -887,39 +978,50 @@ pub async fn get_item(db: &Db, actor: &Actor, id: &str) -> AppResult<ListItem> {
     if let Ok(mut file) = get_file_readable(db, actor, id).await {
         if file.owner_id != actor.user_id && !actor.is_admin {
             let role = grants::grant_role_for_file(db, &actor.user_id, id).await?;
+            let engine = engine_capabilities(db, actor, "file", id).await?;
             file.capabilities = match role {
-                Some(role) => Capabilities::for_granted_file(role),
-                None => Capabilities::for_reader_file(
-                    crate::permissions::can(
-                        db,
-                        Some(actor),
-                        "file",
-                        id,
-                        crate::permissions::Capability::Download,
-                    )
-                    .await?,
-                ),
+                Some(role) => Capabilities::for_granted_file(role, engine),
+                None => Capabilities::for_reader_file(engine, !actor.is_anonymous),
             };
         }
+        file.follower_count = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM follows WHERE target_kind = 'file' AND target_id = ?",
+        )
+        .bind(id)
+        .fetch_one(db.pool())
+        .await?;
+        file.is_following = !actor.is_anonymous
+            && sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM follows WHERE follower_id = ? \
+                 AND target_kind = 'file' AND target_id = ?)",
+            )
+            .bind(&actor.user_id)
+            .bind(id)
+            .fetch_one(db.pool())
+            .await?;
         let mut files = vec![file];
         enrich_file_unread_counts(db, &actor.user_id, &mut files).await?;
         return Ok(ListItem::File(Box::new(files.pop().expect("one item"))));
     }
     let mut folder = get_folder_readable(db, actor, id).await?;
+    let owner_row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT display_name, avatar_blob_hash FROM users WHERE id = ?")
+            .bind(&folder.owner_id)
+            .fetch_optional(db.pool())
+            .await?;
+    if let Some((name, hash)) = owner_row {
+        folder.owner_avatar_url = super::avatar_url(&folder.owner_id, hash.as_deref());
+        folder.owner_name = name;
+    }
     if folder.owner_id != actor.user_id && !actor.is_admin {
         let role = grants::grant_role_for_folder(db, &actor.user_id, id).await?;
+        let engine = engine_capabilities(db, actor, "folder", id).await?;
         folder.capabilities = match role {
-            Some(role) => Capabilities::for_granted_folder(role),
+            Some(role) => Capabilities::for_granted_folder(role, engine),
             None => Capabilities::for_reader_folder(
-                crate::permissions::can(
-                    db,
-                    Some(actor),
-                    "folder",
-                    id,
-                    crate::permissions::Capability::Download,
-                )
-                .await?,
+                engine,
                 folder.parent_id.is_none(),
+                !actor.is_anonymous,
             ),
         };
     }
@@ -960,6 +1062,10 @@ pub async fn ensure_root_folder(db: &Db, owner_id: &str) -> AppResult<FolderDto>
     .execute(db.pool())
     .await?;
     Ok(FolderDto {
+        owner_name: String::new(),
+        owner_avatar_url: None,
+        is_following: false,
+        follower_count: 0,
         id,
         parent_id: None,
         owner_id: owner_id.to_string(),
@@ -990,6 +1096,7 @@ pub async fn create_folder(
     validate_name(name)?;
     let parent = match parent_id {
         Some(id) => {
+            super::ensure_actor_node_within_root(db, actor, "folder", id).await?;
             // A grantee with an editor grant on the parent may create
             // folders inside it (FL-21); a viewer may not.
             let folder = get_folder_readable(db, actor, id).await?;
@@ -999,7 +1106,10 @@ pub async fn create_folder(
             require_edit(db, actor, "folder", &folder.id, &folder.owner_id).await?;
             folder
         }
-        None => ensure_root_folder(db, &actor.user_id).await?,
+        None => match &actor.root_folder_id {
+            Some(root) => get_folder_readable(db, actor, root).await?,
+            None => ensure_root_folder(db, &actor.user_id).await?,
+        },
     };
     // Sibling clash is scoped to the parent folder's owner: a grantee
     // creating inside a shared folder collides with the owner's
@@ -1057,6 +1167,10 @@ pub async fn create_folder(
     crate::audit::record(&mut tx, &event).await?;
     tx.commit().await?;
     Ok(FolderDto {
+        owner_name: String::new(),
+        owner_avatar_url: None,
+        is_following: false,
+        follower_count: 0,
         id,
         parent_id: Some(parent.id),
         owner_id: parent.owner_id,
@@ -1554,34 +1668,21 @@ pub(crate) async fn apply_grant_capabilities(
                     .copied()
                     .or_else(|| folder_roles.get(&file.folder_id).copied())
                     .or(default_role);
+                let engine = engine_capabilities(db, actor, "file", &file.id).await?;
                 file.capabilities = match role {
-                    Some(role) => Capabilities::for_granted_file(role),
-                    None => Capabilities::for_reader_file(
-                        crate::permissions::can(
-                            db,
-                            Some(actor),
-                            "file",
-                            &file.id,
-                            crate::permissions::Capability::Download,
-                        )
-                        .await?,
-                    ),
+                    Some(role) => Capabilities::for_granted_file(role, engine),
+                    None => Capabilities::for_reader_file(engine, !actor.is_anonymous),
                 };
             }
             ListItem::Folder(folder) if folder.owner_id != actor.user_id => {
                 let role = direct.folders.get(&folder.id).copied().or(default_role);
+                let engine = engine_capabilities(db, actor, "folder", &folder.id).await?;
                 folder.capabilities = match role {
-                    Some(role) => Capabilities::for_granted_folder(role),
+                    Some(role) => Capabilities::for_granted_folder(role, engine),
                     None => Capabilities::for_reader_folder(
-                        crate::permissions::can(
-                            db,
-                            Some(actor),
-                            "folder",
-                            &folder.id,
-                            crate::permissions::Capability::Download,
-                        )
-                        .await?,
+                        engine,
                         folder.parent_id.is_none(),
+                        !actor.is_anonymous,
                     ),
                 };
             }
@@ -1668,6 +1769,10 @@ impl FolderSizeRow {
         let agg_size = self.agg_size;
         (
             FolderDto {
+                owner_name: String::new(),
+                owner_avatar_url: None,
+                is_following: false,
+                follower_count: 0,
                 id: self.id,
                 parent_id: self.parent_id,
                 owner_id: self.owner_id,
@@ -2161,6 +2266,7 @@ pub async fn list_children(
     };
     let parent = match parent_id {
         Some(id) => {
+            super::ensure_actor_node_within_root(db, actor, "folder", id).await?;
             // A grantee listing a shared folder sees the owner's
             // children (FL-21); an unshared user gets `NotFound`.
             let folder = get_folder_readable(db, actor, id).await?;
@@ -2169,7 +2275,11 @@ pub async fn list_children(
             }
             folder
         }
-        None => ensure_root_folder(db, &actor.user_id).await?,
+        None => match &actor.root_folder_id {
+            // Confined key: the listing root is the confinement root.
+            Some(root) => get_folder_readable(db, actor, root).await?,
+            None => ensure_root_folder(db, &actor.user_id).await?,
+        },
     };
     let fetch = ChildrenFetch {
         parent_id: &parent.id,
@@ -2544,15 +2654,27 @@ pub async fn move_node(
     parent_id: Option<&str>,
     base_version: i64,
 ) -> AppResult<ListItem> {
+    // Root confinement: both the node and the destination must
+    // stay inside the root subtree (no moving out).
+    if actor.root_folder_id.is_some() {
+        let within_file = super::ensure_actor_node_within_root(db, actor, "file", id).await;
+        if within_file.is_err() {
+            super::ensure_actor_node_within_root(db, actor, "folder", id).await?;
+        }
+    }
     let target_parent = match parent_id {
         Some(id) => {
+            super::ensure_actor_node_within_root(db, actor, "folder", id).await?;
             let folder = get_folder_readable(db, actor, id).await?;
             if folder.is_deleted {
                 return Err(AppError::NotFound);
             }
             folder.id
         }
-        None => ensure_root_folder(db, &actor.user_id).await?.id,
+        None => match &actor.root_folder_id {
+            Some(root) => root.clone(),
+            None => ensure_root_folder(db, &actor.user_id).await?.id,
+        },
     };
     if let Ok(file) = get_file_readable(db, actor, id).await {
         if file.folder_id == target_parent {
@@ -3337,9 +3459,11 @@ pub async fn restore_trash_bulk(
     let mut succeeded = 0;
     for id in ids {
         let kind = bulk_node_kind(db, id).await?;
-        let outcome: AppResult<()> = match kind {
-            Some("file") => restore_file(db, actor, meta, id).await.map(|_| ()),
-            Some("folder") => restore_folder(db, actor, meta, id).await.map(|_| ()),
+        let confinement = super::ensure_actor_any_node_within_root(db, actor, id).await;
+        let outcome: AppResult<()> = match (confinement, kind) {
+            (Err(err), _) => Err(err),
+            (_, Some("file")) => restore_file(db, actor, meta, id).await.map(|_| ()),
+            (_, Some("folder")) => restore_folder(db, actor, meta, id).await.map(|_| ()),
             _ => Err(AppError::NotFound),
         };
         match outcome {
@@ -3388,9 +3512,15 @@ pub async fn delete_trash_bulk(
     let mut succeeded = 0;
     for id in ids {
         let kind = bulk_node_kind(db, id).await?;
-        let outcome: AppResult<()> = match kind {
-            Some("file") => permanently_delete_file(db, actor, meta, id, thumbnail_store).await,
-            Some("folder") => permanently_delete_folder(db, actor, meta, id, thumbnail_store).await,
+        let confinement = super::ensure_actor_any_node_within_root(db, actor, id).await;
+        let outcome: AppResult<()> = match (confinement, kind) {
+            (Err(err), _) => Err(err),
+            (_, Some("file")) => {
+                permanently_delete_file(db, actor, meta, id, thumbnail_store).await
+            }
+            (_, Some("folder")) => {
+                permanently_delete_folder(db, actor, meta, id, thumbnail_store).await
+            }
             _ => Err(AppError::NotFound),
         };
         match outcome {
@@ -3606,6 +3736,34 @@ pub async fn load_download_variant(
     Ok(target)
 }
 
+/// Resolve a file for printing (B-03): Read plus the separate
+/// Print capability. Print never implies Download and vice versa;
+/// the route serves the bytes inline only.
+pub async fn load_print_target(db: &Db, actor: &Actor, file_id: &str) -> AppResult<DownloadTarget> {
+    let file = get_file_readable(db, actor, file_id).await?;
+    if !crate::permissions::can(
+        db,
+        Some(actor),
+        "file",
+        file_id,
+        crate::permissions::Capability::Print,
+    )
+    .await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    let version_id = file.current_version_id.clone().ok_or(AppError::NotFound)?;
+    let (blob_hash, size_bytes) = current_version_blob(db.pool(), &version_id).await?;
+    Ok(DownloadTarget {
+        file_id: file.id,
+        name: file.name,
+        detected_mime: file.detected_mime,
+        etag: format!("\"{blob_hash}\""),
+        blob_hash,
+        size_bytes: u64::try_from(size_bytes).unwrap_or(0),
+    })
+}
+
 /// One live file inside a folder download, with the path it takes
 /// inside the ZIP archive (relative to the downloaded folder).
 #[derive(Debug, Clone)]
@@ -3747,6 +3905,7 @@ pub async fn collect_download_zip_entries(
     let mut entries: Vec<FolderZipEntry> = Vec::new();
     let mut total_bytes: u64 = 0;
     for id in ids {
+        super::ensure_actor_any_node_within_root(db, actor, id).await?;
         if let Ok(file) = get_file_readable(db, actor, id).await {
             let version_id = file.current_version_id.clone().ok_or(AppError::NotFound)?;
             let is_marker: i64 =
@@ -5279,7 +5438,17 @@ mod tests {
 
     #[test]
     fn granted_capabilities_split_viewer_and_editor() {
-        let viewer_file = Capabilities::for_granted_file(GrantRole::Viewer);
+        let viewer_file = Capabilities::for_granted_file(
+            GrantRole::Viewer,
+            EngineCapabilities {
+                download: true,
+                comment: true,
+                broadcast: true,
+                debate: true,
+                share: false,
+                print: true,
+            },
+        );
         assert!(viewer_file.can_download);
         assert!(viewer_file.can_favorite);
         assert!(viewer_file.can_comment);
@@ -5287,19 +5456,49 @@ mod tests {
         assert!(!viewer_file.can_move);
         assert!(!viewer_file.can_delete);
         assert!(!viewer_file.can_share);
-        let editor_file = Capabilities::for_granted_file(GrantRole::Editor);
+        let editor_file = Capabilities::for_granted_file(
+            GrantRole::Editor,
+            EngineCapabilities {
+                download: true,
+                comment: true,
+                broadcast: true,
+                debate: true,
+                share: false,
+                print: true,
+            },
+        );
         assert!(editor_file.can_download);
         assert!(editor_file.can_rename);
         assert!(editor_file.can_move);
         assert!(editor_file.can_delete);
         assert!(!editor_file.can_share);
-        let viewer_folder = Capabilities::for_granted_folder(GrantRole::Viewer);
+        let viewer_folder = Capabilities::for_granted_folder(
+            GrantRole::Viewer,
+            EngineCapabilities {
+                download: true,
+                comment: true,
+                broadcast: true,
+                debate: true,
+                share: false,
+                print: true,
+            },
+        );
         assert!(viewer_folder.can_download);
         // FL-44: a viewer may favorite a shared folder, mirroring files.
         assert!(viewer_folder.can_favorite);
         assert!(!viewer_folder.can_rename);
         assert!(!viewer_folder.can_delete);
-        let editor_folder = Capabilities::for_granted_folder(GrantRole::Editor);
+        let editor_folder = Capabilities::for_granted_folder(
+            GrantRole::Editor,
+            EngineCapabilities {
+                download: true,
+                comment: true,
+                broadcast: true,
+                debate: true,
+                share: false,
+                print: true,
+            },
+        );
         assert!(editor_folder.can_rename);
         assert!(editor_folder.can_delete);
         assert!(editor_folder.can_favorite);

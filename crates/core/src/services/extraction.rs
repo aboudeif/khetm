@@ -242,19 +242,39 @@ pub fn extract_bytes(
     detected_mime: Option<&str>,
     file_name: &str,
 ) -> Result<Option<String>, ExtractError> {
+    Ok(
+        extract_bytes_with_page_count(bytes, detected_mime, file_name)?
+            .map(|(text, _page_count)| text),
+    )
+}
+
+/// Like [`extract_bytes`], also returning the document page count
+/// when the extractor knows it (PDFs, B-07). `None` = unknown,
+/// never fabricated.
+pub fn extract_bytes_with_page_count(
+    bytes: &[u8],
+    detected_mime: Option<&str>,
+    file_name: &str,
+) -> Result<Option<(String, Option<i64>)>, ExtractError> {
     let Some(kind) = extractor_for(detected_mime, file_name) else {
         return Ok(None);
     };
     if bytes.len() as u64 > TEXT_EXTRACT_INPUT_MAX_BYTES {
         return Err(ExtractError::TooLarge);
     }
-    let text = match kind {
-        ExtractorKind::PlainText => String::from_utf8_lossy(bytes).into_owned(),
-        ExtractorKind::Html => strip_html(&String::from_utf8_lossy(bytes)),
-        ExtractorKind::Pdf => extract_pdf(bytes)?,
-        ExtractorKind::Ooxml(ooxml) => extract_ooxml(bytes, ooxml)?,
+    let (text, page_count) = match kind {
+        ExtractorKind::PlainText => (String::from_utf8_lossy(bytes).into_owned(), None),
+        ExtractorKind::Html => (strip_html(&String::from_utf8_lossy(bytes)), None),
+        ExtractorKind::Pdf => {
+            let (text, pages) = extract_pdf(bytes)?;
+            (text, Some(pages))
+        }
+        ExtractorKind::Ooxml(ooxml) => (extract_ooxml(bytes, ooxml)?, None),
     };
-    Ok(Some(truncate_to_chars(&text, TEXT_EXTRACT_CHARS_MAX)))
+    Ok(Some((
+        truncate_to_chars(&text, TEXT_EXTRACT_CHARS_MAX),
+        page_count,
+    )))
 }
 
 /// Truncate to at most `max_chars` characters, on a character boundary.
@@ -358,13 +378,16 @@ fn unescape_html_entities(text: &str) -> String {
 /// `catch_unwind`: the crate panics on documents whose fonts use an
 /// encoding it does not map (e.g. `GBK-EUC-H`), and a panic in a
 /// background job must degrade to "not indexed", never crash the worker.
-fn extract_pdf(bytes: &[u8]) -> Result<String, ExtractError> {
+fn extract_pdf(bytes: &[u8]) -> Result<(String, i64), ExtractError> {
     let owned = bytes.to_vec();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pdf_extract::extract_text_from_mem(&owned)
+        pdf_extract::extract_text_from_mem_by_pages(&owned)
     }));
     match outcome {
-        Ok(Ok(text)) => Ok(text),
+        Ok(Ok(pages)) => {
+            let page_count = i64::try_from(pages.len()).unwrap_or(i64::MAX);
+            Ok((pages.join("\n"), page_count))
+        }
         Ok(Err(_)) | Err(_) => Err(ExtractError::Corrupt),
     }
 }
@@ -523,7 +546,7 @@ fn xml_text_nodes(xml: &str) -> Result<String, quick_xml::Error> {
 /// Outcome of one blocking extraction attempt, for the handler below.
 enum Attempt {
     /// Indexable text was extracted.
-    Text(String),
+    Text(String, Option<i64>),
     /// Nothing indexable (unsupported format, or the document failed to
     /// extract): the file stays name-searchable only.
     NotIndexed,
@@ -632,18 +655,20 @@ pub async fn handle_extract_text(ctx: &ExtractCtx, payload: &ExtractPayload) -> 
     let mime = file.detected_mime.clone();
     let file_id = payload.file_id.clone();
     let attempt = run_blocking(move || {
-        Ok::<Attempt, AppError>(match extract_bytes(&bytes, mime.as_deref(), &name) {
-            Ok(Some(text)) => Attempt::Text(text),
-            Ok(None) => Attempt::NotIndexed,
-            Err(err) => {
-                tracing::warn!(file_id = %file_id, error = ?err, "text extraction failed; file stays name-searchable");
-                Attempt::NotIndexed
-            }
-        })
+        Ok::<Attempt, AppError>(
+            match extract_bytes_with_page_count(&bytes, mime.as_deref(), &name) {
+                Ok(Some((text, page_count))) => Attempt::Text(text, page_count),
+                Ok(None) => Attempt::NotIndexed,
+                Err(err) => {
+                    tracing::warn!(file_id = %file_id, error = ?err, "text extraction failed; file stays name-searchable");
+                    Attempt::NotIndexed
+                }
+            },
+        )
     })
     .await?;
     match attempt {
-        Attempt::Text(text) => {
+        Attempt::Text(text, page_count) => {
             // Logged at info (like the prune/gc maintenance jobs): a
             // silent success here is indistinguishable from a job that
             // never ran, which hid a content-search failure in e2e.
@@ -653,11 +678,13 @@ pub async fn handle_extract_text(ctx: &ExtractCtx, payload: &ExtractPayload) -> 
                 "text extraction indexed file"
             );
             sqlx::query(
-                "UPDATE files SET search_content = ?, search_indexed = ?, extracted_at = ? WHERE id = ?",
+                "UPDATE files SET search_content = ?, search_indexed = ?, extracted_at = ?, \
+                 page_count = COALESCE(?, page_count) WHERE id = ?",
             )
             .bind(text)
             .bind(SEARCH_INDEXED_TRUE)
             .bind(now_epoch_ms())
+            .bind(page_count)
             .bind(&payload.file_id)
             .execute(ctx.db.pool())
             .await?;

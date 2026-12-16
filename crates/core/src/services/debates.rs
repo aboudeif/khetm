@@ -27,10 +27,10 @@ use crate::audit::{ActivityEvent, ActorKind, Outcome, record as audit_record};
 use crate::db::{Db, now_epoch_ms};
 use crate::error::{AppError, AppResult};
 use crate::permissions::{self, Capability};
-use crate::types::Id;
+use crate::types::{Cursor, Id, Page, PatchField};
 
 use super::feed::{ActivityType, NewActivity};
-use super::live::require_associable_content;
+use super::live::require_associable_capability;
 use super::posts::ReactionCount;
 use super::{Actor, RequestMeta};
 
@@ -60,6 +60,7 @@ pub struct DebateView {
     pub id: String,
     pub creator_id: String,
     pub creator_name: String,
+    pub creator_avatar_url: Option<String>,
     pub title: String,
     pub description: String,
     /// `file` | `folder` | `library`.
@@ -87,6 +88,7 @@ pub struct DebateArgumentView {
     pub side_id: Option<String>,
     pub author_id: String,
     pub author_name: String,
+    pub author_avatar_url: Option<String>,
     pub parent_argument_id: Option<String>,
     pub body: String,
     pub reactions: Vec<ReactionCount>,
@@ -110,11 +112,15 @@ pub struct CreateDebateRequest {
     pub sides: Vec<String>,
 }
 
-/// Update-debate request body (creator/admin).
-#[derive(Debug, Clone, Deserialize)]
+/// Update-debate request body (creator/admin). Tri-state (B-12):
+/// absent = unchanged, explicit null clears description (title
+/// cannot be cleared), value = set.
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateDebateRequest {
-    pub title: Option<String>,
-    pub description: Option<String>,
+    #[serde(default)]
+    pub title: PatchField<String>,
+    #[serde(default)]
+    pub description: PatchField<String>,
 }
 
 /// Join-debate request body.
@@ -295,11 +301,15 @@ async fn my_reaction(
 }
 
 async fn to_view(db: &Db, actor: &Actor, debate: DebateRow) -> AppResult<DebateView> {
-    let creator_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-        .bind(&debate.creator_id)
-        .fetch_optional(db.pool())
-        .await?
-        .unwrap_or_default();
+    let creator_row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT display_name, avatar_blob_hash FROM users WHERE id = ?")
+            .bind(&debate.creator_id)
+            .fetch_optional(db.pool())
+            .await?;
+    let (creator_name, creator_avatar_url) = match creator_row {
+        Some((name, hash)) => (name, super::avatar_url(&debate.creator_id, hash.as_deref())),
+        None => (String::new(), None),
+    };
     let side_rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
         "SELECT s.id, s.label, s.position, \
          (SELECT COUNT(*) FROM debate_participants p WHERE p.side_id = s.id) \
@@ -341,12 +351,13 @@ async fn to_view(db: &Db, actor: &Actor, debate: DebateRow) -> AppResult<DebateV
             .collect(),
         reactions: reaction_counts(db, "debate", &debate.id).await?,
         my_reaction: my_reaction(db, actor, "debate", &debate.id).await?,
-        is_creator: debate.creator_id == actor.user_id,
+        is_creator: debate.creator_id == actor.user_id && !actor.is_anonymous,
         is_participant: my_side.is_some(),
         my_side_id: my_side.flatten(),
         participant_count,
         argument_count,
         creator_name,
+        creator_avatar_url,
         id: debate.id,
         creator_id: debate.creator_id,
         title: debate.title,
@@ -369,11 +380,12 @@ pub async fn create_debate(
 ) -> AppResult<DebateView> {
     let title = validate_title(&req.title)?;
     let description = validate_description(&req.description)?;
-    require_associable_content(
+    require_associable_capability(
         db,
         actor,
         &req.node_kind,
         &req.node_id,
+        Capability::Debate,
         "debate.invalid_node_kind",
     )
     .await?;
@@ -446,6 +458,29 @@ pub async fn create_debate(
         kind => activity.node(kind, &debate.node_id),
     };
     super::feed::record(&mut tx, &activity).await?;
+    // Notify creator followers and file/library followers (B-09).
+    super::notifications::notify_followers(
+        &mut tx,
+        "user",
+        &debate.creator_id,
+        &debate.creator_id,
+        super::notifications::NotificationKind::DebateStarted,
+        "debate",
+        &debate.id,
+    )
+    .await?;
+    if debate.node_kind == "file" || debate.node_kind == "library" {
+        super::notifications::notify_followers(
+            &mut tx,
+            &debate.node_kind,
+            &debate.node_id,
+            &debate.creator_id,
+            super::notifications::NotificationKind::DebateStarted,
+            "debate",
+            &debate.id,
+        )
+        .await?;
+    }
     tx.commit().await?;
     to_view(db, actor, debate).await
 }
@@ -468,41 +503,107 @@ pub async fn list_debates(
     node_id: Option<&str>,
     limit: i64,
 ) -> AppResult<Vec<DebateView>> {
+    Ok(
+        list_debates_page(db, actor, status, node_kind, node_id, None, limit)
+            .await?
+            .items,
+    )
+}
+
+/// Cursor-paginated debates (B-08), newest first by
+/// `(created_at, id)` with visibility-filtered batch scanning.
+/// (Ordering changed from latest-argument activity to creation so
+/// the cursor is stable: an argument posted mid-walk no longer
+/// reshuffles pages.)
+pub async fn list_debates_page(
+    db: &Db,
+    actor: &Actor,
+    status: Option<&str>,
+    node_kind: Option<&str>,
+    node_id: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<DebateView>> {
     if let Some(status) = status
         && !matches!(status, "open" | "closed")
     {
         return Err(AppError::validation_failed("debate.invalid_status"));
     }
-    let limit = limit.clamp(1, 100) as usize;
-    let mut query = sqlx::QueryBuilder::new(format!(
-        "SELECT {DEBATE_COLUMNS} FROM debates WHERE deleted_at IS NULL"
-    ));
-    if let Some(status) = status {
-        query.push(" AND status = ");
-        query.push_bind(status.to_string());
-    }
-    if let (Some(kind), Some(id)) = (node_kind, node_id) {
-        query.push(" AND node_kind = ");
-        query.push_bind(kind.to_string());
-        query.push(" AND node_id = ");
-        query.push_bind(id.to_string());
-    }
-    query.push(
-        " ORDER BY COALESCE((SELECT MAX(a.created_at) FROM debate_arguments a \
-          WHERE a.debate_id = debates.id AND a.deleted_at IS NULL), created_at) DESC, \
-         id DESC LIMIT 500",
-    );
-    let rows: Vec<DebateRow> = query.build_query_as().fetch_all(db.pool()).await?;
-    let mut views = Vec::new();
-    for row in rows {
-        if views.len() >= limit {
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let mut scan: Option<Cursor> = cursor.map(Cursor::decode).transpose()?;
+    let mut items: Vec<DebateView> = Vec::new();
+    let mut exhausted = false;
+    for _ in 0..20 {
+        if items.len() >= page_size {
             break;
         }
-        if can_view_debate(db, actor, &row).await? {
-            views.push(to_view(db, actor, row).await?);
+        let mut query = sqlx::QueryBuilder::new(format!(
+            "SELECT {DEBATE_COLUMNS} FROM debates WHERE deleted_at IS NULL"
+        ));
+        if let Some(status) = status {
+            query.push(" AND status = ");
+            query.push_bind(status.to_string());
+        }
+        if let (Some(kind), Some(id)) = (node_kind, node_id) {
+            query.push(" AND node_kind = ");
+            query.push_bind(kind.to_string());
+            query.push(" AND node_id = ");
+            query.push_bind(id.to_string());
+        }
+        if let Some(cursor) = &scan {
+            query.push(" AND (created_at < ");
+            query.push_bind(cursor.created_at_ms);
+            query.push(" OR (created_at = ");
+            query.push_bind(cursor.created_at_ms);
+            query.push(" AND id < ");
+            query.push_bind(cursor.id.clone());
+            query.push("))");
+        }
+        query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+        query.push_bind(super::posts::POST_SCAN_BATCH + 1);
+        let rows: Vec<DebateRow> = query.build_query_as().fetch_all(db.pool()).await?;
+        if rows.is_empty() {
+            exhausted = true;
+            break;
+        }
+        let batch_len = rows.len();
+        for row in rows {
+            scan = Some(Cursor {
+                created_at_ms: row.created_at,
+                id: row.id.clone(),
+            });
+            if items.len() >= page_size {
+                break;
+            }
+            if can_view_debate(db, actor, &row).await? {
+                items.push(to_view(db, actor, row).await?);
+            }
+        }
+        if batch_len <= super::posts::POST_SCAN_BATCH as usize {
+            if items.len() < page_size {
+                exhausted = true;
+            }
+            break;
         }
     }
-    Ok(views)
+    let next_page_token = if exhausted {
+        None
+    } else if items.len() >= page_size {
+        items.last().map(|last| {
+            Cursor {
+                created_at_ms: last.created_at,
+                id: last.id.clone(),
+            }
+            .encode()
+        })
+    } else {
+        scan.map(|cursor| cursor.encode())
+    };
+    Ok(Page {
+        items,
+        next_page_token,
+    })
 }
 
 /// Update title/description (creator/admin only).
@@ -517,11 +618,17 @@ pub async fn update_debate(
     if !actor.is_admin && debate.creator_id != actor.user_id {
         return Err(AppError::Forbidden);
     }
-    if let Some(title) = &req.title {
-        debate.title = validate_title(title)?;
+    match &req.title {
+        PatchField::Absent => {}
+        PatchField::Clear => return Err(AppError::validation_failed("debate.invalid_title")),
+        PatchField::Set(title) => debate.title = validate_title(title)?,
     }
-    if let Some(description) = &req.description {
-        debate.description = validate_description(description)?;
+    match &req.description {
+        PatchField::Absent => {}
+        PatchField::Clear => debate.description = String::new(),
+        PatchField::Set(description) => {
+            debate.description = validate_description(description)?;
+        }
     }
     let now = now_epoch_ms();
     let event = debate_event(actor, meta, "debate.updated", &debate, json!({}));
@@ -627,7 +734,16 @@ pub async fn join_debate(
     debate_id: &str,
     req: &JoinDebateRequest,
 ) -> AppResult<DebateView> {
+    actor.require_authenticated()?;
     let debate = require_viewable_debate(db, actor, debate_id).await?;
+    super::require_associated_capability(
+        db,
+        actor,
+        &debate.node_kind,
+        &debate.node_id,
+        Capability::Debate,
+    )
+    .await?;
     if debate.status != "open" {
         return Err(AppError::validation_failed("debate.closed"));
     }
@@ -736,15 +852,23 @@ async fn to_argument_view(
     actor: &Actor,
     argument: ArgumentRow,
 ) -> AppResult<DebateArgumentView> {
-    let author_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-        .bind(&argument.author_id)
-        .fetch_optional(db.pool())
-        .await?
-        .unwrap_or_default();
+    let author_row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT display_name, avatar_blob_hash FROM users WHERE id = ?")
+            .bind(&argument.author_id)
+            .fetch_optional(db.pool())
+            .await?;
+    let (author_name, author_avatar_url) = match author_row {
+        Some((name, hash)) => (
+            name,
+            super::avatar_url(&argument.author_id, hash.as_deref()),
+        ),
+        None => (String::new(), None),
+    };
     Ok(DebateArgumentView {
         reactions: reaction_counts(db, "debate_argument", &argument.id).await?,
         my_reaction: my_reaction(db, actor, "debate_argument", &argument.id).await?,
         author_name,
+        author_avatar_url,
         id: argument.id,
         debate_id: argument.debate_id,
         side_id: argument.side_id,
@@ -765,7 +889,16 @@ pub async fn create_argument(
     debate_id: &str,
     req: &CreateArgumentRequest,
 ) -> AppResult<DebateArgumentView> {
+    actor.require_authenticated()?;
     let debate = require_viewable_debate(db, actor, debate_id).await?;
+    super::require_associated_capability(
+        db,
+        actor,
+        &debate.node_kind,
+        &debate.node_id,
+        Capability::Debate,
+    )
+    .await?;
     if debate.status != "open" {
         return Err(AppError::validation_failed("debate.closed"));
     }
@@ -837,6 +970,32 @@ pub async fn create_argument(
     .execute(&mut *tx)
     .await?;
     audit_record(&mut tx, &event).await?;
+    // Notify debate creator and parent-argument author (B-09),
+    // once each.
+    let mut recipients = vec![debate.creator_id.clone()];
+    if let Some(parent_id) = &req.parent_argument_id {
+        let parent_author: Option<String> =
+            sqlx::query_scalar("SELECT author_id FROM debate_arguments WHERE id = ?")
+                .bind(parent_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(parent_author) = parent_author
+            && !recipients.contains(&parent_author)
+        {
+            recipients.push(parent_author);
+        }
+    }
+    for recipient in recipients {
+        super::notifications::notify_social(
+            &mut tx,
+            &recipient,
+            &actor.user_id,
+            super::notifications::NotificationKind::DebateArgument,
+            "debate",
+            &debate.id,
+        )
+        .await?;
+    }
     tx.commit().await?;
     to_argument_view(db, actor, argument).await
 }
@@ -849,24 +1008,51 @@ pub async fn list_arguments(
     debate_id: &str,
     limit: i64,
 ) -> AppResult<Vec<DebateArgumentView>> {
+    Ok(list_arguments_page(db, actor, debate_id, None, limit)
+        .await?
+        .items)
+}
+
+/// Cursor-paginated arguments (B-08), oldest first.
+pub async fn list_arguments_page(
+    db: &Db,
+    actor: &Actor,
+    debate_id: &str,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<DebateArgumentView>> {
     let debate = require_viewable_debate(db, actor, debate_id).await?;
-    let limit = limit.clamp(1, 500);
-    let rows: Vec<ArgumentRow> = sqlx::query_as(
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut query = sqlx::QueryBuilder::new(
         "SELECT id, debate_id, side_id, author_id, parent_argument_id, body, \
          deleted_at, created_at, updated_at \
-         FROM debate_arguments \
-         WHERE debate_id = ? AND deleted_at IS NULL \
-         ORDER BY created_at ASC, id ASC LIMIT ?",
-    )
-    .bind(&debate.id)
-    .bind(limit)
-    .fetch_all(db.pool())
-    .await?;
-    let mut views = Vec::new();
-    for row in rows {
-        views.push(to_argument_view(db, actor, row).await?);
+         FROM debate_arguments WHERE debate_id = ",
+    );
+    query.push_bind(debate.id.clone());
+    query.push(" AND deleted_at IS NULL");
+    if let Some(cursor) = &cursor {
+        query.push(" AND (created_at > ");
+        query.push_bind(cursor.created_at_ms);
+        query.push(" OR (created_at = ");
+        query.push_bind(cursor.created_at_ms);
+        query.push(" AND id > ");
+        query.push_bind(cursor.id.clone());
+        query.push("))");
     }
-    Ok(views)
+    query.push(" ORDER BY created_at ASC, id ASC LIMIT ");
+    query.push_bind(page_size as i64 + 1);
+    let rows: Vec<ArgumentRow> = query.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.created_at, row.id.clone()));
+    let mut items = Vec::new();
+    for row in page.items {
+        items.push(to_argument_view(db, actor, row).await?);
+    }
+    Ok(Page {
+        items,
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// Delete an argument (author or admin).

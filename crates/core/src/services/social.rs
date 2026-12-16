@@ -19,6 +19,7 @@ use crate::config::DISPLAY_NAME_MAX_CHARS;
 use crate::db::{Db, now_epoch_ms};
 use crate::error::{AppError, AppResult};
 use crate::permissions::{self, Capability};
+use crate::types::{Cursor, Page, PatchField};
 
 use super::{Actor, RequestMeta};
 
@@ -46,12 +47,17 @@ pub struct PublicProfile {
     pub created_at: i64,
 }
 
-/// Update-own-profile request body; absent fields stay unchanged.
+/// Update-own-profile request body. Tri-state (B-12): absent =
+/// unchanged, explicit null clears bio/website (display name
+/// cannot be cleared), value = set.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateProfileRequest {
-    pub display_name: Option<String>,
-    pub bio: Option<String>,
-    pub website: Option<String>,
+    #[serde(default)]
+    pub display_name: PatchField<String>,
+    #[serde(default)]
+    pub bio: PatchField<String>,
+    #[serde(default)]
+    pub website: PatchField<String>,
 }
 
 /// One follow relationship, with the target's display name.
@@ -61,6 +67,8 @@ pub struct FollowTarget {
     pub target_kind: String,
     pub target_id: String,
     pub name: String,
+    /// Avatar (user), cover (library) or thumbnail (file) URL.
+    pub avatar_url: Option<String>,
     pub created_at: i64,
 }
 
@@ -160,8 +168,9 @@ pub async fn get_profile(db: &Db, actor: &Actor, user_id: &str) -> AppResult<Pub
         follower_count,
         following_count,
         library_count,
-        is_following: is_following(db, &actor.user_id, "user", user_id).await?,
-        is_self: actor.user_id == user_id,
+        is_following: !actor.is_anonymous
+            && is_following(db, &actor.user_id, "user", user_id).await?,
+        is_self: actor.user_id == user_id && !actor.is_anonymous,
         created_at,
     })
 }
@@ -179,20 +188,33 @@ pub async fn update_my_profile(
             .fetch_optional(db.pool())
             .await?;
     let (mut display_name, mut bio, mut website) = current.ok_or(AppError::NotFound)?;
-    if let Some(name) = &req.display_name {
-        let trimmed = name.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > DISPLAY_NAME_MAX_CHARS {
+    match &req.display_name {
+        PatchField::Absent => {}
+        PatchField::Clear => {
             return Err(AppError::validation_failed("profile.invalid_display_name"));
         }
-        display_name = trimmed.to_string();
-    }
-    if let Some(new_bio) = &req.bio {
-        if new_bio.chars().count() > BIO_MAX_CHARS {
-            return Err(AppError::validation_failed("profile.bio_too_long"));
+        PatchField::Set(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > DISPLAY_NAME_MAX_CHARS {
+                return Err(AppError::validation_failed("profile.invalid_display_name"));
+            }
+            display_name = trimmed.to_string();
         }
-        bio = new_bio.clone();
     }
-    if let Some(new_website) = &req.website {
+    match &req.bio {
+        PatchField::Absent => {}
+        PatchField::Clear => bio = String::new(),
+        PatchField::Set(new_bio) => {
+            if new_bio.chars().count() > BIO_MAX_CHARS {
+                return Err(AppError::validation_failed("profile.bio_too_long"));
+            }
+            bio = new_bio.clone();
+        }
+    }
+    if let PatchField::Clear = &req.website {
+        website = String::new();
+    }
+    if let PatchField::Set(new_website) = &req.website {
         let trimmed = new_website.trim();
         let valid = trimmed.is_empty()
             || ((trimmed.starts_with("https://") || trimmed.starts_with("http://"))
@@ -243,6 +265,7 @@ pub async fn follow(
     target_kind: &str,
     target_id: &str,
 ) -> AppResult<()> {
+    actor.require_authenticated()?;
     let target_kind = validate_target_kind(target_kind)?;
     match target_kind {
         "user" => {
@@ -304,6 +327,39 @@ pub async fn follow(
             _ => activity,
         };
         super::feed::record(&mut tx, &activity).await?;
+        // Notify the followed user, or the library/file owner
+        // (B-09). Navigation target is the follower's profile for
+        // user follows, the followed thing otherwise.
+        let (recipient, nav_kind, nav_id): (Option<String>, &str, &str) = match target_kind {
+            "user" => (Some(target_id.to_string()), "user", actor.user_id.as_str()),
+            "library" => (
+                sqlx::query_scalar("SELECT owner_id FROM libraries WHERE id = ?")
+                    .bind(target_id)
+                    .fetch_optional(&mut *tx)
+                    .await?,
+                "library",
+                target_id,
+            ),
+            _ => (
+                sqlx::query_scalar("SELECT owner_id FROM files WHERE id = ?")
+                    .bind(target_id)
+                    .fetch_optional(&mut *tx)
+                    .await?,
+                "file",
+                target_id,
+            ),
+        };
+        if let Some(recipient) = recipient {
+            super::notifications::notify_social(
+                &mut tx,
+                &recipient,
+                &actor.user_id,
+                super::notifications::NotificationKind::Follow,
+                nav_kind,
+                nav_id,
+            )
+            .await?;
+        }
     }
     tx.commit().await?;
     Ok(())
@@ -351,57 +407,98 @@ pub async fn list_following(
     target_kind: Option<&str>,
     limit: i64,
 ) -> AppResult<Vec<FollowTarget>> {
+    Ok(list_following_page(db, actor, target_kind, None, limit)
+        .await?
+        .items)
+}
+
+/// Cursor-paginated following list (B-08), newest first, names and
+/// images resolved in one query. Deleted targets are omitted (the
+/// cursor still advances past them).
+pub async fn list_following_page(
+    db: &Db,
+    actor: &Actor,
+    target_kind: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<FollowTarget>> {
     if let Some(kind) = target_kind {
         validate_target_kind(kind)?;
     }
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT target_kind, target_id, created_at FROM follows \
-         WHERE follower_id = ? AND (? IS NULL OR target_kind = ?) \
-         ORDER BY created_at DESC, target_id DESC LIMIT ?",
-    )
-    .bind(&actor.user_id)
-    .bind(target_kind)
-    .bind(target_kind)
-    .bind(limit.clamp(1, 500))
-    .fetch_all(db.pool())
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for (kind, id, created_at) in rows {
-        let name: Option<String> = match kind.as_str() {
-            "user" => {
-                sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-                    .bind(&id)
-                    .fetch_optional(db.pool())
-                    .await?
-            }
-            "library" => {
-                sqlx::query_scalar("SELECT name FROM libraries WHERE id = ?")
-                    .bind(&id)
-                    .fetch_optional(db.pool())
-                    .await?
-            }
-            _ => {
-                sqlx::query_scalar("SELECT name FROM files WHERE id = ? AND is_deleted = 0")
-                    .bind(&id)
-                    .fetch_optional(db.pool())
-                    .await?
-            }
-        };
-        if let Some(name) = name {
-            out.push(FollowTarget {
-                target_kind: kind,
-                target_id: id,
-                name,
-                created_at,
-            });
-        }
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT f.target_kind, f.target_id, f.created_at, \
+         CASE f.target_kind \
+           WHEN 'user' THEN (SELECT display_name FROM users WHERE id = f.target_id) \
+           WHEN 'library' THEN (SELECT name FROM libraries WHERE id = f.target_id) \
+           ELSE (SELECT name FROM files WHERE id = f.target_id AND is_deleted = 0) \
+         END, \
+         CASE f.target_kind \
+           WHEN 'user' THEN (SELECT avatar_blob_hash FROM users WHERE id = f.target_id) \
+           WHEN 'library' THEN (SELECT cover_blob_hash FROM libraries WHERE id = f.target_id) \
+           ELSE NULL \
+         END \
+         FROM follows f WHERE f.follower_id = ",
+    );
+    qb.push_bind(actor.user_id.clone());
+    if let Some(kind) = target_kind {
+        qb.push(" AND f.target_kind = ");
+        qb.push_bind(kind.to_string());
     }
-    Ok(out)
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (f.created_at < ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (f.created_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND f.target_id < ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY f.created_at DESC, f.target_id DESC LIMIT ");
+    qb.push_bind(page_size as i64 + 1);
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, i64, Option<String>, Option<String>)> =
+        qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.2, row.1.clone()));
+    Ok(Page {
+        items: page
+            .items
+            .into_iter()
+            .filter_map(|(kind, id, created_at, name, image_hash)| {
+                let name = name?;
+                let avatar_url = match kind.as_str() {
+                    "user" => super::avatar_url(&id, image_hash.as_deref()),
+                    "library" => image_hash.map(|_| format!("/api/v1/libraries/{id}/cover")),
+                    _ => None,
+                };
+                Some(FollowTarget {
+                    target_kind: kind,
+                    target_id: id,
+                    name,
+                    avatar_url,
+                    created_at,
+                })
+            })
+            .collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 /// List a user's followers (public profiles, lite shape via
 /// [`FollowTarget`] with kind `user`).
 pub async fn list_followers(db: &Db, user_id: &str, limit: i64) -> AppResult<Vec<FollowTarget>> {
+    Ok(list_followers_page(db, user_id, None, limit).await?.items)
+}
+
+/// Cursor-paginated followers (B-08), newest first.
+pub async fn list_followers_page(
+    db: &Db,
+    user_id: &str,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<FollowTarget>> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
         .bind(user_id)
         .fetch_one(db.pool())
@@ -409,25 +506,43 @@ pub async fn list_followers(db: &Db, user_id: &str, limit: i64) -> AppResult<Vec
     if !exists {
         return Err(AppError::NotFound);
     }
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT f.follower_id, u.display_name, f.created_at \
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let cursor = cursor.map(Cursor::decode).transpose()?;
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT f.follower_id, u.display_name, u.avatar_blob_hash, f.created_at \
          FROM follows f JOIN users u ON u.id = f.follower_id \
-         WHERE f.target_kind = 'user' AND f.target_id = ? \
-         ORDER BY f.created_at DESC, f.follower_id DESC LIMIT ?",
-    )
-    .bind(user_id)
-    .bind(limit.clamp(1, 500))
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, name, created_at)| FollowTarget {
-            target_kind: "user".to_string(),
-            target_id: id,
-            name,
-            created_at,
-        })
-        .collect())
+         WHERE f.target_kind = 'user' AND f.target_id = ",
+    );
+    qb.push_bind(user_id.to_string());
+    if let Some(cursor) = &cursor {
+        qb.push(" AND (f.created_at < ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" OR (f.created_at = ");
+        qb.push_bind(cursor.created_at_ms);
+        qb.push(" AND f.follower_id < ");
+        qb.push_bind(cursor.id.clone());
+        qb.push("))");
+    }
+    qb.push(" ORDER BY f.created_at DESC, f.follower_id DESC LIMIT ");
+    qb.push_bind(page_size as i64 + 1);
+    let rows: Vec<(String, String, Option<String>, i64)> =
+        qb.build_query_as().fetch_all(db.pool()).await?;
+    let page = crate::types::cursor_page(rows, page_size, |row| (row.3, row.0.clone()));
+    Ok(Page {
+        items: page
+            .items
+            .into_iter()
+            .map(|(id, name, hash, created_at)| FollowTarget {
+                avatar_url: super::avatar_url(&id, hash.as_deref()),
+                target_kind: "user".to_string(),
+                target_id: id,
+                name,
+                created_at,
+            })
+            .collect(),
+        next_page_token: page.next_page_token,
+    })
 }
 
 #[cfg(test)]
@@ -473,9 +588,9 @@ mod tests {
             &alice,
             &meta,
             &UpdateProfileRequest {
-                display_name: Some("Alice A.".to_string()),
-                bio: Some("Archivist".to_string()),
-                website: Some("https://example.invalid".to_string()),
+                display_name: PatchField::Set("Alice A.".to_string()),
+                bio: PatchField::Set("Archivist".to_string()),
+                website: PatchField::Set("https://example.invalid".to_string()),
             },
         )
         .await
@@ -489,7 +604,7 @@ mod tests {
                 &alice,
                 &meta,
                 &UpdateProfileRequest {
-                    website: Some("javascript:alert(1)".to_string()),
+                    website: PatchField::Set("javascript:alert(1)".to_string()),
                     ..UpdateProfileRequest::default()
                 },
             )
@@ -575,5 +690,52 @@ mod tests {
             .expect("list following");
         assert_eq!(following.len(), 1);
         assert_eq!(following[0].name, "secret.txt");
+    }
+
+    #[tokio::test]
+    async fn follow_notifies_once_and_anonymous_cannot_follow() {
+        let db = test_db().await;
+        seed_user(&db, "alice").await;
+        seed_user(&db, "bob").await;
+        let bob = Actor::new("bob", false);
+        let meta = RequestMeta::default();
+        follow(&db, &bob, &meta, "user", "alice")
+            .await
+            .expect("follow");
+        follow(&db, &bob, &meta, "user", "alice")
+            .await
+            .expect("idempotent follow");
+        assert!(
+            follow(&db, &Actor::anonymous(), &meta, "user", "alice")
+                .await
+                .is_err()
+        );
+        let page = crate::services::notifications::list_notifications(
+            &db,
+            "alice",
+            &crate::types::PageParams::default(),
+            crate::types::SortOrder::Desc,
+        )
+        .await
+        .expect("notifications");
+        let follows: Vec<_> = page
+            .items
+            .iter()
+            .filter(|item| item.kind == "social.follow")
+            .collect();
+        assert_eq!(follows.len(), 1);
+        assert_eq!(follows[0].actor_id.as_deref(), Some("bob"));
+        assert_eq!(follows[0].navigation_path.as_deref(), Some("/users/bob"));
+        assert!(follows[0].target_accessible);
+        // The follower is not notified about their own action.
+        let bob_page = crate::services::notifications::list_notifications(
+            &db,
+            "bob",
+            &crate::types::PageParams::default(),
+            crate::types::SortOrder::Desc,
+        )
+        .await
+        .expect("bob notifications");
+        assert!(bob_page.items.is_empty());
     }
 }

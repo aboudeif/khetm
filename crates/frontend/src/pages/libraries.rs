@@ -38,7 +38,7 @@ use crate::api::{
     add_library_content, assign_responsible, cancel_join_request, create_library,
     create_library_section, decide_join_request, delete_library, delete_library_cover,
     delete_library_section, fetch_contributions, get_library, invite_member, join_library,
-    leave_library, list_join_requests, list_libraries, list_library_content,
+    leave_library, list_join_requests, list_libraries_page, list_library_content,
     list_library_invitations, list_library_members, list_library_sections, list_my_following,
     list_responsibilities, lookup_user_by_email, my_invitations, my_join_requests,
     remove_library_content, remove_library_member, remove_responsible, request_join_library,
@@ -167,6 +167,7 @@ pub fn LibrariesPage() -> impl IntoView {
     let pending: RwSignal<Option<String>> = RwSignal::new(None);
     let notice: RwSignal<Option<String>> = RwSignal::new(None);
     let query: RwSignal<String> = RwSignal::new(String::new());
+    let next_token: RwSignal<Option<String>> = RwSignal::new(None);
     // "all" | "mine" discovery filter.
     let filter: RwSignal<String> = RwSignal::new("all".to_string());
 
@@ -178,11 +179,12 @@ pub fn LibrariesPage() -> impl IntoView {
         let generation = load_generation.clone();
         let mine_generation = next_generation(&generation);
         spawn_local(async move {
-            match list_libraries(Some(search.as_str()), mine).await {
-                Ok(items) => {
+            match list_libraries_page(Some(search.as_str()), mine, None).await {
+                Ok(page) => {
                     if is_current(&generation, mine_generation) {
                         error.set(None);
-                        libraries.set(items);
+                        next_token.set(page.next_page_token);
+                        libraries.set(page.items);
                     }
                 }
                 Err(err) => {
@@ -309,6 +311,24 @@ pub fn LibrariesPage() -> impl IntoView {
             pending.set(None);
         });
     });
+    let load_more = move |_| {
+        let Some(token) = next_token.get() else {
+            return;
+        };
+        let search = query.get();
+        let mine = filter.get() == "mine";
+        loading.set(true);
+        spawn_local(async move {
+            match list_libraries_page(Some(search.as_str()), mine, Some(token.as_str())).await {
+                Ok(page) => {
+                    next_token.set(page.next_page_token);
+                    libraries.update(|items| items.extend(page.items));
+                }
+                Err(err) => error.set(Some(err)),
+            }
+            loading.set(false);
+        });
+    };
     let follow_changed: Callback<(String, bool)> =
         Callback::new(move |(id, is_following): (String, bool)| {
             followed.update(|ids| {
@@ -390,6 +410,17 @@ pub fn LibrariesPage() -> impl IntoView {
                         .collect_view()
                 }}
             </div>
+            <Show when=move || next_token.get().is_some() fallback=|| view! { <></> }>
+                <button
+                    type="button"
+                    class="btn"
+                    data-testid="libraries-load-more"
+                    disabled=move || loading.get()
+                    on:click=load_more
+                >
+                    {move || tr("files.load_more")}
+                </button>
+            </Show>
         </section>
     }
 }
@@ -1617,6 +1648,7 @@ fn ContentRow(
         sharing_mode: item.sharing_mode.clone(),
         category: None,
         size_bytes: None,
+        ..Default::default()
     };
     let created_at = item.created_at;
     view! {

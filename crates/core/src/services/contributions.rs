@@ -31,11 +31,11 @@ use crate::audit::{ActivityEvent, ActorKind, Outcome, record as audit_record};
 use crate::db::{Db, now_epoch_ms};
 use crate::error::{AppError, AppResult};
 use crate::permissions::{self, Capability, SharingMode};
-use crate::types::Id;
+use crate::types::{Cursor, Id, Page, PatchField};
 
 use super::feed::{ActivityType, NewActivity};
 use super::live::require_associable_content;
-use super::posts::AttachmentView;
+use super::posts::{ATTACHMENT_COLUMNS, AttachmentView, attachment_view};
 use super::{Actor, RequestMeta};
 
 /// Contribution kinds (plan §7.5 examples).
@@ -63,6 +63,7 @@ pub struct ContributionView {
     pub id: String,
     pub author_id: String,
     pub author_name: String,
+    pub author_avatar_url: Option<String>,
     pub kind: String,
     pub title: String,
     pub body: String,
@@ -102,13 +103,19 @@ pub struct CreateContributionRequest {
     pub source_note: String,
 }
 
-/// Update-contribution request body (author/admin).
-#[derive(Debug, Clone, Deserialize)]
+/// Update-contribution request body (author/admin). Tri-state
+/// (B-12): absent = unchanged, explicit null = clear (body and
+/// provenance fields; title cannot be cleared), value = set.
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateContributionRequest {
-    pub title: Option<String>,
-    pub body: Option<String>,
-    pub original_author: Option<String>,
-    pub source_note: Option<String>,
+    #[serde(default)]
+    pub title: PatchField<String>,
+    #[serde(default)]
+    pub body: PatchField<String>,
+    #[serde(default)]
+    pub original_author: PatchField<String>,
+    #[serde(default)]
+    pub source_note: PatchField<String>,
 }
 
 /// One distribution-rights declaration.
@@ -285,30 +292,49 @@ async fn to_view(
     actor: &Actor,
     contribution: ContributionRow,
 ) -> AppResult<ContributionView> {
-    let author_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-        .bind(&contribution.author_id)
-        .fetch_optional(db.pool())
-        .await?
-        .unwrap_or_default();
-    let attachment = match &contribution.attachment_file_id {
-        Some(file_id) => {
-            let row: Option<(String, String)> = sqlx::query_as(
-                "SELECT name, sharing_mode FROM files \
-                 WHERE id = ? AND is_deleted = 0 AND is_blocked = 0",
-            )
-            .bind(file_id)
+    let author_row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT display_name, avatar_blob_hash FROM users WHERE id = ?")
+            .bind(&contribution.author_id)
             .fetch_optional(db.pool())
             .await?;
+    let (author_name, author_avatar_url) = match author_row {
+        Some((name, hash)) => (
+            name,
+            super::avatar_url(&contribution.author_id, hash.as_deref()),
+        ),
+        None => (String::new(), None),
+    };
+    let attachment = match &contribution.attachment_file_id {
+        Some(file_id) => {
+            let sql = format!(
+                "SELECT {ATTACHMENT_COLUMNS} FROM files f \
+                 LEFT JOIN versions v ON v.id = f.current_version_id \
+                 WHERE f.id = ? AND f.is_deleted = 0 AND f.is_blocked = 0"
+            );
+            #[allow(clippy::type_complexity)]
+            let row: Option<(
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+                Option<i64>,
+                String,
+                i64,
+                Option<i64>,
+            )> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(file_id)
+                .fetch_optional(db.pool())
+                .await?;
             match row {
-                Some((name, mode))
+                Some((fid, name, mode, owner, mime, cat, size, status, artwork, pages))
                     if permissions::can(db, Some(actor), "file", file_id, Capability::Read)
                         .await? =>
                 {
-                    Some(AttachmentView {
-                        file_id: file_id.clone(),
-                        name,
-                        sharing_mode: SharingMode::from_db_value(&mode)?,
-                    })
+                    Some(attachment_view(
+                        fid, name, &mode, owner, mime, cat, size, status, artwork, pages,
+                    )?)
                 }
                 _ => None,
             }
@@ -316,8 +342,9 @@ async fn to_view(
         None => None,
     };
     Ok(ContributionView {
-        is_author: contribution.author_id == actor.user_id,
+        is_author: contribution.author_id == actor.user_id && !actor.is_anonymous,
         author_name,
+        author_avatar_url,
         attachment,
         id: contribution.id,
         author_id: contribution.author_id,
@@ -364,6 +391,7 @@ pub async fn create_contribution(
     meta: &RequestMeta,
     req: &CreateContributionRequest,
 ) -> AppResult<ContributionView> {
+    actor.require_authenticated()?;
     if !CONTRIBUTION_KINDS.contains(&req.kind.as_str()) {
         return Err(AppError::validation_failed("contribution.invalid_kind"));
     }
@@ -455,6 +483,50 @@ pub async fn create_contribution(
         kind => activity.node(kind, &contribution.node_id),
     };
     super::feed::record(&mut tx, &activity).await?;
+    // Notify the content owner and file followers (B-09).
+    let owner_id: Option<String> = match contribution.node_kind.as_str() {
+        "file" => {
+            sqlx::query_scalar("SELECT owner_id FROM files WHERE id = ?")
+                .bind(&contribution.node_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        }
+        "folder" => {
+            sqlx::query_scalar("SELECT owner_id FROM folders WHERE id = ?")
+                .bind(&contribution.node_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        }
+        _ => {
+            sqlx::query_scalar("SELECT owner_id FROM libraries WHERE id = ?")
+                .bind(&contribution.node_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        }
+    };
+    if let Some(owner_id) = owner_id {
+        super::notifications::notify_social(
+            &mut tx,
+            &owner_id,
+            &actor.user_id,
+            super::notifications::NotificationKind::ContributionCreated,
+            "contribution",
+            &contribution.id,
+        )
+        .await?;
+    }
+    if contribution.node_kind == "file" {
+        super::notifications::notify_followers(
+            &mut tx,
+            "file",
+            &contribution.node_id,
+            &actor.user_id,
+            super::notifications::NotificationKind::ContributionCreated,
+            "contribution",
+            &contribution.id,
+        )
+        .await?;
+    }
     tx.commit().await?;
     to_view(db, actor, contribution).await
 }
@@ -481,42 +553,111 @@ pub async fn list_contributions(
     kind: Option<&str>,
     limit: i64,
 ) -> AppResult<Vec<ContributionView>> {
+    Ok(
+        list_contributions_page(db, actor, node_kind, node_id, author_id, kind, None, limit)
+            .await?
+            .items,
+    )
+}
+
+/// Cursor-paginated contributions (B-08), newest first, with
+/// visibility-filtered batch scanning like post listing.
+#[allow(clippy::too_many_arguments)]
+pub async fn list_contributions_page(
+    db: &Db,
+    actor: &Actor,
+    node_kind: Option<&str>,
+    node_id: Option<&str>,
+    author_id: Option<&str>,
+    kind: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<Page<ContributionView>> {
     if let Some(kind) = kind
         && !CONTRIBUTION_KINDS.contains(&kind)
     {
         return Err(AppError::validation_failed("contribution.invalid_kind"));
     }
-    let limit = limit.clamp(1, 100) as usize;
-    let mut query = sqlx::QueryBuilder::new(format!(
-        "SELECT {CONTRIBUTION_COLUMNS} FROM contributions \
-         WHERE deleted_at IS NULL AND status = 'published'"
-    ));
-    if let (Some(kind), Some(id)) = (node_kind, node_id) {
-        query.push(" AND node_kind = ");
-        query.push_bind(kind.to_string());
-        query.push(" AND node_id = ");
-        query.push_bind(id.to_string());
-    }
-    if let Some(author_id) = author_id {
-        query.push(" AND author_id = ");
-        query.push_bind(author_id.to_string());
-    }
-    if let Some(kind) = kind {
-        query.push(" AND kind = ");
-        query.push_bind(kind.to_string());
-    }
-    query.push(" ORDER BY created_at DESC, id DESC LIMIT 500");
-    let rows: Vec<ContributionRow> = query.build_query_as().fetch_all(db.pool()).await?;
-    let mut views = Vec::new();
-    for row in rows {
-        if views.len() >= limit {
+    let page_size =
+        crate::types::clamp_page_size(Some(limit), i64::from(crate::config::PAGE_SIZE_DEFAULT));
+    let mut scan: Option<Cursor> = cursor.map(Cursor::decode).transpose()?;
+    let mut items: Vec<ContributionView> = Vec::new();
+    let mut exhausted = false;
+    for _ in 0..20 {
+        if items.len() >= page_size {
             break;
         }
-        if can_view_contribution(db, actor, &row).await? {
-            views.push(to_view(db, actor, row).await?);
+        let mut query = sqlx::QueryBuilder::new(format!(
+            "SELECT {CONTRIBUTION_COLUMNS} FROM contributions \
+             WHERE deleted_at IS NULL AND status = 'published'"
+        ));
+        if let (Some(kind), Some(id)) = (node_kind, node_id) {
+            query.push(" AND node_kind = ");
+            query.push_bind(kind.to_string());
+            query.push(" AND node_id = ");
+            query.push_bind(id.to_string());
+        }
+        if let Some(author_id) = author_id {
+            query.push(" AND author_id = ");
+            query.push_bind(author_id.to_string());
+        }
+        if let Some(kind) = kind {
+            query.push(" AND kind = ");
+            query.push_bind(kind.to_string());
+        }
+        if let Some(cursor) = &scan {
+            query.push(" AND (created_at < ");
+            query.push_bind(cursor.created_at_ms);
+            query.push(" OR (created_at = ");
+            query.push_bind(cursor.created_at_ms);
+            query.push(" AND id < ");
+            query.push_bind(cursor.id.clone());
+            query.push("))");
+        }
+        query.push(" ORDER BY created_at DESC, id DESC LIMIT ");
+        query.push_bind(super::posts::POST_SCAN_BATCH + 1);
+        let rows: Vec<ContributionRow> = query.build_query_as().fetch_all(db.pool()).await?;
+        if rows.is_empty() {
+            exhausted = true;
+            break;
+        }
+        let batch_len = rows.len();
+        for row in rows {
+            scan = Some(Cursor {
+                created_at_ms: row.created_at,
+                id: row.id.clone(),
+            });
+            if items.len() >= page_size {
+                break;
+            }
+            if can_view_contribution(db, actor, &row).await? {
+                items.push(to_view(db, actor, row).await?);
+            }
+        }
+        if batch_len <= super::posts::POST_SCAN_BATCH as usize {
+            if items.len() < page_size {
+                exhausted = true;
+            }
+            break;
         }
     }
-    Ok(views)
+    let next_page_token = if exhausted {
+        None
+    } else if items.len() >= page_size {
+        items.last().map(|last| {
+            Cursor {
+                created_at_ms: last.created_at,
+                id: last.id.clone(),
+            }
+            .encode()
+        })
+    } else {
+        scan.map(|cursor| cursor.encode())
+    };
+    Ok(Page {
+        items,
+        next_page_token,
+    })
 }
 
 /// Update a contribution (author/admin only, published only).
@@ -534,19 +675,33 @@ pub async fn update_contribution(
     if contribution.status != "published" {
         return Err(AppError::validation_failed("contribution.not_published"));
     }
-    if let Some(title) = &req.title {
-        contribution.title = validate_title(title)?;
+    match &req.title {
+        PatchField::Absent => {}
+        PatchField::Clear => {
+            return Err(AppError::validation_failed("contribution.invalid_title"));
+        }
+        PatchField::Set(title) => contribution.title = validate_title(title)?,
     }
-    if let Some(body) = &req.body {
-        contribution.body = validate_body(body)?;
+    match &req.body {
+        PatchField::Absent => {}
+        PatchField::Clear => contribution.body = String::new(),
+        PatchField::Set(body) => contribution.body = validate_body(body)?,
     }
-    if let Some(original_author) = &req.original_author {
-        contribution.original_author =
-            validate_provenance(original_author, "contribution.invalid_provenance")?;
+    match &req.original_author {
+        PatchField::Absent => {}
+        PatchField::Clear => contribution.original_author = String::new(),
+        PatchField::Set(value) => {
+            contribution.original_author =
+                validate_provenance(value, "contribution.invalid_provenance")?;
+        }
     }
-    if let Some(source_note) = &req.source_note {
-        contribution.source_note =
-            validate_provenance(source_note, "contribution.invalid_provenance")?;
+    match &req.source_note {
+        PatchField::Absent => {}
+        PatchField::Clear => contribution.source_note = String::new(),
+        PatchField::Set(value) => {
+            contribution.source_note =
+                validate_provenance(value, "contribution.invalid_provenance")?;
+        }
     }
     let now = now_epoch_ms();
     let event = contribution_event(

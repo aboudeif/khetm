@@ -59,12 +59,14 @@ async fn thumbnail_endpoint_serves_both_sizes_and_enforces_access() {
     let (status, _, _) = thumbnail_via_api(&app, "file-2", Some(999), Some(OWNER)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // Access: another user gets 403, anonymous gets 401, an unknown
-    // file is 404.
+    // Access: another user gets 403; anonymous gets 403 too (Wave 1
+    // anonymous Public read: this file is not Public, so the read
+    // capability check denies exactly like for a signed-in
+    // non-reader); an unknown file is 404.
     let (status, _, _) = thumbnail_via_api(&app, "file-2", Some(256), Some(OTHER)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = thumbnail_via_api(&app, "file-2", Some(256), None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = thumbnail_via_api(&app, "no-such-file", Some(256), Some(OWNER)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

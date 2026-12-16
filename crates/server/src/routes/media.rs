@@ -48,12 +48,12 @@ pub fn routes(_state: AppState) -> Router<AppState> {
 /// (or the file does not exist / is not visible to the caller).
 async fn get_thumbnail(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(file_id): Path<String>,
     Query(query): Query<ThumbnailQuery>,
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
-    user.require_scope(SCOPE_FILES_READ)?;
+    let actor = super::auth::read_actor(&user, SCOPE_FILES_READ)?;
     let size_px = query.size.unwrap_or(THUMBNAIL_GRID_PX);
     // The allowlist is the same single list the thumbnails job
     // generates from (FL-07): no second hardcoded size list.
@@ -61,7 +61,7 @@ async fn get_thumbnail(
         return Err(AppError::validation_failed("media.invalid_thumbnail_size"));
     }
     // Grantees may view thumbnails of files shared with them (FL-21).
-    require_file_read_access(&state.db, &user.as_actor(), &file_id).await?;
+    require_file_read_access(&state.db, &actor, &file_id).await?;
     // Best-effort `file.previewed` event (FR-L10): on by default for
     // shared files, off by default for a user's own files — so serving
     // a thumbnail never fails because the log write did. The file name
@@ -73,7 +73,7 @@ async fn get_thumbnail(
     if let Err(err) = record_preview_if_configured(
         &state.db,
         &state.config,
-        Some(&user.id),
+        (!actor.is_anonymous).then_some(actor.user_id.as_str()),
         &file_id,
         file_name.as_deref(),
         false,

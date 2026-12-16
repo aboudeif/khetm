@@ -612,6 +612,9 @@ mod tests {
             can_favorite: true,
             can_restore: false,
             can_comment: true,
+            can_broadcast: true,
+            can_debate: true,
+            can_print: true,
         };
         let keys = capability_keys(&owner);
         assert!(keys.contains(&"content.capability.download"));

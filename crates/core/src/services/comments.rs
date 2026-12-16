@@ -569,7 +569,15 @@ pub async fn create_comment(
     req: &CreateCommentRequest,
     meta: &RequestMeta,
 ) -> AppResult<CommentView> {
-    require_file_read_access(db, actor, file_id).await?;
+    // Comment capability (B-03), not merely Read.
+    super::require_associated_capability(
+        db,
+        actor,
+        "file",
+        file_id,
+        crate::permissions::Capability::Comment,
+    )
+    .await?;
     let body = validate_body(&req.body)?;
     let tokens = parse_mentions(&body);
     let mention_targets = resolve_mention_targets(db, &tokens, file_id).await?;
@@ -709,6 +717,16 @@ pub async fn create_reply(
     let Some(body) = &req.body else {
         return Err(AppError::validation_failed("comment.body_empty"));
     };
+    // Replies need Comment capability too (B-03); resolve/reopen
+    // above keeps its own moderation rule.
+    super::require_associated_capability(
+        db,
+        actor,
+        "file",
+        file_id,
+        crate::permissions::Capability::Comment,
+    )
+    .await?;
     let body = validate_body(body)?;
     if parent.resolved != 0 {
         return Err(AppError::Conflict);

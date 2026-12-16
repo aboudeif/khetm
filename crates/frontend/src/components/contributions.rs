@@ -14,8 +14,7 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{
-    ApiError, ContributionItem, create_contribution, list_files_all, update_contribution,
-    url_encode,
+    ApiError, ContributionItem, create_contribution, update_contribution, url_encode,
 };
 use crate::components::content_social::contribution_kind_key;
 use crate::components::social::{AttachmentPreview, PersonIdentity};
@@ -294,10 +293,9 @@ pub fn ContributionForm(
     }
 }
 
-/// Optional attachment picker: one of the caller's own files
-/// (the backend also accepts Public files, but no endpoint
-/// enumerates attachable public files — documented gap; the
-/// server validates ownership/sharing on create regardless).
+/// Optional attachment picker: own + other users' Public files
+/// from the attachable-discovery endpoint (B-11); the server
+/// validates ownership/sharing on create regardless.
 #[component]
 fn AttachmentPicker(
     selected: RwSignal<Option<PickedNode>>,
@@ -315,32 +313,22 @@ fn AttachmentPicker(
         loading.set(true);
         error.set(None);
         spawn_local(async move {
-            let mut found: Vec<PickedNode> = Vec::new();
-            let mut cursor: Option<String> = None;
-            let mut failure: Option<ApiError> = None;
-            for _ in 0..5 {
-                match list_files_all(None, cursor.as_deref(), Some("updated_at"), Some("desc"))
-                    .await
+            let (mut found, failure): (Vec<PickedNode>, Option<ApiError>) =
+                match crate::api::list_attachable_files(
+                    (!needle.is_empty()).then_some(needle.as_str()),
+                    None,
+                )
+                .await
                 {
-                    Ok(page) => {
-                        for item in page.items {
-                            if !item.is_folder()
-                                && (needle.is_empty() || item.name.to_lowercase().contains(&needle))
-                            {
-                                found.push(("file".to_string(), item.id.clone(), item.name));
-                            }
-                        }
-                        cursor = page.next_page_token;
-                        if found.len() >= 20 || cursor.is_none() {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        failure = Some(err);
-                        break;
-                    }
-                }
-            }
+                    Ok(page) => (
+                        page.items
+                            .into_iter()
+                            .map(|item| ("file".to_string(), item.file_id, item.name))
+                            .collect(),
+                        None,
+                    ),
+                    Err(err) => (Vec::new(), Some(err)),
+                };
             if generation.get() != mine {
                 return;
             }

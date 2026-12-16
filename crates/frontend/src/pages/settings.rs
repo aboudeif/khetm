@@ -46,6 +46,18 @@ fn notif_kind_label(kind: &str) -> String {
         "comment.mention" => tr("notifications.kind_comment_mention"),
         "comment.top_level" => tr("notifications.kind_comment_top_level"),
         "share.granted" => tr("notifications.kind_share_granted"),
+        "social.follow" => tr("notifications.kind_social_follow"),
+        "post.comment" => tr("notifications.kind_post_comment"),
+        "post.reaction" => tr("notifications.kind_post_reaction"),
+        "library.invitation" => tr("notifications.kind_library_invitation"),
+        "library.join_request" => tr("notifications.kind_library_join_request"),
+        "library.membership" => tr("notifications.kind_library_membership"),
+        "live.started" => tr("notifications.kind_live_started"),
+        "debate.started" => tr("notifications.kind_debate_started"),
+        "debate.argument" => tr("notifications.kind_debate_argument"),
+        "contribution.created" => tr("notifications.kind_contribution_created"),
+        "moderation.outcome" => tr("notifications.kind_moderation_outcome"),
+        "moderation.appeal" => tr("notifications.kind_moderation_appeal"),
         _ => kind.to_string(),
     }
 }

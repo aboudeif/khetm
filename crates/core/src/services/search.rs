@@ -874,6 +874,22 @@ pub async fn search_files_with_options(
             sort_merged(&mut merged, options.sort, options.order);
         }
     }
+    // Root confinement: drop hits outside the root subtree before
+    // pagination so pages never leak or underfill silently.
+    if let Some(root) = &actor.root_folder_id {
+        let mut confined = Vec::with_capacity(merged.len());
+        for hit in merged {
+            let kind = if hit.kind == "folder" {
+                "folder"
+            } else {
+                "file"
+            };
+            if crate::services::node_within_root(db, root, kind, &hit.id).await? {
+                confined.push(hit);
+            }
+        }
+        merged = confined;
+    }
     let total = merged.len();
     let start = usize::try_from(offset).unwrap_or(0).min(total);
     let end = (start + page_size as usize).min(total);

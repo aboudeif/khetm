@@ -12,9 +12,13 @@
 //!   Selected (specific users, and libraries as dynamic membership
 //!   groups), or Public (readable by everyone).
 //! - Capabilities ([`Capability`]) are independent: read does not
-//!   imply download. Read and Download are enforced now; the rest of
-//!   the catalog is defined with an explicit default (deny unless an
-//!   allow source exists) and enforced as features land.
+//!   imply download. All seven are enforced (B-03): an explicit
+//!   Allow overrides every Deny; No Rule is not Deny (defaults
+//!   decide: authenticated readers may Comment/Broadcast/Debate,
+//!   Print follows Download, Share is owner/admin only); an
+//!   explicit Deny overrides a default; Blocked (content block,
+//!   user block, suspended owner) is highest. Follow never grants
+//!   Read — follows are not an input to this engine at all.
 //! - Explicit rules ([`PermissionRule`]) allow or deny one capability
 //!   for one subject (user / library / public). Absence of a rule is
 //!   No Rule, not Deny. Aggregation is Allow-Overrides-Deny: any
@@ -255,47 +259,100 @@ pub fn evaluate(facts: &AccessFacts, capability: Capability) -> bool {
     }
     // User blocking (Stage 4): a block in either direction denies
     // content access across it, grants and public mode included.
+    // Blocked is the highest-priority restriction (§2.8).
     if facts.user_blocked && !facts.is_admin && !facts.is_owner {
         return false;
     }
-    // Suspended owner's content is hidden from other users
-    // (preserved, restored on unsuspension); admins excepted.
     if facts.owner_suspended && !facts.is_admin && !facts.is_owner {
         return false;
     }
     if facts.is_owner || facts.is_admin {
         return true;
     }
-    // Recipient grants allow read and download (both roles, FL-21),
-    // including inherited folder grants over files whose own mode
-    // was never set (default Private). A grant is an explicit
-    // sharing decision by the owner; Private blocks public access,
-    // rules, library subjects and links — revoking a grantee means
-    // revoking the grant.
-    if facts.grant_role.is_some() && matches!(capability, Capability::Read | Capability::Download) {
-        return true;
-    }
-    if facts.mode == SharingMode::Private {
+    // Anonymous is read-only (§2.8): interaction and re-sharing
+    // capabilities require an account even under a public Allow.
+    if !facts.is_authenticated
+        && matches!(
+            capability,
+            Capability::Comment | Capability::Broadcast | Capability::Debate | Capability::Share
+        )
+    {
         return false;
     }
-    // Library membership is a dynamic access group (plan §5.2): a
-    // Selected (or Public) node referenced by a library the caller
-    // belongs to is readable by that member. Read only — download
-    // needs an explicit allow source.
-    if facts.library_read && capability == Capability::Read {
+    // Recipient grants allow read and download (both roles, FL-21),
+    // including inherited folder grants over files whose own mode
+    // was never set (default Private). Print follows download for
+    // grantees. Comment/Broadcast/Debate follow read for an
+    // authenticated grantee (documented reader default, §2.12),
+    // unless an explicit Deny rule says otherwise (below).
+    let has_allow = |cap: Capability| {
+        facts
+            .rules
+            .iter()
+            .any(|(c, e)| *c == cap && *e == Effect::Allow)
+    };
+    let has_deny = |cap: Capability| {
+        facts
+            .rules
+            .iter()
+            .any(|(c, e)| *c == cap && *e == Effect::Deny)
+    };
+    if facts.grant_role.is_some() {
+        match capability {
+            Capability::Read | Capability::Download | Capability::Print => return true,
+            Capability::Comment | Capability::Broadcast | Capability::Debate
+                if facts.is_authenticated && !has_deny(capability) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        // An explicit Allow still wins over the grant defaults'
+        // silence (e.g. Share granted to a grantee); Private mode
+        // does not suppress rules for grantees, who already hold an
+        // explicit sharing decision from the owner.
+        if has_allow(capability) {
+            return true;
+        }
+        if facts.mode == SharingMode::Private {
+            return false;
+        }
+    } else if facts.mode == SharingMode::Private {
+        return false;
+    }
+    // Allow overrides Deny (§2.8): any applicable explicit Allow
+    // wins over every Deny and over defaults.
+    if has_allow(capability) {
         return true;
     }
-    // Public mode: read for everyone, anonymous included. Download
-    // and every other capability need another allow source
-    // (unresolved decision #5: public download is not implied).
-    if facts.mode == SharingMode::Public && capability == Capability::Read {
-        return true;
+    // Reader defaults. A caller who can read through library
+    // membership, Public mode, or an explicit Read allow may also
+    // Comment / Broadcast / Debate when authenticated — the
+    // documented default that a reader may start a Live/Debate
+    // around content they can read (§2.12), extended to comments.
+    // Anonymous readers never gain interaction capabilities.
+    let is_reader =
+        facts.library_read || facts.mode == SharingMode::Public || has_allow(Capability::Read);
+    let can_download_default = has_allow(Capability::Download);
+    // No Rule is not Deny: with no rule the defaults below decide.
+    // An explicit Deny overrides a default (but never an Allow,
+    // handled above, and never Public/library Read itself, which
+    // is the sharing mode's own decision — owners revoke that by
+    // changing mode or membership, not by a rule).
+    match capability {
+        Capability::Read => is_reader,
+        Capability::Download => can_download_default,
+        Capability::Comment | Capability::Broadcast | Capability::Debate => {
+            facts.is_authenticated && is_reader && !has_deny(capability)
+        }
+        // Share (re-sharing / granting others) is owner/admin by
+        // default; only an explicit Allow (above) extends it.
+        Capability::Share => false,
+        // Print follows Download: whoever may download may print,
+        // unless explicitly denied; an explicit Print Allow above
+        // grants printing without download.
+        Capability::Print => can_download_default && !has_deny(capability),
     }
-    // Explicit rules: any applicable Allow wins over every Deny.
-    facts
-        .rules
-        .iter()
-        .any(|(cap, effect)| *cap == capability && *effect == Effect::Allow)
 }
 
 /// Node row facts needed for evaluation.
@@ -352,6 +409,8 @@ pub async fn can(
     let Some(node) = load_node_facts(db, node_kind, node_id).await? else {
         return Ok(false);
     };
+    // Anonymous actor is exactly the None caller (§2.8).
+    let actor = actor.filter(|a| !a.is_anonymous);
     let (is_owner, is_admin, grant_role) = match actor {
         Some(actor) => {
             let grant_role = if actor.is_admin || node.owner_id == actor.user_id {
@@ -708,7 +767,7 @@ pub async fn readable_nodes(
         let Some(node_facts) = facts.get(node) else {
             continue;
         };
-        let is_owner = node_facts.owner_id == actor.user_id;
+        let is_owner = !actor.is_anonymous && node_facts.owner_id == actor.user_id;
         let ancestor_set = ancestors.get(node);
         let has_grant = granted.contains(node)
             || ancestor_set.is_some_and(|set| {
@@ -728,7 +787,7 @@ pub async fn readable_nodes(
                 is_deleted: node_facts.is_deleted,
                 is_owner,
                 is_admin: actor.is_admin,
-                is_authenticated: true,
+                is_authenticated: !actor.is_anonymous,
                 grant_role: if has_grant && !is_owner && !actor.is_admin {
                     Some(GrantRole::Viewer)
                 } else {
@@ -1172,7 +1231,11 @@ mod tests {
         f.grant_role = Some(GrantRole::Editor);
         assert!(evaluate(&f, Capability::Read));
         assert!(evaluate(&f, Capability::Download));
+        // Authenticated grantee is a reader: comment by default.
+        assert!(evaluate(&f, Capability::Comment));
+        f.rules = vec![(Capability::Comment, Effect::Deny)];
         assert!(!evaluate(&f, Capability::Comment));
+        f.rules = Vec::new();
         f.grant_role = None;
         f.is_owner = true;
         assert!(evaluate(&f, Capability::Read));
@@ -1217,9 +1280,15 @@ mod tests {
         f.grant_role = Some(GrantRole::Viewer);
         assert!(evaluate(&f, Capability::Read));
         assert!(evaluate(&f, Capability::Download));
-        // Grant roles do not imply the later-stage capabilities.
-        assert!(!evaluate(&f, Capability::Broadcast));
+        // Reader default (§2.12): a grantee may broadcast/debate
+        // around content they can read, unless explicitly denied.
+        assert!(evaluate(&f, Capability::Broadcast));
+        assert!(evaluate(&f, Capability::Debate));
+        f.rules = vec![(Capability::Debate, Effect::Deny)];
         assert!(!evaluate(&f, Capability::Debate));
+        // Share never follows read; Print follows download.
+        assert!(!evaluate(&f, Capability::Share));
+        assert!(evaluate(&f, Capability::Print));
     }
 
     #[test]
@@ -1255,6 +1324,71 @@ mod tests {
         // Private is never pierced by library membership.
         f.mode = SharingMode::Private;
         assert!(!evaluate(&f, Capability::Read));
+    }
+
+    #[test]
+    fn capability_matrix_defaults_and_overrides() {
+        // Public + authenticated reader: interact yes, share/print/
+        // download no (No Rule is not Deny — defaults decide).
+        let f = facts(SharingMode::Public);
+        for cap in [
+            Capability::Read,
+            Capability::Comment,
+            Capability::Broadcast,
+            Capability::Debate,
+        ] {
+            assert!(evaluate(&f, cap), "{cap:?}");
+        }
+        for cap in [Capability::Download, Capability::Share, Capability::Print] {
+            assert!(!evaluate(&f, cap), "{cap:?}");
+        }
+        // Anonymous public: read only, even with public allows.
+        let mut anon = facts(SharingMode::Public);
+        anon.is_authenticated = false;
+        anon.rules = vec![
+            (Capability::Comment, Effect::Allow),
+            (Capability::Share, Effect::Allow),
+        ];
+        assert!(evaluate(&anon, Capability::Read));
+        assert!(!evaluate(&anon, Capability::Comment));
+        assert!(!evaluate(&anon, Capability::Share));
+        // Library member (Selected + library_read): reader defaults.
+        let mut member = facts(SharingMode::Selected);
+        member.library_read = true;
+        assert!(evaluate(&member, Capability::Comment));
+        assert!(!evaluate(&member, Capability::Download));
+        // Former member / non-member: library_read gone, all denied.
+        member.library_read = false;
+        for cap in Capability::all() {
+            assert!(!evaluate(&member, cap), "{cap:?}");
+        }
+        // Deny overrides default; Allow overrides Deny.
+        let mut denied = facts(SharingMode::Public);
+        denied.rules = vec![(Capability::Comment, Effect::Deny)];
+        assert!(!evaluate(&denied, Capability::Comment));
+        denied.rules.push((Capability::Comment, Effect::Allow));
+        assert!(evaluate(&denied, Capability::Comment));
+        // Explicit Share/Print allows extend beyond defaults;
+        // Download allow implies Print, Print deny removes it.
+        let mut ext = facts(SharingMode::Selected);
+        ext.rules = vec![
+            (Capability::Read, Effect::Allow),
+            (Capability::Share, Effect::Allow),
+            (Capability::Download, Effect::Allow),
+        ];
+        assert!(evaluate(&ext, Capability::Share));
+        assert!(evaluate(&ext, Capability::Print));
+        ext.rules.push((Capability::Print, Effect::Deny));
+        assert!(!evaluate(&ext, Capability::Print));
+        // Blocked user / suspended owner: highest priority.
+        let mut blocked = facts(SharingMode::Public);
+        blocked.user_blocked = true;
+        blocked.rules = vec![(Capability::Comment, Effect::Allow)];
+        assert!(!evaluate(&blocked, Capability::Read));
+        assert!(!evaluate(&blocked, Capability::Comment));
+        blocked.user_blocked = false;
+        blocked.owner_suspended = true;
+        assert!(!evaluate(&blocked, Capability::Read));
     }
 
     #[test]

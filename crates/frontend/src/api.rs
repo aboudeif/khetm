@@ -192,6 +192,9 @@ pub struct Capabilities {
     pub can_favorite: bool,
     pub can_restore: bool,
     pub can_comment: bool,
+    pub can_broadcast: bool,
+    pub can_debate: bool,
+    pub can_print: bool,
 }
 
 /// One file or folder row, as returned by `GET /api/v1/nodes`.
@@ -209,6 +212,18 @@ pub struct FileItem {
     pub name: String,
     /// `file` or `folder`.
     pub kind: String,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_avatar_url: Option<String>,
+    #[serde(default)]
+    pub is_following: bool,
+    #[serde(default)]
+    pub follower_count: i64,
+    #[serde(default)]
+    pub page_count: Option<i64>,
     pub parent_id: Option<String>,
     pub folder_id: Option<String>,
     pub detected_mime: Option<String>,
@@ -268,12 +283,6 @@ pub struct FileItem {
     pub is_favorite: bool,
     /// The actions the caller may take on this node.
     pub capabilities: Capabilities,
-    /// Owner's user id (Phase UI-4: the server DTO has always
-    /// returned it; the frontend dropped it). The owner's display
-    /// name is not on the node DTO — it comes from the public
-    /// profile endpoint, never guessed.
-    #[serde(default)]
-    pub owner_id: String,
     /// Sharing mode (`private` | `selected` | `public`), as the
     /// server reports it. A label only: read/download access is
     /// never inferred from it — `capabilities` and the server's
@@ -889,7 +898,21 @@ pub struct StorageByCategory {
 pub struct NotificationItem {
     pub id: String,
     pub kind: String,
-    pub file_id: String,
+    pub file_id: Option<String>,
+    #[serde(default)]
+    pub actor_id: Option<String>,
+    #[serde(default)]
+    pub actor_name: Option<String>,
+    #[serde(default)]
+    pub actor_avatar_url: Option<String>,
+    #[serde(default)]
+    pub target_kind: Option<String>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub target_accessible: bool,
+    #[serde(default)]
+    pub navigation_path: Option<String>,
     /// The shared folder's id, for `share.granted` notifications on
     /// folders (FL-22; B1). `None` for file and comment notifications.
     pub folder_id: Option<String>,
@@ -1442,6 +1465,9 @@ impl SharedWithMeItem {
             can_favorite: true,
             can_restore: false,
             can_comment: true,
+            can_broadcast: true,
+            can_debate: true,
+            can_print: true,
         };
         FileItem {
             id: self.node_id,
@@ -3100,7 +3126,15 @@ pub struct LibraryItem {
     #[serde(default)]
     pub membership_policy: String,
     #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_avatar_url: Option<String>,
+    #[serde(default)]
     pub member_count: i64,
+    #[serde(default)]
+    pub follower_count: i64,
+    #[serde(default)]
+    pub is_following: bool,
     #[serde(default)]
     pub section_count: i64,
     #[serde(default)]
@@ -3210,7 +3244,7 @@ pub async fn list_libraries(query: Option<&str>, mine: bool) -> Result<Vec<Libra
     if mine {
         url.push_str("&mine=true");
     }
-    let response: ItemsResponse<LibraryItem> = fetch_json("GET", &url, None).await?;
+    let response: ListResponse<LibraryItem> = fetch_page("GET", &url, None).await?;
     Ok(response.items)
 }
 
@@ -3525,6 +3559,8 @@ pub struct ActorSummaryItem {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -3541,6 +3577,18 @@ pub struct LibrarySummaryItem {
     pub is_member: bool,
     #[serde(default)]
     pub is_following: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_avatar_url: Option<String>,
+    #[serde(default)]
+    pub follower_count: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -3557,6 +3605,24 @@ pub struct NodeSummaryItem {
     pub category: Option<String>,
     #[serde(default)]
     pub size_bytes: Option<i64>,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_avatar_url: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub thumbnail_status: String,
+    #[serde(default)]
+    pub page_count: Option<i64>,
+    #[serde(default)]
+    pub is_following: bool,
+    #[serde(default)]
+    pub follower_count: i64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -3567,6 +3633,23 @@ pub struct AttachmentItem {
     pub name: String,
     #[serde(default)]
     pub sharing_mode: String,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub size_bytes: Option<i64>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub thumbnail_status: String,
+    #[serde(default)]
+    pub page_count: Option<i64>,
+    /// Attachable-discovery only.
+    #[serde(default)]
+    pub is_own: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -3577,6 +3660,8 @@ pub struct PostSummaryItem {
     pub author_id: String,
     #[serde(default)]
     pub author_name: String,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
     #[serde(default)]
     pub body: String,
     #[serde(default)]
@@ -3611,6 +3696,8 @@ pub struct LiveSummaryItem {
     #[serde(default)]
     pub host_name: String,
     #[serde(default)]
+    pub host_avatar_url: Option<String>,
+    #[serde(default)]
     pub node_kind: String,
     #[serde(default)]
     pub node_id: String,
@@ -3639,6 +3726,8 @@ pub struct DebateSummaryItem {
     #[serde(default)]
     pub creator_name: String,
     #[serde(default)]
+    pub creator_avatar_url: Option<String>,
+    #[serde(default)]
     pub node_kind: String,
     #[serde(default)]
     pub node_id: String,
@@ -3662,6 +3751,8 @@ pub struct ContributionSummaryItem {
     pub author_id: String,
     #[serde(default)]
     pub author_name: String,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
     #[serde(default)]
     pub node_kind: String,
     #[serde(default)]
@@ -3733,6 +3824,8 @@ pub struct SuggestedPersonItem {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
     pub bio: String,
     #[serde(default)]
     pub follower_count: i64,
@@ -3774,6 +3867,16 @@ pub struct UnifiedHitItem {
     pub library: Option<LibrarySummaryItem>,
     #[serde(default)]
     pub node: Option<NodeSummaryItem>,
+    #[serde(default)]
+    pub actor: Option<ActorSummaryItem>,
+    #[serde(default)]
+    pub post: Option<PostSummaryItem>,
+    #[serde(default)]
+    pub live: Option<LiveSummaryItem>,
+    #[serde(default)]
+    pub debate: Option<DebateSummaryItem>,
+    #[serde(default)]
+    pub contribution: Option<ContributionSummaryItem>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -3872,6 +3975,8 @@ pub struct ContributionItem {
     #[serde(default)]
     pub author_name: String,
     #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    #[serde(default)]
     pub original_author: String,
     #[serde(default)]
     pub source_note: String,
@@ -3893,18 +3998,12 @@ pub struct ContributionItem {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-struct ContributionListResponse {
-    #[serde(default)]
-    items: Vec<ContributionItem>,
-}
-
 /// Contributions associated with one node/library.
 pub async fn fetch_contributions(
     node_kind: &str,
     node_id: &str,
 ) -> Result<Vec<ContributionItem>, ApiError> {
-    let response: ContributionListResponse = fetch_json(
+    let response: ListResponse<ContributionItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/contributions?node_kind={}&node_id={}&limit=50",
@@ -3983,6 +4082,8 @@ pub struct PostDetailItem {
     #[serde(default)]
     pub author_name: String,
     #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    #[serde(default)]
     pub body: String,
     /// `file` | `folder` | `library` | null (standalone).
     #[serde(default)]
@@ -4017,6 +4118,8 @@ pub struct PostCommentItem {
     pub author_id: String,
     #[serde(default)]
     pub author_name: String,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
     #[serde(default)]
     pub body: String,
     #[serde(default)]
@@ -4057,7 +4160,7 @@ pub async fn get_post(post_id: &str) -> Result<PostDetailItem, ApiError> {
 /// gap), so this requests the server maximum page the endpoint
 /// defaults to; longer threads truncate at that bound.
 pub async fn list_post_comments(post_id: &str) -> Result<Vec<PostCommentItem>, ApiError> {
-    let response: ItemsResponse<PostCommentItem> = fetch_json(
+    let response: ListResponse<PostCommentItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/posts/{}/comments?limit=200",
@@ -4177,11 +4280,13 @@ pub struct FollowTargetItem {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
     pub created_at: i64,
 }
 
 pub async fn list_followers(user_id: &str) -> Result<Vec<FollowTargetItem>, ApiError> {
-    let response: ItemsResponse<FollowTargetItem> = fetch_json(
+    let response: ListResponse<FollowTargetItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/users/{}/followers?limit=200",
@@ -4201,7 +4306,7 @@ pub async fn list_my_following(kind: Option<&str>) -> Result<Vec<FollowTargetIte
     if let Some(kind) = kind {
         url.push_str(&format!("&kind={}", url_encode(kind)));
     }
-    let response: ItemsResponse<FollowTargetItem> = fetch_json("GET", &url, None).await?;
+    let response: ListResponse<FollowTargetItem> = fetch_page("GET", &url, None).await?;
     Ok(response.items)
 }
 
@@ -4217,6 +4322,8 @@ pub struct JoinRequestItem {
     pub user_id: String,
     #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     #[serde(default)]
     pub message: String,
     #[serde(default)]
@@ -4238,6 +4345,8 @@ pub struct InvitationItem {
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
     pub invited_by_name: String,
     #[serde(default)]
     pub status: String,
@@ -4251,6 +4360,8 @@ pub struct LibraryMemberItem {
     pub user_id: String,
     #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     #[serde(default)]
     pub joined_at: i64,
     #[serde(default)]
@@ -4423,7 +4534,7 @@ pub async fn invite_member(library_id: &str, user_id: &str) -> Result<Invitation
 }
 
 pub async fn list_library_members(library_id: &str) -> Result<Vec<LibraryMemberItem>, ApiError> {
-    let response: ItemsResponse<LibraryMemberItem> = fetch_json(
+    let response: ListResponse<LibraryMemberItem> = fetch_page(
         "GET",
         &format!("{API_BASE}/libraries/{}/members", url_encode(library_id)),
         None,
@@ -4559,6 +4670,8 @@ pub struct LiveSessionItem {
     #[serde(default)]
     pub host_name: String,
     #[serde(default)]
+    pub host_avatar_url: Option<String>,
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -4605,7 +4718,7 @@ pub async fn list_node_live_sessions(
     node_kind: &str,
     node_id: &str,
 ) -> Result<Vec<LiveSessionItem>, ApiError> {
-    let response: ItemsResponse<LiveSessionItem> = fetch_json(
+    let response: ListResponse<LiveSessionItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/live-sessions?node_kind={}&node_id={}&limit=50",
@@ -4651,6 +4764,8 @@ pub struct DebateItem {
     pub creator_id: String,
     #[serde(default)]
     pub creator_name: String,
+    #[serde(default)]
+    pub creator_avatar_url: Option<String>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -4704,7 +4819,7 @@ pub async fn list_node_debates(
     node_kind: &str,
     node_id: &str,
 ) -> Result<Vec<DebateItem>, ApiError> {
-    let response: ItemsResponse<DebateItem> = fetch_json(
+    let response: ListResponse<DebateItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/debates?node_kind={}&node_id={}&limit=50",
@@ -4756,7 +4871,7 @@ pub async fn list_node_posts(
     node_kind: &str,
     node_id: &str,
 ) -> Result<Vec<PostDetailItem>, ApiError> {
-    let response: ItemsResponse<PostDetailItem> = fetch_json(
+    let response: ListResponse<PostDetailItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/posts?node_kind={}&node_id={}&limit=50",
@@ -4793,7 +4908,7 @@ pub async fn list_live_sessions_by_status(
     if let Some(status) = status {
         url.push_str(&format!("&status={}", url_encode(status)));
     }
-    let response: ItemsResponse<LiveSessionItem> = fetch_json("GET", &url, None).await?;
+    let response: ListResponse<LiveSessionItem> = fetch_page("GET", &url, None).await?;
     Ok(response.items)
 }
 
@@ -4842,10 +4957,9 @@ pub async fn create_live_session_full(
 }
 
 /// Update a scheduled session (host/admin; the server enforces
-/// both). `join_url: None` clears the external transport. The
-/// PATCH contract cannot clear `scheduled_at` or the presented
-/// range (absent/null means "unchanged"), so those are only sent
-/// when set — documented in `docs/implementation/ui-5-*.md`.
+/// both). Tri-state PATCH (B-12): `None` is sent as explicit null
+/// and clears `scheduled_at`, the presented range and `join_url`
+/// (clearing `join_url` downgrades the transport to `none`).
 #[allow(clippy::too_many_arguments)]
 pub async fn update_live_session(
     session_id: &str,
@@ -4935,6 +5049,8 @@ pub struct LiveMessageItem {
     #[serde(default)]
     pub author_name: String,
     #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    #[serde(default)]
     pub body: String,
     #[serde(default)]
     pub created_at: i64,
@@ -4943,7 +5059,7 @@ pub struct LiveMessageItem {
 /// Session messages, oldest first. Anyone who may view the
 /// session may read them; the endpoint takes `limit` only.
 pub async fn list_live_messages(session_id: &str) -> Result<Vec<LiveMessageItem>, ApiError> {
-    let response: ItemsResponse<LiveMessageItem> = fetch_json(
+    let response: ListResponse<LiveMessageItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/live-sessions/{}/messages?limit=200",
@@ -4993,7 +5109,7 @@ pub async fn list_debates_by_status(status: Option<&str>) -> Result<Vec<DebateIt
     if let Some(status) = status {
         url.push_str(&format!("&status={}", url_encode(status)));
     }
-    let response: ItemsResponse<DebateItem> = fetch_json("GET", &url, None).await?;
+    let response: ListResponse<DebateItem> = fetch_page("GET", &url, None).await?;
     Ok(response.items)
 }
 
@@ -5110,6 +5226,8 @@ pub struct DebateArgumentItem {
     #[serde(default)]
     pub author_name: String,
     #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    #[serde(default)]
     pub parent_argument_id: Option<String>,
     #[serde(default)]
     pub body: String,
@@ -5125,7 +5243,7 @@ pub struct DebateArgumentItem {
 
 /// Debate arguments in posting order (`limit` only, no cursor).
 pub async fn list_debate_arguments(debate_id: &str) -> Result<Vec<DebateArgumentItem>, ApiError> {
-    let response: ItemsResponse<DebateArgumentItem> = fetch_json(
+    let response: ListResponse<DebateArgumentItem> = fetch_page(
         "GET",
         &format!(
             "{API_BASE}/debates/{}/arguments?limit=200",
@@ -5181,7 +5299,7 @@ pub async fn list_contributions_by_kind(
     if let Some(kind) = kind {
         url.push_str(&format!("&kind={}", url_encode(kind)));
     }
-    let response: ContributionListResponse = fetch_json("GET", &url, None).await?;
+    let response: ListResponse<ContributionItem> = fetch_page("GET", &url, None).await?;
     Ok(response.items)
 }
 
@@ -5260,4 +5378,84 @@ pub async fn delete_contribution(contribution_id: &str) -> Result<(), ApiError> 
         None,
     )
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Wave 1 contracts: cursor pages, attachable discovery, node libraries
+// ---------------------------------------------------------------------------
+
+/// One cursor page of libraries (B-08).
+pub async fn list_libraries_page(
+    query: Option<&str>,
+    mine: bool,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LibraryItem>, ApiError> {
+    let mut url = format!("{API_BASE}/libraries?page_size={PAGE_SIZE_DEFAULT}");
+    if let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) {
+        url.push_str(&format!("&q={}", url_encode(query)));
+    }
+    if mine {
+        url.push_str("&mine=true");
+    }
+    if let Some(token) = page_token {
+        url.push_str(&format!("&page_token={}", url_encode(token)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+/// Libraries referencing a node, visible to the caller (B-06).
+/// Consumed by the content page in the UI wave.
+#[allow(dead_code)]
+pub async fn list_node_libraries(
+    node_kind: &str,
+    node_id: &str,
+    page_token: Option<&str>,
+) -> Result<ListResponse<LibrarySummaryItem>, ApiError> {
+    let mut url = format!(
+        "{API_BASE}/nodes/{}/{}/libraries?page_size={PAGE_SIZE_DEFAULT}",
+        url_encode(node_kind),
+        url_encode(node_id)
+    );
+    if let Some(token) = page_token {
+        url.push_str(&format!("&page_token={}", url_encode(token)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+/// Attachable files: own + other users' Public (B-11).
+pub async fn list_attachable_files(
+    query: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<AttachmentItem>, ApiError> {
+    let mut url = format!("{API_BASE}/attachable-files?page_size={PAGE_SIZE_DEFAULT}");
+    if let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) {
+        url.push_str(&format!("&q={}", url_encode(query)));
+    }
+    if let Some(token) = page_token {
+        url.push_str(&format!("&page_token={}", url_encode(token)));
+    }
+    fetch_page("GET", &url, None).await
+}
+
+/// One cursor page of posts, optionally node-filtered (related
+/// posts include attachment-associated ones, B-10). Consumed by
+/// the related-posts load-more in the UI wave.
+#[allow(dead_code)]
+pub async fn list_posts_page(
+    node_kind: Option<&str>,
+    node_id: Option<&str>,
+    page_token: Option<&str>,
+) -> Result<ListResponse<PostDetailItem>, ApiError> {
+    let mut url = format!("{API_BASE}/posts?page_size={PAGE_SIZE_DEFAULT}");
+    if let (Some(kind), Some(id)) = (node_kind, node_id) {
+        url.push_str(&format!(
+            "&node_kind={}&node_id={}",
+            url_encode(kind),
+            url_encode(id)
+        ));
+    }
+    if let Some(token) = page_token {
+        url.push_str(&format!("&page_token={}", url_encode(token)));
+    }
+    fetch_page("GET", &url, None).await
 }

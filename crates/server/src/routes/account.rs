@@ -149,10 +149,14 @@ async fn get_avatar_handler(
 /// `/api/v1` envelope untouched.
 async fn user_avatar_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(user_id): Path<String>,
 ) -> AppResult<Response> {
-    user.require_account_method()?;
+    // Public profile avatar (§2.8): anonymous-readable. API keys
+    // stay off the account surface.
+    if let Some(user) = &user {
+        user.require_account_method()?;
+    }
     let Some((bytes, mime)) = service(&state).avatar_bytes(&state.blobs, &user_id).await? else {
         return Err(AppError::NotFound);
     };

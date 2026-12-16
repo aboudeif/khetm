@@ -12,11 +12,11 @@ use serde_json::json;
 use open_drive_core::error::AppResult;
 use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 use open_drive_core::services::social::{
-    UpdateProfileRequest, follow, get_profile, list_followers, list_following, unfollow,
+    UpdateProfileRequest, follow, get_profile, list_followers_page, list_following_page, unfollow,
     update_my_profile,
 };
 
-use super::auth::{CurrentUser, request_meta};
+use super::auth::{CurrentUser, read_actor, request_meta};
 use crate::state::AppState;
 
 pub fn routes(_state: AppState) -> Router<AppState> {
@@ -33,11 +33,11 @@ pub fn routes(_state: AppState) -> Router<AppState> {
 
 async fn profile_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(user_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let profile = get_profile(&state.db, &user.as_actor(), &user_id).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let profile = get_profile(&state.db, &actor, &user_id).await?;
     Ok(Json(serde_json::to_value(profile)?))
 }
 
@@ -89,6 +89,8 @@ async fn unfollow_handler(
 struct FollowingQuery {
     kind: Option<String>,
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn following_handler(
@@ -97,28 +99,41 @@ async fn following_handler(
     Query(query): Query<FollowingQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_following(
+    let page = list_following_page(
         &state.db,
         &user.as_actor(),
         query.kind.as_deref(),
-        query.limit.unwrap_or(200),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
 struct FollowersQuery {
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn followers_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(user_id): Path<String>,
     Query(query): Query<FollowersQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_followers(&state.db, &user_id, query.limit.unwrap_or(200)).await?;
-    Ok(Json(json!({ "items": items })))
+    let _actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_followers_page(
+        &state.db,
+        &user_id,
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }

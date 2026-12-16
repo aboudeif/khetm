@@ -21,6 +21,13 @@ use crate::error::AppError;
 
 /// Prefix for every environment variable read by [`Config::from_env`].
 pub const ENV_PREFIX: &str = "OPEN_DRIVE_";
+/// Khetm-branded prefix accepted for the admin-bootstrap settings
+/// (`KHETM_ADMIN_EMAIL` / `KHETM_ADMIN_BOOTSTRAP_TOKEN`, B-01).
+pub const KHETM_ENV_PREFIX: &str = "KHETM_";
+/// Minimum admin-bootstrap token length (characters). The token is
+/// a one-time provisioning secret; short tokens are rejected at
+/// startup rather than silently weakening the bootstrap.
+pub const ADMIN_BOOTSTRAP_TOKEN_MIN_CHARS: usize = 32;
 
 // ---------------------------------------------------------------------------
 // Server / networking
@@ -906,13 +913,22 @@ pub struct Config {
     pub log_preview_own: bool,
     /// Directory archived activity-log exports are written to (FR-L7).
     pub activity_archive_dir: PathBuf,
+    /// Email allowed to claim the first admin account at
+    /// registration by presenting `admin_bootstrap_token` (B-01).
+    /// `KHETM_ADMIN_EMAIL` (or `OPEN_DRIVE_ADMIN_EMAIL`). Never
+    /// logged. Both fields must be set together or neither.
+    pub admin_bootstrap_email: Option<String>,
+    /// One-time bootstrap secret (`KHETM_ADMIN_BOOTSTRAP_TOKEN`).
+    /// Honoured only while no admin exists; remove from the
+    /// environment after provisioning. Never logged.
+    pub admin_bootstrap_token: Option<String>,
 }
 
 impl Config {
     /// Load configuration from the process environment (`OPEN_DRIVE_*`).
     pub fn from_env() -> Result<Self, AppError> {
         let vars: HashMap<String, String> = std::env::vars()
-            .filter(|(key, _)| key.starts_with(ENV_PREFIX))
+            .filter(|(key, _)| key.starts_with(ENV_PREFIX) || key.starts_with(KHETM_ENV_PREFIX))
             .collect();
         Self::from_map(&vars)
     }
@@ -922,6 +938,28 @@ impl Config {
     /// they never mutate the process environment.
     pub fn from_map(vars: &HashMap<String, String>) -> Result<Self, AppError> {
         let get = |name: &str| vars.get(&format!("{ENV_PREFIX}{name}")).cloned();
+        let get_khetm = |name: &str| {
+            vars.get(&format!("{KHETM_ENV_PREFIX}{name}"))
+                .cloned()
+                .or_else(|| get(name))
+        };
+        let admin_bootstrap_email = get_khetm("ADMIN_EMAIL")
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty());
+        let admin_bootstrap_token = get_khetm("ADMIN_BOOTSTRAP_TOKEN")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        match (&admin_bootstrap_email, &admin_bootstrap_token) {
+            (Some(email), Some(token)) => {
+                if !email.contains('@') || token.chars().count() < ADMIN_BOOTSTRAP_TOKEN_MIN_CHARS {
+                    return Err(invalid_value());
+                }
+            }
+            (None, None) => {}
+            // Half-configured bootstrap is an operator error: fail
+            // startup instead of guessing which half was intended.
+            _ => return Err(invalid_value()),
+        }
 
         let upload_jwt_lifetime_secs = parse_u64(
             get("UPLOAD_JWT_LIFETIME_SECS"),
@@ -1030,6 +1068,8 @@ impl Config {
                 get("ACTIVITY_ARCHIVE_DIR")
                     .unwrap_or_else(|| DEFAULT_ACTIVITY_ARCHIVE_DIR.to_string()),
             ),
+            admin_bootstrap_email,
+            admin_bootstrap_token,
         })
     }
 

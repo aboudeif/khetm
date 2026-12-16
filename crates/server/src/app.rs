@@ -86,6 +86,10 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             crate::routes::csrf::csrf_middleware,
         ))
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::routes::auth::root_confinement_middleware,
+        ))
         .layer(from_fn(crate::routes::envelope::api_envelope));
     let mut router = Router::new()
         .route("/healthz", get(healthz))

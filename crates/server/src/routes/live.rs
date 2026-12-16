@@ -15,10 +15,10 @@ use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRIT
 use open_drive_core::services::live::{
     CreateLiveMessageRequest, CreateLiveSessionRequest, UpdateLiveSessionRequest, create_message,
     create_session, delete_message, delete_session, get_session, join_session, leave_session,
-    list_messages, list_sessions, transition_session, update_session,
+    list_messages_page, list_sessions_page, transition_session, update_session,
 };
 
-use super::auth::{CurrentUser, request_meta};
+use super::auth::{CurrentUser, read_actor, request_meta};
 use crate::routes::rate_limit::{check_social_write, rate_limited_response};
 use crate::state::AppState;
 
@@ -52,24 +52,29 @@ struct ListQuery {
     node_kind: Option<String>,
     node_id: Option<String>,
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn list_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_sessions(
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_sessions_page(
         &state.db,
-        &user.as_actor(),
+        &actor,
         query.status.as_deref(),
         query.node_kind.as_deref(),
         query.node_id.as_deref(),
-        query.limit.unwrap_or(50),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn create_handler(
@@ -89,11 +94,11 @@ async fn create_handler(
 
 async fn get_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(session_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let session = get_session(&state.db, &user.as_actor(), &session_id).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let session = get_session(&state.db, &actor, &session_id).await?;
     Ok(Json(serde_json::to_value(session)?))
 }
 
@@ -190,23 +195,28 @@ async fn leave_handler(
 #[derive(Debug, Deserialize)]
 struct MessagesQuery {
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn messages_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(session_id): Path<String>,
     Query(query): Query<MessagesQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_messages(
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_messages_page(
         &state.db,
-        &user.as_actor(),
+        &actor,
         &session_id,
-        query.limit.unwrap_or(200),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn create_message_handler(

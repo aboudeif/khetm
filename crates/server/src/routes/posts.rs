@@ -13,16 +13,17 @@ use open_drive_core::error::AppResult;
 use open_drive_core::services::auth_service::{SCOPE_FILES_READ, SCOPE_FILES_WRITE};
 use open_drive_core::services::posts::{
     CreateCommentRequest, CreatePostRequest, SetReactionRequest, UpdateBodyRequest, create_comment,
-    create_post, delete_comment, delete_post, get_post, list_comments, list_posts, remove_reaction,
-    set_reaction, update_comment, update_post,
+    create_post, delete_comment, delete_post, get_post, list_attachable_files, list_comments_page,
+    list_posts_page, remove_reaction, set_reaction, update_comment, update_post,
 };
 
-use super::auth::{CurrentUser, request_meta};
+use super::auth::{CurrentUser, read_actor, request_meta};
 use crate::state::AppState;
 
 pub fn routes(_state: AppState) -> Router<AppState> {
     Router::new()
         .route("/posts", get(list_handler).post(create_handler))
+        .route("/attachable-files", get(attachable_handler))
         .route(
             "/posts/{id}",
             get(get_handler)
@@ -49,24 +50,29 @@ struct ListQuery {
     node_kind: Option<String>,
     node_id: Option<String>,
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn list_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_posts(
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_posts_page(
         &state.db,
-        &user.as_actor(),
+        &actor,
         query.author_id.as_deref(),
         query.node_kind.as_deref(),
         query.node_id.as_deref(),
-        query.limit.unwrap_or(50),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn create_handler(
@@ -83,11 +89,11 @@ async fn create_handler(
 
 async fn get_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(post_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let post = get_post(&state.db, &user.as_actor(), &post_id).await?;
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let post = get_post(&state.db, &actor, &post_id).await?;
     Ok(Json(serde_json::to_value(post)?))
 }
 
@@ -119,23 +125,28 @@ async fn delete_handler(
 #[derive(Debug, Deserialize)]
 struct CommentsQuery {
     limit: Option<i64>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
 }
 
 async fn comments_handler(
     State(state): State<AppState>,
-    user: CurrentUser,
+    user: Option<CurrentUser>,
     Path(post_id): Path<String>,
     Query(query): Query<CommentsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    user.require_scope(SCOPE_FILES_READ)?;
-    let items = list_comments(
+    let actor = read_actor(&user, SCOPE_FILES_READ)?;
+    let page = list_comments_page(
         &state.db,
-        &user.as_actor(),
+        &actor,
         &post_id,
-        query.limit.unwrap_or(200),
+        query.page_token.as_deref(),
+        query.page_size.or(query.limit).unwrap_or(50),
     )
     .await?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
 
 async fn create_comment_handler(
@@ -210,4 +221,31 @@ async fn remove_reaction_handler(
     let reactions =
         remove_reaction(&state.db, &user.as_actor(), &meta, &target_kind, &target_id).await?;
     Ok(Json(json!({ "reactions": reactions, "my_reaction": null })))
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachableQuery {
+    q: Option<String>,
+    page_size: Option<i64>,
+    page_token: Option<String>,
+}
+
+/// `GET /attachable-files` (B-11): own + Public attachable files.
+async fn attachable_handler(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<AttachableQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    user.require_scope(SCOPE_FILES_READ)?;
+    let page = list_attachable_files(
+        &state.db,
+        &user.as_actor(),
+        query.q.as_deref(),
+        query.page_token.as_deref(),
+        query.page_size.unwrap_or(50),
+    )
+    .await?;
+    Ok(Json(
+        json!({ "items": page.items, "next_page_token": page.next_page_token }),
+    ))
 }
