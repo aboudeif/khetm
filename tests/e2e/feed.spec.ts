@@ -229,9 +229,11 @@ test('report submission sends the chosen category', async ({ page }) => {
   // The server recorded the chosen category, not a hardcoded one.
   const mine = await page.request.get('/api/v1/reports/mine');
   expect(mine.ok()).toBeTruthy();
+  // Cursor-paginated list: envelope data is the item array,
+  // next_page_token lives in meta (Wave 1 B-08).
   const payload = (await mine.json()) as {
-    data: { items: Array<{ target_id: string; category: string }> };
+    data: Array<{ target_id: string; category: string }>;
   };
-  const report = payload.data.items.find((item) => item.target_id === postId);
+  const report = payload.data.find((item) => item.target_id === postId);
   expect(report?.category).toBe('spam');
 });

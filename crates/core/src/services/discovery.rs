@@ -1192,11 +1192,28 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].kind, "library");
 
-        // Stage 4 types are accepted and empty.
+        // Debate on public content is found, with the structured
+        // summary attached (B-07).
+        crate::services::debates::create_debate(
+            &db,
+            &owner,
+            &meta,
+            &crate::services::debates::CreateDebateRequest {
+                title: "history-debate".to_string(),
+                description: String::new(),
+                node_kind: "file".to_string(),
+                node_id: "file-public".to_string(),
+                sides: Vec::new(),
+            },
+        )
+        .await
+        .expect("debate");
         let page = unified_search(&db, &outsider, "history", UnifiedType::Debates, None, 50)
             .await
             .expect("search debates");
-        assert!(page.items.is_empty());
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].title, "history-debate");
+        assert!(page.items[0].debate.is_some());
     }
 
     #[tokio::test]

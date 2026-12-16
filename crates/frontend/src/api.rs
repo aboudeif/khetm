@@ -3616,7 +3616,7 @@ pub struct NodeSummaryItem {
     #[serde(default)]
     pub thumbnail_url: Option<String>,
     #[serde(default)]
-    pub thumbnail_status: String,
+    pub thumbnail_status: Option<String>,
     #[serde(default)]
     pub page_count: Option<i64>,
     #[serde(default)]

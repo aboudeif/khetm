@@ -129,9 +129,9 @@ test('report and block/unblock from a profile', async ({ page }) => {
   const mine = await page.request.get('/api/v1/reports/mine');
   expect(mine.ok()).toBeTruthy();
   const payload = (await mine.json()) as {
-    data: { items: Array<{ target_kind: string; target_id: string; category: string }> };
+    data: Array<{ target_kind: string; target_id: string; category: string }>;
   };
-  const report = payload.data.items.find(
+  const report = payload.data.find(
     (item) => item.target_kind === 'user' && item.target_id === authorId,
   );
   expect(report?.category).toBe('abuse');
