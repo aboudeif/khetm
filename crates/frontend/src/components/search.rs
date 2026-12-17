@@ -43,6 +43,30 @@ fn has_searchable_text(query: &str) -> bool {
     query.chars().any(|ch| ch.is_alphanumeric())
 }
 
+/// Escape a server search snippet for `inner_html` rendering. The
+/// snippet is untrusted file name/content text in which the server
+/// wraps matched terms in `<mark>…</mark>` (SEARCH_SNIPPET_*_MARK in
+/// core config); everything else must render as text, never markup,
+/// or a crafted file name/content would execute in other users'
+/// browsers (stored XSS). Escape all HTML metacharacters first,
+/// then restore only the two exact mark tags.
+fn escape_snippet_html(snippet: &str) -> String {
+    let mut escaped = String::with_capacity(snippet.len());
+    for ch in snippet.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+        .replace("&lt;mark&gt;", "<mark>")
+        .replace("&lt;/mark&gt;", "</mark>")
+}
+
 fn result_icon(category: &str) -> &'static str {
     match category {
         "image" => "image",
@@ -475,7 +499,8 @@ pub fn SearchBox() -> impl IntoView {
                                         .excerpt
                                         .clone()
                                         .or(result.name_highlight.clone());
-                                    let snippet_for_html = snippet_for_when.clone();
+                                    let snippet_for_html =
+                                        snippet_for_when.as_deref().map(escape_snippet_html);
                                     let hit_for_click = result.clone();
                                     let icon_kind = result_icon(result.category.as_deref().unwrap_or("other"));
                                     let name = result.name.clone();
@@ -529,6 +554,21 @@ pub fn SearchBox() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snippet_html_escapes_untrusted_markup_but_keeps_mark() {
+        assert_eq!(
+            escape_snippet_html("<img src=x onerror=alert(1)> <mark>hit</mark> & \"q\""),
+            "&lt;img src=x onerror=alert(1)&gt; <mark>hit</mark> &amp; &quot;q&quot;"
+        );
+        // A literal mark tag in file content is indistinguishable
+        // from the server's highlight and renders as highlight only;
+        // it cannot carry attributes, so it stays inert.
+        assert_eq!(
+            escape_snippet_html("<mark onclick=x>"),
+            "&lt;mark onclick=x&gt;"
+        );
+    }
 
     #[test]
     fn keyboard_navigation_wraps_at_both_ends() {

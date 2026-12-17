@@ -7,7 +7,7 @@
 services:
   app:
     build: .
-    image: khetm:0.2.0
+    image: khetm:0.3.0
     restart: unless-stopped
     environment:
       # Listen on all interfaces inside the container; Caddy terminates TLS.

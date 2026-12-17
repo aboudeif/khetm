@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 description = "Khetm web UI (Leptos CSR single-page app)"
 repository.workspace = true
-homepage.workspace = true
 
 [[bin]]
 name = "open-drive-frontend"

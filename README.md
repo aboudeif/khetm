@@ -10,7 +10,7 @@ the owner's control.
 **Name:** Khetm comes from Ancient Egyptian **ḫtm** (𓋩𓅓𓉐),
 meaning a tightly sealed box, a vault, or a sealed storehouse.
 
-> **Status:** functional social network (version 0.2.0), not yet
+> **Status:** functional social network (version 0.3.0), not yet
 > deployed to a public production instance by the project. The
 > feature list below describes what is implemented today; known
 > limitations are listed honestly at the end.

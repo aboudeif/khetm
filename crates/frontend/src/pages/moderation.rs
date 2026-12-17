@@ -22,15 +22,21 @@ use crate::constants::REPORT_DETAILS_MAX_CHARS;
 use crate::format::{format_datetime_ms, format_relative_now_ms};
 use crate::i18n::{tr, tr_params};
 
-const REPORT_ACTIONS: [&str; 7] = [
-    "dismiss",
-    "restrict",
-    "unrestrict",
-    "remove",
-    "restore",
-    "suspend",
-    "unsuspend",
-];
+/// Moderation actions the backend supports for a report target
+/// kind (mirrors `apply_moderation_action` in core trust service).
+/// Offering every action for every target presented controls that
+/// always failed with `moderation.unsupported_action` (e.g.
+/// restrict/suspend on a post) — found in final rendered journeys.
+fn report_actions_for(target_kind: &str) -> &'static [&'static str] {
+    match target_kind {
+        "user" => &["dismiss", "suspend", "unsuspend"],
+        "file" | "folder" | "library" | "post_comment" | "comment" | "live_message"
+        | "debate_argument" => &["dismiss", "restrict", "unrestrict", "remove", "restore"],
+        // post, live_session, debate, contribution (and any future
+        // kind until the backend grows restrict support for it)
+        _ => &["dismiss", "remove", "restore"],
+    }
+}
 
 const APPEAL_TARGET_KINDS: [&str; 12] = [
     "file",
@@ -324,8 +330,9 @@ fn ReportCard(item: ReportItem, #[prop(into)] on_acted: Callback<()>) -> impl In
                 />
             </label>
             <div class="row-actions">
-                {REPORT_ACTIONS
-                    .into_iter()
+                {report_actions_for(&item.target_kind)
+                    .iter()
+                    .copied()
                     .map(|action| {
                         view! {
                             <button
@@ -1002,5 +1009,32 @@ pub fn AppealsPage() -> impl IntoView {
                 test_id="my-appeals-load-more"
             />
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::report_actions_for;
+
+    #[test]
+    fn report_actions_match_backend_matrix() {
+        assert_eq!(
+            report_actions_for("post"),
+            ["dismiss", "remove", "restore"].as_slice()
+        );
+        assert_eq!(
+            report_actions_for("user"),
+            ["dismiss", "suspend", "unsuspend"].as_slice()
+        );
+        for kind in ["file", "folder", "library", "post_comment", "comment"] {
+            assert!(
+                report_actions_for(kind).contains(&"restrict"),
+                "{kind} supports restrict"
+            );
+            assert!(
+                !report_actions_for(kind).contains(&"suspend"),
+                "{kind} must not offer suspend"
+            );
+        }
     }
 }

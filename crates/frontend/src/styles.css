@@ -1264,17 +1264,22 @@ html[data-theme="dark"] .tile-preview-folder { background: transparent; }
 .type-audio { background: var(--type-media-bg); color: var(--type-media-text); }
 .type-doc { background: var(--surface-subtle); color: var(--muted); }
 
-/* Hover-reveal action bar. FL-46: `:focus-within` kept actions
-   pinned visible after a click (the clicked button keeps focus).
-   Reveal is now hover + keyboard focus only (`:focus-visible`),
-   so a mouse click hides them again while keyboard users still
-   get them. Touch devices always show them (below). */
+/* Action bar. Hover-reveal applies ONLY to file tiles/list rows
+   (FL-46): `.row-actions` is also the generic action row for the
+   composer Publish button, moderation queue, profile, live,
+   debates and more — scoping opacity to the file surfaces keeps
+   those primary actions visible (they were invisible on
+   hover-capable desktops, final verification). Touch devices
+   always show them (below). */
 .tile-actions,
 .row-actions {
   display: flex;
   align-items: center;
   gap: 3px;
   flex-wrap: wrap;
+}
+.tile-actions,
+.file-list .row-actions {
   opacity: 0;
   transition: opacity 0.14s ease;
 }
@@ -2282,8 +2287,14 @@ html[dir="rtl"] .selection-toolbar-floating { transform: translateX(50%); }
   }
   .mobile-bottom-nav a[aria-current="page"] svg,
   .mobile-bottom-nav a.active svg { color: var(--accent-hover); }
-  .nav { padding: 0 14px; }
+  .nav { padding: 0 14px; gap: 8px; }
   .search-box { width: auto; flex: 1; min-width: 0; }
+  /* Anonymous header on phones: search + Sign in + Create an
+     account overflowed/overlapped. Create-account stays in the
+     welcome prompt and on the login page; the bottom nav also
+     carries Sign in. */
+  .nav-end { gap: 6px; }
+  .nav-end [data-testid="nav-register"] { display: none; }
   .search-shortcut { display: none; }
   .page { padding: 18px 14px 90px; }
   .dropzone-art { display: none; }
@@ -2898,7 +2909,7 @@ tr.select-highlight td { background: var(--accent-soft); }
 /* Stage 2: libraries + profile surfaces (warm yellow accent per
    UI reference; cards with soft shadow, large radius). */
 .library-create { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0; }
-.library-create input[type="text"] { flex: 1; min-width: 160px; }
+.library-create input[type="text"], .library-create input[type="email"] { flex: 1; min-width: min(160px, 100%); }
 .library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; margin-top: 16px; }
 .library-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; box-shadow: var(--shadow-sm); }
 .library-card h2 { margin: 0 0 8px; font-size: 1.1rem; }
@@ -3134,7 +3145,7 @@ a.feed-attachment:hover { border-color: var(--border-strong); }
 .debate-side-inputs { margin: var(--space-3) 0; }
 .search-page { max-width: 880px; }
 .search-page .library-create { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-4); }
-.search-page .library-create input[type="search"] { flex: 1 1 280px; border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; font: inherit; background: var(--surface); color: inherit; box-sizing: border-box; min-height: var(--touch-target); }
+.search-page .library-create input[type="search"] { flex: 1 1 280px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; font: inherit; background: var(--surface); color: inherit; box-sizing: border-box; min-height: var(--touch-target); }
 @media (max-width: 640px) {
   .debate-replies { margin-inline-start: var(--space-3); }
   .social-form-row .form-field { flex-basis: 100%; }

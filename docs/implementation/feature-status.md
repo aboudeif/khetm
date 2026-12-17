@@ -48,3 +48,20 @@
 | Security headers / cache | CSP, nosniff, referrer/permissions policy, HSTS on https, API no-store, immutable fingerprinted assets; HTML/SVG/JS uploads never render inline |
 | Backup / restore / smoke | `scripts/backup.sh`, `scripts/restore.sh`, `scripts/smoke-test.sh`; restore drill performed locally with evidence (docs/operations.md) |
 | Performance | Library-content N+1 removed (joined batch + SQL section filter), pagination indexes (migration 0047), request timeout for JSON API, lazy grid thumbnails. See docs/performance.md |
+
+## Final verification (§3–§4, version 0.3.0)
+
+Consolidated code review, rendered journeys (headless Chromium,
+seeded users/libraries/posts/files/live/debates/contributions,
+desktop+mobile, Arabic RTL + English LTR), full test suite,
+production build, local staging smoke, and backup/restore
+re-verification were run for the production-ready checklist.
+Findings fixed: search-snippet stored XSS (S-8), moderation
+action matrix in the UI, library-join `SQLITE_BUSY_SNAPSHOT`
+500, Cargo manifest warnings. Human-only checks remain open:
+by-eye UI review, usability sessions with unfamiliar users,
+native-speaker locale review beyond Arabic/English, iOS Safari
+real-device, Windows install, and `docker compose` on a Docker
+host. No external production deployment has been made; that is
+the owner's decision. Unresolved product decisions remain in
+`docs/decisions.md`.

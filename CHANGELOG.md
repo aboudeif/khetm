@@ -5,6 +5,36 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Final consolidated review/testing (§3, version 0.3.0): stored
+  XSS in header search snippets (untrusted file name/content was
+  rendered via `inner_html` unescaped; now escaped with only the
+  server `<mark>` highlights restored — docs/security-review.md
+  S-8); moderation queue offered actions the backend rejects for
+  the target kind (now mirrors the backend action matrix);
+  library join could 500 with `SQLITE_BUSY_SNAPSHOT` under
+  parallel page loads (join now uses `BEGIN IMMEDIATE` write
+  transactions); anonymous Discover panicked the WASM app
+  (composer mounted before the session probe resolved, then
+  its async completion touched disposed signals — composer now
+  mounts only for a resolved signed-in session and the picker
+  async path is disposal-safe; e2e regressions in
+  `tests/e2e/final.spec.ts`); Cargo manifest warnings resolved (redundant
+  homepage, unused workspace dependency); `.row-actions`
+  hover-reveal opacity was scoped to all surfaces, making the
+  composer Publish button, moderation actions and other
+  primary actions invisible on hover-capable desktops (now
+  scoped to file tiles/list rows only); missing
+  `post.attach_own`/`post.attach_public` locale keys added to
+  all nine locales (raw keys rendered in the attachment
+  picker); anonymous mobile header no longer overlaps
+  (Create-account hidden at phone widths, still in the welcome
+  prompt). Version bumped
+  0.2.0 → 0.3.0 for the production-ready checklist completion;
+  no production deployment or release publication is implied —
+  that remains the owner's go-ahead.
+
 ### Added
 
 - Ops/security/performance/docs (production-ready Wave 3):

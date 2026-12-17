@@ -18,6 +18,7 @@ remain part of final verification, not claimed here.
 | S-5 | Low | `Config` derived `Debug` would print secrets if ever logged | Manual redacted `Debug`; regression test |
 | S-6 | Low | Metrics/health could leak operational data | `/metrics` disabled unless token set, Bearer required, hash-compared; healthz carries version/env only |
 | S-7 | Low | Duplicate post publication on retry/double-submit | Idempotency-Key claim protocol on `POST /posts` + frontend key |
+| S-8 | High | Search snippets (`excerpt`/`name_highlight`: untrusted file name/content with server `<mark>` highlights) were rendered via `inner_html` unescaped in the header search box — stored XSS via a crafted file name/content (found in final §3.1 review; S-1 covered upload rendering, not this sink) | `escape_snippet_html` escapes all HTML metacharacters then restores only the exact `<mark>`/`</mark>` tags; unit test covers `onerror` payload and attribute-carrying mark lookalikes. This was the only `inner_html` sink in the frontend |
 
 ## Reviewed, already sound (evidence)
 - **Auth/session**: argon2id (OWASP params), hashed session

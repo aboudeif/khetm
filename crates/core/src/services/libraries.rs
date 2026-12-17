@@ -969,7 +969,7 @@ pub async fn join_library(
     )
     .await?;
     if joined {
-        let mut tx = db.pool().begin().await?;
+        let mut tx = db.begin_write().await?;
         super::notifications::notify_social(
             &mut tx,
             &library.owner_id,
@@ -1004,7 +1004,7 @@ async fn add_member(
         library,
         json!({ "user_id": member_id }),
     );
-    let mut tx = db.pool().begin().await?;
+    let mut tx = db.begin_write().await?;
     let inserted = sqlx::query(
         "INSERT OR IGNORE INTO library_members (library_id, user_id, joined_at) \
          VALUES (?, ?, ?)",

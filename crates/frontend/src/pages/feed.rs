@@ -748,7 +748,17 @@ pub fn HomePage() -> impl IntoView {
                     <Show when=move || anonymous.get() fallback=|| view! { <></> }>
                         <SignInPrompt message_key="feed.anonymous_welcome" />
                     </Show>
-                    <Show when=move || !anonymous.get() fallback=|| view! { <></> }>
+                    // Mount the composer only once the session probe
+                    // resolves signed-in: mounting it while unknown
+                    // fired an attachable-files request that 401'd
+                    // for anonymous visitors, and its completion
+                    // then touched disposed signals after the
+                    // anonymous branch unmounted it (WASM panic,
+                    // final verification).
+                    <Show
+                        when=move || resolved.get() && session.get().is_some()
+                        fallback=|| view! { <></> }
+                    >
                         <PostComposer on_published=Callback::new(move |()| load.run(false)) />
                     </Show>
 
@@ -1887,7 +1897,10 @@ pub fn PostComposer(
                 .await
                 {
                     Ok(page) => {
-                        if picker_generation.get() != generation {
+                        // try_get: the composer may have unmounted
+                        // (navigation/logout) while in flight;
+                        // touching disposed signals panics.
+                        if picker_generation.try_get() != Some(generation) {
                             return;
                         }
                         picker_truncated.set(page.next_page_token.is_some());
@@ -1923,12 +1936,12 @@ pub fn PostComposer(
                         }
                     }
                     Err(err) => {
-                        if picker_generation.get() == generation {
+                        if picker_generation.try_get() == Some(generation) {
                             picker_error.set(Some(err));
                         }
                     }
                 }
-                if picker_generation.get() == generation {
+                if picker_generation.try_get() == Some(generation) {
                     picker_loading.set(false);
                 }
             });

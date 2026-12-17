@@ -206,6 +206,20 @@ impl Db {
         &self.pool
     }
 
+    /// Begin a write transaction with `BEGIN IMMEDIATE`: the
+    /// reserved lock is taken up front (waiting up to
+    /// `busy_timeout`) instead of upgrading a deferred read
+    /// snapshot mid-transaction, which SQLite fails immediately
+    /// with `SQLITE_BUSY_SNAPSHOT` when a concurrent writer
+    /// committed in between (observed as a 500 on library join
+    /// under parallel page loads in final verification). Use for
+    /// short read-modify-write transactions on hot paths.
+    pub async fn begin_write(
+        &self,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
+        self.pool.begin_with("BEGIN IMMEDIATE").await
+    }
+
     /// Create the parent directory of a `sqlite://...` file URL, if any.
     /// Other URL forms (e.g. in-memory) have no parent directory and are
     /// left alone. The literal prefix below is the SQLite URL scheme,
