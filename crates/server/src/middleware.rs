@@ -262,7 +262,9 @@ fn set_allow_origin(response: &mut Response, origin: &str) {
 /// App-wide security + cache headers (§2.21/§2.22).
 ///
 /// - CSP: the SPA gets a same-origin policy (WASM needs
-///   `'wasm-unsafe-eval'`; Leptos inline styles need
+///   `'wasm-unsafe-eval'` and Trunk's inline bootstrap module
+///   script needs `'unsafe-inline'` (without it the SPA never
+///   mounts — e2e run 50018518332, 79 UI tests blank); Leptos inline styles need
 ///   `style-src 'unsafe-inline'`); API JSON gets `default-src
 ///   'none'`. The share-preview embed (`/s/...`) sets its own
 ///   `frame-ancestors` and is exempt, as before.
@@ -308,7 +310,7 @@ pub async fn security_headers(
         let csp = if is_api {
             "default-src 'none'; frame-ancestors 'self'"
         } else {
-            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';              style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;              media-src 'self' blob:; connect-src 'self'; font-src 'self' data:;              frame-src 'self' blob:; object-src 'none'; base-uri 'self';              frame-ancestors 'self'"
+            "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval';              style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;              media-src 'self' blob:; connect-src 'self'; font-src 'self' data:;              frame-src 'self' blob:; object-src 'none'; base-uri 'self';              frame-ancestors 'self'"
         };
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
