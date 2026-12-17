@@ -2579,7 +2579,7 @@ pub fn apply_server_preferences(
         crate::i18n::set_locale(locale_signal, crate::i18n::Locale::from_code(locale));
     }
     if let Some(theme) = user.theme.as_deref() {
-        crate::theme::set_theme(theme_signal, crate::theme::Theme::from_str(theme));
+        crate::theme::set_theme(theme_signal, crate::theme::Theme::parse_stored(theme));
     }
 }
 
