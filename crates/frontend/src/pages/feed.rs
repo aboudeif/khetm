@@ -746,7 +746,7 @@ pub fn HomePage() -> impl IntoView {
                     </div>
 
                     <Show when=move || anonymous.get() fallback=|| view! { <></> }>
-                        <SignInPrompt message_key="feed.anonymous_welcome" test_id="feed-anonymous-prompt" />
+                        <SignInPrompt message_key="feed.anonymous_welcome" />
                     </Show>
                     <Show when=move || !anonymous.get() fallback=|| view! { <></> }>
                         <PostComposer on_published=Callback::new(move |()| load.run(false)) />

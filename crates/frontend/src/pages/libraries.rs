@@ -259,6 +259,13 @@ pub fn LibrariesPage() -> impl IntoView {
         });
     });
     load_inbox.run(());
+    // Session probe may resolve after mount; (re)load the inbox
+    // once the caller is known, or invitations never appear.
+    Effect::new(move |_| {
+        if resolved.get() && session.get().is_some() {
+            load_inbox.run(());
+        }
+    });
 
     let create: Callback<(String, String, String, String)> = Callback::new(
         move |(name, description, visibility, policy): (String, String, String, String)| {

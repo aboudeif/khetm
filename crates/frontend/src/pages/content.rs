@@ -663,6 +663,7 @@ fn OwnerIdentity(
     owner_id: String,
     owner_name: String,
     owner_avatar_url: Option<String>,
+    #[prop(optional)] test_id: Option<&'static str>,
 ) -> impl IntoView {
     if owner_id.is_empty() {
         return view! {
@@ -676,7 +677,7 @@ fn OwnerIdentity(
         owner_name
     };
     view! {
-        <span data-testid="content-owner">
+        <span data-testid=test_id>
             {match owner_avatar_url {
                 Some(url) => view! {
                     <PersonIdentity user_id=owner_id name=name avatar_url=url />
@@ -720,6 +721,7 @@ fn ContentAbout(node: FileItem) -> impl IntoView {
                     <dt>{move || tr("content.owner")}</dt>
                     <dd>
                             <OwnerIdentity
+                                test_id="content-owner"
                                 owner_id=node.owner_id.clone()
                                 owner_name=node.owner_name.clone()
                                 owner_avatar_url=node.owner_avatar_url.clone()
