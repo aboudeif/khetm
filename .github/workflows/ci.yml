@@ -174,7 +174,7 @@ jobs:
           # Parallel codegen for the huge Leptos view functions;
           # a single codegen unit serializes LLVM for hours.
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
-          RUSTFLAGS: "-Zthreads=8"
+          RUSTFLAGS: "-Zthreads=4"
           # rust-toolchain.toml pins stable; override for this job.
           RUSTUP_TOOLCHAIN: nightly
           CARGO_INCREMENTAL: "1"
