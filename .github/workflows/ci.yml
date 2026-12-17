@@ -173,11 +173,11 @@ jobs:
         env:
           # Parallel codegen for the huge Leptos view functions;
           # a single codegen unit serializes LLVM for hours.
-          CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
-          RUSTFLAGS: "-Zthreads=4"
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "16"
+          RUSTFLAGS: "-Zthreads=2"
           # rust-toolchain.toml pins stable; override for this job.
           RUSTUP_TOOLCHAIN: nightly
-          CARGO_INCREMENTAL: "1"
+          CARGO_INCREMENTAL: "0"
         run: trunk build
       - name: Upload frontend dist for the e2e job
         uses: actions/upload-artifact@v4
