@@ -16,52 +16,40 @@
 //! visitors to `/login` once the session probe resolves; share
 //! preview and auth pages render without the shell.
 
-mod api;
-mod click_outside;
-mod components;
-mod constants;
-mod dom;
-mod format;
-mod i18n;
-mod pages;
-mod theme;
-mod tus;
-mod upload_manager;
-
 use leptos::prelude::*;
 use leptos_router::components::{Outlet, ParentRoute, Route, Router, Routes};
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::path;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::api::{apply_server_preferences, load_session, provide_session};
-use crate::components::music_player::provide_audio_player;
-use crate::components::nav::{Nav, provide_storage_refresh};
-use crate::components::search::provide_current_folder;
-use crate::components::upload_zone::{UploadsPanel, provide_uploads};
-use crate::i18n::{provide_locale, tr, use_locale};
-use crate::theme::{provide_theme, use_theme};
-use pages::activity_page::ActivityPage;
-use pages::auth::{LoginPage, RegisterPage};
-use pages::content::ContentPage;
-use pages::contributions::{ContributionDetailPage, ContributionsPage};
-use pages::dashboard::DashboardPage;
-use pages::debates::{DebateDetailPage, DebatesPage};
-use pages::feed::{HomePage, PostPage, SearchPage};
-use pages::files::{
+use open_drive_frontend::api::{apply_server_preferences, load_session, provide_session};
+use open_drive_frontend::components::music_player::provide_audio_player;
+use open_drive_frontend::components::nav::{Nav, provide_storage_refresh};
+use open_drive_frontend::components::search::provide_current_folder;
+use open_drive_frontend::components::upload_zone::{UploadsPanel, provide_uploads};
+use open_drive_frontend::i18n::{provide_locale, tr, use_locale};
+use open_drive_frontend::pages::activity_page::ActivityPage;
+use open_drive_frontend::pages::auth::{LoginPage, RegisterPage};
+use open_drive_frontend::pages::content::ContentPage;
+use open_drive_frontend::pages::contributions::{ContributionDetailPage, ContributionsPage};
+use open_drive_frontend::pages::dashboard::DashboardPage;
+use open_drive_frontend::pages::debates::{DebateDetailPage, DebatesPage};
+use open_drive_frontend::pages::feed::{HomePage, PostPage, SearchPage};
+use open_drive_frontend::pages::files::{
     DocumentsPage, FavoritesPage, FilesPage, FolderPage, RecentPage, SharedPage, TrashPage,
 };
-use pages::images::ImagesPage;
-use pages::libraries::{LibrariesPage, LibraryPage};
-use pages::live::{LiveDetailPage, LivePage};
-use pages::moderation::{AppealsPage, ModerationPage, MyReportsPage};
-use pages::music::MusicPage;
-use pages::notifications::NotificationsPage;
-use pages::profile::{FollowersPage, FollowingPage, ProfilePage};
-use pages::settings::SettingsPage;
-use pages::share_preview::SharePreviewPage;
-use pages::shares_page::SharesPage;
-use pages::videos::VideosPage;
+use open_drive_frontend::pages::images::ImagesPage;
+use open_drive_frontend::pages::libraries::{LibrariesPage, LibraryPage};
+use open_drive_frontend::pages::live::{LiveDetailPage, LivePage};
+use open_drive_frontend::pages::moderation::{AppealsPage, ModerationPage, MyReportsPage};
+use open_drive_frontend::pages::music::MusicPage;
+use open_drive_frontend::pages::notifications::NotificationsPage;
+use open_drive_frontend::pages::profile::{FollowersPage, FollowingPage, ProfilePage};
+use open_drive_frontend::pages::settings::SettingsPage;
+use open_drive_frontend::pages::share_preview::SharePreviewPage;
+use open_drive_frontend::pages::shares_page::SharesPage;
+use open_drive_frontend::pages::videos::VideosPage;
+use open_drive_frontend::theme::{provide_theme, use_theme};
 
 /// Route prefixes an anonymous visitor may browse read-only
 /// (public content only; the backend enforces visibility).
@@ -94,8 +82,8 @@ fn is_public_route(path: &str) -> bool {
 /// fallback here (STARTUP-LOAD, decision D-05).
 #[component]
 fn Shell() -> impl IntoView {
-    let session = crate::api::use_session();
-    let resolved = crate::api::use_session_resolved();
+    let session = open_drive_frontend::api::use_session();
+    let resolved = open_drive_frontend::api::use_session_resolved();
     let locale = use_locale();
     let theme = use_theme();
     let navigate = use_navigate();
@@ -155,46 +143,46 @@ fn App() -> impl IntoView {
     provide_audio_player();
     view! {
         <Router>
-            <Routes fallback=|| view! { <NotFoundPage /> }>
+            <Routes fallback=|| view! { <NotFoundPage /> }.into_any()>
                 <ParentRoute path=path!("/") view=Shell>
-                    <Route path=path!("") view=HomePage />
-                    <Route path=path!("files") view=FilesPage />
-                    <Route path=path!("folders/:id") view=FolderPage />
-                    <Route path=path!("recent") view=RecentPage />
-                    <Route path=path!("shared-with-me") view=SharedPage />
-                    <Route path=path!("documents") view=DocumentsPage />
-                    <Route path=path!("shares") view=SharesPage />
-                    <Route path=path!("trash") view=TrashPage />
-                    <Route path=path!("favorites") view=FavoritesPage />
-                    <Route path=path!("images") view=ImagesPage />
-                    <Route path=path!("music") view=MusicPage />
-                    <Route path=path!("videos") view=VideosPage />
-                    <Route path=path!("activity") view=ActivityPage />
-                    <Route path=path!("dashboard") view=DashboardPage />
-                    <Route path=path!("settings") view=SettingsPage />
-                    <Route path=path!("home") view=HomePage />
-                    <Route path=path!("search") view=SearchPage />
-                    <Route path=path!("posts/:id") view=PostPage />
-                    <Route path=path!("content/:id") view=ContentPage />
-                    <Route path=path!("libraries") view=LibrariesPage />
-                    <Route path=path!("libraries/:id") view=LibraryPage />
-                    <Route path=path!("users/:id") view=ProfilePage />
-                    <Route path=path!("users/:id/followers") view=FollowersPage />
-                    <Route path=path!("me/following") view=FollowingPage />
-                    <Route path=path!("live") view=LivePage />
-                    <Route path=path!("live/:id") view=LiveDetailPage />
-                    <Route path=path!("debates") view=DebatesPage />
-                    <Route path=path!("debates/:id") view=DebateDetailPage />
-                    <Route path=path!("contributions") view=ContributionsPage />
-                    <Route path=path!("contributions/:id") view=ContributionDetailPage />
-                    <Route path=path!("notifications") view=NotificationsPage />
-                    <Route path=path!("moderation") view=ModerationPage />
-                    <Route path=path!("reports") view=MyReportsPage />
-                    <Route path=path!("appeals") view=AppealsPage />
+                    <Route path=path!("") view=|| view! { <HomePage /> }.into_any() />
+                    <Route path=path!("files") view=|| view! { <FilesPage /> }.into_any() />
+                    <Route path=path!("folders/:id") view=|| view! { <FolderPage /> }.into_any() />
+                    <Route path=path!("recent") view=|| view! { <RecentPage /> }.into_any() />
+                    <Route path=path!("shared-with-me") view=|| view! { <SharedPage /> }.into_any() />
+                    <Route path=path!("documents") view=|| view! { <DocumentsPage /> }.into_any() />
+                    <Route path=path!("shares") view=|| view! { <SharesPage /> }.into_any() />
+                    <Route path=path!("trash") view=|| view! { <TrashPage /> }.into_any() />
+                    <Route path=path!("favorites") view=|| view! { <FavoritesPage /> }.into_any() />
+                    <Route path=path!("images") view=|| view! { <ImagesPage /> }.into_any() />
+                    <Route path=path!("music") view=|| view! { <MusicPage /> }.into_any() />
+                    <Route path=path!("videos") view=|| view! { <VideosPage /> }.into_any() />
+                    <Route path=path!("activity") view=|| view! { <ActivityPage /> }.into_any() />
+                    <Route path=path!("dashboard") view=|| view! { <DashboardPage /> }.into_any() />
+                    <Route path=path!("settings") view=|| view! { <SettingsPage /> }.into_any() />
+                    <Route path=path!("home") view=|| view! { <HomePage /> }.into_any() />
+                    <Route path=path!("search") view=|| view! { <SearchPage /> }.into_any() />
+                    <Route path=path!("posts/:id") view=|| view! { <PostPage /> }.into_any() />
+                    <Route path=path!("content/:id") view=|| view! { <ContentPage /> }.into_any() />
+                    <Route path=path!("libraries") view=|| view! { <LibrariesPage /> }.into_any() />
+                    <Route path=path!("libraries/:id") view=|| view! { <LibraryPage /> }.into_any() />
+                    <Route path=path!("users/:id") view=|| view! { <ProfilePage /> }.into_any() />
+                    <Route path=path!("users/:id/followers") view=|| view! { <FollowersPage /> }.into_any() />
+                    <Route path=path!("me/following") view=|| view! { <FollowingPage /> }.into_any() />
+                    <Route path=path!("live") view=|| view! { <LivePage /> }.into_any() />
+                    <Route path=path!("live/:id") view=|| view! { <LiveDetailPage /> }.into_any() />
+                    <Route path=path!("debates") view=|| view! { <DebatesPage /> }.into_any() />
+                    <Route path=path!("debates/:id") view=|| view! { <DebateDetailPage /> }.into_any() />
+                    <Route path=path!("contributions") view=|| view! { <ContributionsPage /> }.into_any() />
+                    <Route path=path!("contributions/:id") view=|| view! { <ContributionDetailPage /> }.into_any() />
+                    <Route path=path!("notifications") view=|| view! { <NotificationsPage /> }.into_any() />
+                    <Route path=path!("moderation") view=|| view! { <ModerationPage /> }.into_any() />
+                    <Route path=path!("reports") view=|| view! { <MyReportsPage /> }.into_any() />
+                    <Route path=path!("appeals") view=|| view! { <AppealsPage /> }.into_any() />
                 </ParentRoute>
-                <Route path=path!("login") view=LoginPage />
-                <Route path=path!("register") view=RegisterPage />
-                <Route path=path!("s/:token") view=SharePreviewPage />
+                <Route path=path!("login") view=|| view! { <LoginPage /> }.into_any() />
+                <Route path=path!("register") view=|| view! { <RegisterPage /> }.into_any() />
+                <Route path=path!("s/:token") view=|| view! { <SharePreviewPage /> }.into_any() />
             </Routes>
         </Router>
     }

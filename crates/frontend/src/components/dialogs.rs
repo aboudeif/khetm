@@ -1218,6 +1218,12 @@ pub struct NodeModalState {
     pub comments_target: RwSignal<Option<FileItem>>,
 }
 
+impl Default for NodeModalState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NodeModalState {
     pub fn new() -> Self {
         Self {

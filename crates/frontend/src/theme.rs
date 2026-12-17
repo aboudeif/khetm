@@ -40,7 +40,7 @@ impl Theme {
 
     /// Parse a stored value; anything unknown falls back to light.
     #[cfg(any(target_arch = "wasm32", test))]
-    pub fn from_str(value: &str) -> Self {
+    pub fn parse_stored(value: &str) -> Self {
         match value {
             "dark" => Self::Dark,
             "system" => Self::System,
@@ -70,7 +70,7 @@ fn stored_theme() -> Theme {
             .and_then(|window| window.local_storage().ok().flatten())
             .and_then(|storage| storage.get_item(THEME_STORAGE_KEY).ok().flatten());
         match stored.as_deref() {
-            Some(value) => Theme::from_str(value),
+            Some(value) => Theme::parse_stored(value),
             None => Theme::default(),
         }
     }
@@ -170,9 +170,9 @@ mod tests {
 
     #[test]
     fn theme_round_trips_through_its_stored_value() {
-        assert_eq!(Theme::from_str("dark"), Theme::Dark);
-        assert_eq!(Theme::from_str("light"), Theme::Light);
-        assert_eq!(Theme::from_str("unknown"), Theme::Light);
+        assert_eq!(Theme::parse_stored("dark"), Theme::Dark);
+        assert_eq!(Theme::parse_stored("light"), Theme::Light);
+        assert_eq!(Theme::parse_stored("unknown"), Theme::Light);
         assert_eq!(Theme::Dark.as_str(), "dark");
     }
 }

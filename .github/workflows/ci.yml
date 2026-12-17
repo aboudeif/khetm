@@ -147,15 +147,13 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    # Fail before the 6h platform limit so rust-cache can save
-    # partial progress (cache-on-failure) for the next run.
-    timeout-minutes: 350
+    # Regression guard: a healthy frontend build is minutes, not
+    # hours (see crates/frontend/src/lib.rs). Fail fast instead
+    # of burning the 6h platform limit again.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # Nightly only for this job: -Zthreads parallelizes rustc's
-      # frontend, which is the bottleneck on the huge Leptos view
-      # types (stable single-threaded hit the 6h limit twice).
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
@@ -170,15 +168,10 @@ jobs:
         run: cargo install trunk --version 0.22.2 --locked
       - name: Build frontend
         working-directory: crates/frontend
-        env:
-          # Parallel codegen for the huge Leptos view functions;
-          # a single codegen unit serializes LLVM for hours.
-          CARGO_PROFILE_DEV_CODEGEN_UNITS: "16"
-          RUSTFLAGS: "-Zthreads=2"
-          # rust-toolchain.toml pins stable; override for this job.
-          RUSTUP_TOOLCHAIN: nightly
-          CARGO_INCREMENTAL: "0"
-        run: trunk build
+        run: |
+          start=$(date +%s)
+          trunk build
+          echo "frontend build seconds: $(( $(date +%s) - start ))" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload frontend dist for the e2e job
         uses: actions/upload-artifact@v4
         with:
