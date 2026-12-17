@@ -147,12 +147,20 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
+    # Fail before the 6h platform limit so rust-cache can save
+    # partial progress (cache-on-failure) for the next run.
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Nightly only for this job: -Zthreads parallelizes rustc's
+      # frontend, which is the bottleneck on the huge Leptos view
+      # types (stable single-threaded hit the 6h limit twice).
+      - uses: dtolnay/rust-toolchain@nightly
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Install nasm + C compiler (mozjpeg-sys needs them)
         run: sudo apt-get update && sudo apt-get install -y nasm gcc
       - name: Fetch dependencies (locked once Cargo.lock exists)
@@ -166,6 +174,8 @@ jobs:
           # Parallel codegen for the huge Leptos view functions;
           # a single codegen unit serializes LLVM for hours.
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"
+          RUSTFLAGS: "-Zthreads=8"
+          CARGO_INCREMENTAL: "1"
         run: trunk build
       - name: Upload frontend dist for the e2e job
         uses: actions/upload-artifact@v4
