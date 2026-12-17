@@ -170,7 +170,9 @@ jobs:
         working-directory: crates/frontend
         run: |
           start=$(date +%s)
-          trunk build
+          # Release profile: the dev WASM exceeds Chromium's 1 GiB
+          # module-size limit (1.21 GB observed) and never mounts.
+          trunk build --release
           echo "frontend build seconds: $(( $(date +%s) - start ))" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload frontend dist for the e2e job
         uses: actions/upload-artifact@v4
